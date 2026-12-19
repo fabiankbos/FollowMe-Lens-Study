@@ -40,7 +40,7 @@ except ImportError:          # pragma: no cover
 
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.024"
+VERSION = "v0.025"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -1817,8 +1817,10 @@ class Obstacle:
 
 
 class HeatZone(Obstacle):
-    """Zelf getekend heatmap-gebied (rechthoek): x, y = midden, b x d, draaiing (met de klok mee).
-    De vloer komt uit de DXF onder het gebied; z is de reservehoogte als daar geen vloer is."""
+    """Zelf getekend heatmap-gebied: x, y = midden, b x d, draaiing (met de klok mee).
+    De vloer komt uit de DXF onder het gebied; z is de reservehoogte als daar geen vloer is.
+    Vrije vorm (v0.025): poly = omtrek als punten (u, v) binnen [-0,5 .. 0,5] van b x d. Daardoor werken
+    verslepen, draaien, de grepen en de velden precies zoals bij een rechthoek (de vorm schaalt mee)."""
 
     FIELDS = ("x", "y", "w", "d", "rot", "z")
 
@@ -1826,15 +1828,40 @@ class HeatZone(Obstacle):
         Obstacle.__init__(self, name, x, y, z, w, d, 0.0, rot)
         self.level = level            # "top" = bovenste vloer, "bottom" = onderste vloer (onder een tribune)
         self.pdf_name = pdf_name      # naam tonen in de PDF
+        self.poly = None              # None = rechthoek; anders [(u, v), ...] (zie boven)
 
     def to_dict(self):
         out = Obstacle.to_dict(self)
         out["level"] = self.level
         out["pdf_name"] = self.pdf_name
+        if self.poly:
+            out["pts"] = [[round(u, 5), round(v, 5)] for u, v in self.poly]
         return out
 
     def key(self):
-        return Obstacle.key(self) + (self.level,)
+        return Obstacle.key(self) + (self.level,) + (tuple((round(u, 5), round(v, 5)) for u, v in self.poly)
+                                                     if self.poly else ())
+
+    def corners(self):
+        if not self.poly:
+            return Obstacle.corners(self)
+        r = math.radians(self.rot)
+        ex = (math.cos(r), -math.sin(r))
+        ey = (math.sin(r), math.cos(r))
+        out = []
+        for u, v in self.poly:
+            lx, ly = u * self.w, v * self.d
+            out.append((self.x + lx * ex[0] + ly * ey[0], self.y + lx * ex[1] + ly * ey[1]))
+        return out
+
+    def contains(self, x, y):
+        if not self.poly:
+            return Obstacle.contains(self, x, y)
+        r = math.radians(self.rot)
+        dx, dy = x - self.x, y - self.y
+        u = (dx * math.cos(r) - dy * math.sin(r)) / self.w
+        v = (dx * math.sin(r) + dy * math.cos(r)) / self.d
+        return point_in_poly(u, v, self.poly)
 
     @staticmethod
     def from_dict(d):
@@ -1847,10 +1874,233 @@ class HeatZone(Obstacle):
         o.w, o.d = max(0.25, o.w), max(0.25, o.d)
         o.level = "bottom" if d.get("level") == "bottom" else "top"
         o.pdf_name = bool(d.get("pdf_name", True))
+        pts = d.get("pts")
+        if isinstance(pts, list) and len(pts) >= 3:
+            try:
+                o.poly = [(float(u), float(v)) for u, v in pts]
+            except (TypeError, ValueError):
+                o.poly = None
         return o
 
     def copy(self):
         return HeatZone.from_dict(self.to_dict())
+
+
+def point_in_poly(x, y, pts):
+    """Ligt (x, y) binnen de veelhoek pts (even-oneven-regel)?"""
+    inside = False
+    n = len(pts)
+    j = n - 1
+    for i in range(n):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def polygon_area(pts):
+    """Oppervlakte van een veelhoek (m²)."""
+    a = 0.0
+    for i in range(len(pts)):
+        x0, y0 = pts[i - 1]
+        x1, y1 = pts[i]
+        a += x0 * y1 - x1 * y0
+    return abs(a) / 2.0
+
+
+def simplify_poly(pts, tol):
+    """Douglas-Peucker op een gesloten veelhoek: punten weg die minder dan tol van de lijn afwijken."""
+    if len(pts) < 4:
+        return list(pts)
+
+    def dp(seg):
+        if len(seg) < 3:
+            return seg
+        (ax, ay), (bx, by) = seg[0], seg[-1]
+        L = math.hypot(bx - ax, by - ay) or 1e-12
+        best, bi = -1.0, 0
+        for i in range(1, len(seg) - 1):
+            px, py = seg[i]
+            dist = abs((bx - ax) * (ay - py) - (ax - px) * (by - ay)) / L
+            if dist > best:
+                best, bi = dist, i
+        if best <= tol:
+            return [seg[0], seg[-1]]
+        return dp(seg[:bi + 1])[:-1] + dp(seg[bi:])
+
+    far = max(range(len(pts)), key=lambda i: (pts[i][0] - pts[0][0]) ** 2 + (pts[i][1] - pts[0][1]) ** 2)
+    a = dp(pts[:far + 1])
+    b = dp(pts[far:] + [pts[0]])
+    return a[:-1] + b[:-1]
+
+
+OUTLINE_GAP = 0.6         # m; gaten tot zo groot in de lijnen worden gedicht bij 'Omtrek uit DXF'
+OUTLINE_CELLS = 400       # raster voor de omtrek: hoogstens zoveel cellen langs de langste kant
+
+
+def outline_from_segments(segs, gap=OUTLINE_GAP):
+    """Buitenomtrek van een verzameling lijnen (x0, y0, x1, y1) op de plattegrond -> [(x, y), ...] rondom,
+    of None. Werkwijze: lijnen op een raster zetten, gaten tot 'gap' dichten, van buitenaf vullen,
+    terugkrimpen en de buitenrand volgen; daarna vereenvoudigen."""
+    if not segs:
+        return None
+    xs = [v for sg in segs for v in (sg[0], sg[2])]
+    ys = [v for sg in segs for v in (sg[1], sg[3])]
+    x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+    size = max(x1 - x0, y1 - y0)
+    if size < 0.5:
+        return None
+    r = max(0.05, size / OUTLINE_CELLS)
+    k = max(1, int(math.ceil(gap / 2.0 / r)))
+    pad = k + 2
+    nx = int((x1 - x0) / r) + 1 + 2 * pad
+    ny = int((y1 - y0) / r) + 1 + 2 * pad
+    occ = bytearray(nx * ny)
+    for ax, ay, bx, by in segs:
+        n = int(math.hypot(bx - ax, by - ay) / (r * 0.5)) + 1
+        for i in range(n + 1):
+            t = i / float(n)
+            ix = int((ax + (bx - ax) * t - x0) / r) + pad
+            iy = int((ay + (by - ay) * t - y0) / r) + pad
+            occ[iy * nx + ix] = 1
+    # gaten dichten: groeien met k cellen (eerst langs x, dan langs y)
+    grown = bytearray(nx * ny)
+    for iy in range(ny):
+        row = iy * nx
+        last = -10 ** 9
+        for ix in range(nx):
+            if occ[row + ix]:
+                last = ix
+            if ix - last <= k:
+                grown[row + ix] = 1
+        last = 10 ** 9
+        for ix in range(nx - 1, -1, -1):
+            if occ[row + ix]:
+                last = ix
+            if last - ix <= k:
+                grown[row + ix] = 1
+    dil = bytearray(nx * ny)
+    for ix in range(nx):
+        last = -10 ** 9
+        for iy in range(ny):
+            if grown[iy * nx + ix]:
+                last = iy
+            if iy - last <= k:
+                dil[iy * nx + ix] = 1
+        last = 10 ** 9
+        for iy in range(ny - 1, -1, -1):
+            if grown[iy * nx + ix]:
+                last = iy
+            if last - iy <= k:
+                dil[iy * nx + ix] = 1
+    # van buitenaf vullen: alles wat niet bereikt wordt hoort bij de vorm
+    outside = bytearray(nx * ny)
+    stack = [0]
+    outside[0] = 1
+    while stack:
+        c = stack.pop()
+        cx, cy = c % nx, c // nx
+        for nb in ((c - 1) if cx > 0 else -1, (c + 1) if cx < nx - 1 else -1,
+                   (c - nx) if cy > 0 else -1, (c + nx) if cy < ny - 1 else -1):
+            if nb >= 0 and not outside[nb] and not dil[nb]:
+                outside[nb] = 1
+                stack.append(nb)
+    # terugkrimpen met k cellen: vorm = niet-buiten, zonder de rand die erbij gegroeid is
+    near_out = bytearray(nx * ny)
+    for iy in range(ny):
+        row = iy * nx
+        last = -10 ** 9
+        for ix in range(nx):
+            if outside[row + ix]:
+                last = ix
+            if ix - last <= k:
+                near_out[row + ix] = 1
+        last = 10 ** 9
+        for ix in range(nx - 1, -1, -1):
+            if outside[row + ix]:
+                last = ix
+            if last - ix <= k:
+                near_out[row + ix] = 1
+    shape = bytearray(nx * ny)
+    for ix in range(nx):
+        last = -10 ** 9
+        for iy in range(ny):
+            if near_out[iy * nx + ix]:
+                last = iy
+            shape[iy * nx + ix] = 0 if iy - last <= k else 1
+        last = 10 ** 9
+        for iy in range(ny - 1, -1, -1):
+            if near_out[iy * nx + ix]:
+                last = iy
+            if last - iy <= k:
+                shape[iy * nx + ix] = 0
+    # alleen het grootste aaneengesloten stuk (losse snippers horen niet bij de omtrek)
+    label = [0] * (nx * ny)
+    best, best_n, cur = 0, 0, 0
+    for c0 in range(nx * ny):
+        if not shape[c0] or label[c0]:
+            continue
+        cur += 1
+        label[c0] = cur
+        stack, n = [c0], 0
+        while stack:
+            c = stack.pop()
+            n += 1
+            cx, cy = c % nx, c // nx
+            for nb in ((c - 1) if cx > 0 else -1, (c + 1) if cx < nx - 1 else -1,
+                       (c - nx) if cy > 0 else -1, (c + nx) if cy < ny - 1 else -1):
+                if nb >= 0 and shape[nb] and not label[nb]:
+                    label[nb] = cur
+                    stack.append(nb)
+        if n > best_n:
+            best, best_n = cur, n
+    if not best:
+        return None
+    shape = bytearray(1 if v == best else 0 for v in label)
+    # buitenrand volgen (randpunten van cellen, met de klok mee) vanaf de laagste-linkse cel
+    start = shape.index(1)
+
+    def filled(ix, iy):
+        return 0 <= ix < nx and 0 <= iy < ny and shape[iy * nx + ix]
+
+    sx, sy = start % nx, start // nx
+    # randvolgen langs de hoekpunten van het cellenraster (vierkantjes)
+    px, py, dx_, dy_ = sx, sy, 1, 0
+    pts = []
+    for _ in range(4 * nx * ny):
+        pts.append((px, py))
+        # cellen links-voor en rechts-voor ten opzichte van de looprichting
+        if (dx_, dy_) == (1, 0):
+            lf, rf = filled(px, py - 1), filled(px, py)
+        elif (dx_, dy_) == (0, 1):
+            lf, rf = filled(px, py), filled(px - 1, py)
+        elif (dx_, dy_) == (-1, 0):
+            lf, rf = filled(px - 1, py), filled(px - 1, py - 1)
+        else:
+            lf, rf = filled(px - 1, py - 1), filled(px, py - 1)
+        if lf:
+            dx_, dy_ = dy_, -dx_
+        elif not rf:
+            dx_, dy_ = -dy_, dx_
+        px, py = px + dx_, py + dy_
+        if (px, py) == (sx, sy):
+            break
+    world = [(x0 + (ix - pad) * r, y0 + (iy - pad) * r) for ix, iy in pts]
+    world = simplify_poly(world, r * 1.5)
+    return world if len(world) >= 3 and polygon_area(world) > 0.5 else None
+
+
+def zone_from_polygon(name, pts, z=0.0):
+    """Gebied met vrije vorm uit een omtrek op de plattegrond (wereldpunten)."""
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+    w, d = max(max(xs) - min(xs), 0.25), max(max(ys) - min(ys), 0.25)
+    zn = HeatZone(name, cx, cy, w, d, 0.0, z)
+    zn.poly = [((x - cx) / w, (y - cy) / d) for x, y in pts]
+    return zn
 
 
 SHAPE_STEP = 0.1          # m; maten afronden bij slepen met grepen
@@ -4939,6 +5189,33 @@ class AreaSet(ShapeSet):
         z = st.floor_all_at(cx, cy)
         return HeatZone(name, cx, cy, w, d, 0.0, st.surface_z if z is None else z)
 
+    def next_name(self):
+        names = {o.name for o in self.items}
+        k = len(self.items) + 1
+        while "%s %d" % (self.NEW_NAME, k) in names:
+            k += 1
+        return "%s %d" % (self.NEW_NAME, k)
+
+    def from_polygon(self, pts, name=None, z=None):
+        """Vrije vorm (punten op de plattegrond) -> nieuw gebied, geselecteerd, naamveld klaar om te typen."""
+        st = self.app.stage
+        if z is None:
+            cx = sum(p[0] for p in pts) / len(pts)
+            cy = sum(p[1] for p in pts) / len(pts)
+            zf = st.floor_all_at(cx, cy)
+            z = st.surface_z if zf is None else zf
+        zn = zone_from_polygon(name or self.next_name(), pts, z)
+        self.items.append(zn)
+        self.refresh()
+        self.show_tab()
+        self.select(len(self.items) - 1)
+        self.invalidate()
+        e = self.ent_name
+        e.focus_set()
+        e.select_range(0, "end")
+        e.icursor("end")
+        return zn
+
     def draw_one(self, cv, zn, sel):
         app = self.app
         pts = []
@@ -4969,6 +5246,7 @@ class App:
         self.cameras = []
         self.sel = None
         self.blocks = BlockSet(self)     # handmatige blokken (obstakels)
+        self._poly_pts = []              # vrije vorm in wording (wereldpunten)
         self.areas = AreaSet(self)       # getekende heatmap-gebieden
         self._grid = None
         self._cgrid = None               # grof raster tijdens slepen
@@ -5178,12 +5456,21 @@ class App:
         # ---- tabblad gebieden (getekende heatmap-gebieden) ----
         tz = ttk.Frame(self.nb_left, style="Inner.TFrame", padding=(0, 6, 0, 0))
         self.nb_left.add(tz, text="Gebieden")
-        ttk.Label(tz, text="Extra heatmap-gebieden, bv. B-stage, catwalk of looproute door de zaal. "
-                           "+ Gebied = rechthoek trekken op de tekening.",
+        ttk.Label(tz, text="Extra heatmap-gebieden, bv. podium, B-stage, catwalk of looproute. + Gebied = rechthoek "
+                           "trekken; Vrije vorm = hoekpunten klikken; Omtrek uit DXF = vorm van een laag of blok.",
                   style="Muted.TLabel", wraplength=S(300)).pack(anchor="w")
         self.var_zones_pdf = tk.BooleanVar(value=True)
         ttk.Checkbutton(tz, text="Gebieden in PDF tonen", variable=self.var_zones_pdf,
                         style="Card.TCheckbutton").pack(anchor="w", pady=(4, 0))
+        zrow = ttk.Frame(tz, style="Inner.TFrame")
+        zrow.pack(side="bottom", fill="x", pady=(6, 0))
+        self.btn_zpoly = ttk.Button(zrow, text="Vrije vorm", style="Soft.TButton",
+                                    command=lambda: self.set_mode("draw_poly"))
+        self.btn_zpoly.grid(row=0, column=0, sticky="ew")
+        self.btn_zdxf = ttk.Button(zrow, text="Omtrek uit DXF…", style="Soft.TButton", command=self.show_outline_dialog)
+        self.btn_zdxf.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        for c in range(2):
+            zrow.columnconfigure(c, weight=1, uniform="zrow")
         self.areas.build_list(tz)
         self.nb_left.bind("<<NotebookTabChanged>>", lambda e: self._on_left_tab())
 
@@ -5297,10 +5584,12 @@ class App:
         cv.bind("<ButtonPress-3>", self.on_pan_start)
         cv.bind("<B3-Motion>", self.on_pan_move)
         cv.bind("<Motion>", self.on_motion)
+        cv.bind("<Double-Button-1>", lambda e: self._finish_poly())
         cv.bind("<MouseWheel>", self.on_wheel)
         cv.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.15))
         cv.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.15))
         root.bind("<Escape>", lambda e: self._escape())
+        root.bind("<Return>", lambda e: self._finish_poly() if self.mode == "draw_poly" else None, add="+")
         # sneltoetsen
         root.bind("<Control-o>", lambda e: self.open_project())
         root.bind("<Control-O>", lambda e: self.open_dxf())
@@ -5391,6 +5680,94 @@ class App:
     def _left_wheel(self, step):
         if self.left_sb.winfo_ismapped():
             self.left_canvas.yview_scroll(step, "units")
+
+    def show_outline_dialog(self):
+        """Venster 'Omtrek uit DXF…': kies een laag of blok; de buitenomtrek van de lijnen wordt een gebied."""
+        st = self.stage
+        if st is None:
+            return
+        S = self.S
+        win = tk.Toplevel(self.root)
+        self._outline_win = win
+        win.title("Omtrek uit DXF – %s" % APP_NAME)
+        win.configure(background=COL_BG)
+        win.transient(self.root)
+        win.geometry("620x560")
+        set_window_icon(win)
+        outer, inner = self._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        ttk.Label(inner, text="Omtrek uit DXF", style="Head.TLabel").pack(anchor="w")
+        ttk.Label(inner, text="Kies de laag of het blok van het podium. De buitenrand van de lijnen wordt een gebied "
+                              "(gaten tot %s m worden gedicht). Gebruik dit als het podium in de DXF alleen als "
+                              "lijnen staat." % fmt(OUTLINE_GAP, 1),
+                  style="Muted.TLabel", wraplength=S(560)).pack(anchor="w", pady=(2, 8))
+        bottom = ttk.Frame(inner, style="Inner.TFrame")
+        bottom.pack(side="bottom", fill="x", pady=(8, 0))
+        form = ttk.Frame(inner, style="Inner.TFrame")
+        form.pack(side="bottom", fill="x", pady=(8, 0))
+        frame = ttk.Frame(inner, style="Inner.TFrame")
+        frame.pack(fill="both", expand=True)
+        tv = ttk.Treeview(frame, columns=("kind", "size"), show="tree headings", selectmode="browse")
+        tv.heading("#0", text="Laag / blok")
+        tv.heading("kind", text="Soort")
+        tv.heading("size", text="Afmeting (m)")
+        tv.column("#0", width=S(300))
+        tv.column("kind", width=S(60), anchor="center")
+        tv.column("size", width=S(110), anchor="center")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        rows = []
+        for (kind, name), segs in st.preview.items():
+            if len(segs) < 3:
+                continue
+            xs = [v for sg in segs for v in (sg[0], sg[2])]
+            ys = [v for sg in segs for v in (sg[1], sg[3])]
+            w, d = max(xs) - min(xs), max(ys) - min(ys)
+            if max(w, d) >= 1.0:
+                chosen = (kind == "L" and name in st.floor_layers) or (kind == "B" and name in st.floor_blocks)
+                rows.append((not chosen, -w * d, kind, name, w, d))
+        rows.sort()
+        for i, (_c, _a, kind, name, w, d) in enumerate(rows):
+            tv.insert("", "end", iid=str(i), text="  " + str(name),
+                      values=("laag" if kind == "L" else "blok", "%s x %s" % (fmt(w, 1), fmt(d, 1))))
+        var_z = tk.StringVar(master=win, value=fmt(st.surface_z, 2))
+        var_name = tk.StringVar(master=win, value="Podium")
+        ttk.Label(form, text="Naam", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Entry(form, textvariable=var_name, width=22).grid(row=1, column=0, sticky="ew", padx=(0, 8))
+        ttk.Label(form, text="Hoogte vloer (m)", style="Muted.TLabel").grid(row=0, column=1, sticky="w")
+        ttk.Entry(form, textvariable=var_z, width=10).grid(row=1, column=1, sticky="ew")
+        form.columnconfigure(0, weight=1)
+        var_msg = tk.StringVar(master=win, value="")
+        ttk.Label(bottom, textvariable=var_msg, style="Warn.TLabel", wraplength=S(330)).pack(side="left")
+
+        def make():
+            sel = tv.selection()
+            if not sel:
+                var_msg.set("Kies eerst een laag of blok.")
+                return
+            _c, _a, kind, name, _w, _d = rows[int(sel[0])]
+            try:
+                z = parse_num(var_z.get())
+            except ValueError:
+                var_msg.set("Hoogte is geen getal.")
+                return
+            zn = self.zone_from_dxf(kind, name, z, var_name.get().strip() or None)
+            if zn is None:
+                var_msg.set("Geen omtrek gevonden in deze laag of dit blok.")
+                return
+            win.destroy()
+            self.status("Gebied '%s' gemaakt uit de omtrek van %s (%s m², vloer %s m)." % (
+                zn.name, name, fmt(polygon_area(zn.corners()), 0), fmt(z, 2)))
+
+        win._make = make
+        win._tree = tv
+        win._vars = (var_name, var_z, var_msg)
+        ttk.Button(bottom, text="Maak gebied", style="Accent.TButton", command=make).pack(side="right")
+        ttk.Button(bottom, text="Annuleren", style="Soft.TButton", command=win.destroy).pack(side="right", padx=(0, 8))
+        if rows:
+            tv.selection_set("0")
 
     def show_fm_import(self):
         """Venster 'Uit Follow-Me…': de waarden van 'Calculated Camera Position' in Follow-Me overtypen."""
@@ -6304,6 +6681,16 @@ class App:
         if mode in ("place_zone", "place_obst"):
             self._shapes(mode[6:]).start_place()
             return
+        if mode == "draw_poly":
+            if self.stage is None:
+                return
+            self.areas.show_tab()
+            self.mode = mode
+            self._poly_pts = []
+            self.canvas.configure(cursor="crosshair")
+            self.status("Klik de hoekpunten van het gebied. Afsluiten: klik op het eerste punt, dubbelklik of Enter. "
+                        "(Esc = annuleren)")
+            return
         if mode is not None and (self.stage is None or self.sel is None):
             return
         self.mode = mode
@@ -6321,7 +6708,64 @@ class App:
     def _escape(self):
         if self.drag is not None and self.drag[0] == "rubber":
             self.drag = None
+        self._poly_pts = []
         self.set_mode(None)
+
+    # ------------------------------------------------------------- vrije vorm tekenen
+    def _poly_click(self, ev):
+        pts = self._poly_pts
+        if len(pts) >= 3:
+            fx, fy = self.w2s(*pts[0])
+            if math.hypot(ev.x - fx, ev.y - fy) <= HANDLE_PX * 1.5:
+                self._finish_poly()
+                return
+        p = self.s2w(ev.x, ev.y)
+        if pts:
+            lx, ly = self.w2s(*pts[-1])
+            if math.hypot(ev.x - lx, ev.y - ly) < 3:          # dubbelklik: geen dubbel punt
+                return
+        pts.append(p)
+        self._draw_poly_rubber(ev.x, ev.y)
+
+    def _draw_poly_rubber(self, mx=None, my=None):
+        cv = self.canvas
+        cv.delete("rubber")
+        pts = [self.w2s(*p) for p in self._poly_pts]
+        if not pts:
+            return
+        line = [c for p in pts for c in p]
+        if mx is not None:
+            line += [mx, my]
+        if len(line) >= 4:
+            cv.create_line(*line, fill=COL_ACCENT, width=2, dash=(6, 3), tags="rubber")
+        fx, fy = pts[0]
+        cv.create_oval(fx - 6, fy - 6, fx + 6, fy + 6, outline=COL_ACCENT, width=2, fill="#FFFFFF", tags="rubber")
+        for x, y in pts[1:]:
+            cv.create_oval(x - 3, y - 3, x + 3, y + 3, outline=COL_ACCENT, fill=COL_ACCENT, tags="rubber")
+
+    def _finish_poly(self):
+        if self.mode != "draw_poly":
+            return
+        pts = list(self._poly_pts)
+        self._poly_pts = []
+        self.canvas.delete("rubber")
+        self.set_mode(None)
+        if len(pts) < 3 or polygon_area(pts) < 0.25:
+            self.status("Te weinig punten voor een gebied (minstens 3).")
+            return
+        self.areas.from_polygon(pts)
+        self.status("Typ een naam en druk op Enter. Grepen: hoeken en zijden = maat (de vorm schaalt mee), "
+                    "rondje = draaien.")
+
+    def zone_from_dxf(self, kind, name, z, zone_name=None):
+        """Gebied uit de buitenomtrek van de lijnen van een DXF-laag ('L') of -blok ('B') -> gebied of None."""
+        if self.stage is None:
+            return None
+        segs = self.stage.preview.get((kind, name), [])
+        pts = outline_from_segments(segs)
+        if not pts:
+            return None
+        return self.areas.from_polygon(pts, zone_name or name, z)
 
     def on_press(self, ev):
         if self.stage is None:
@@ -6329,6 +6773,9 @@ class App:
         wx, wy = self.s2w(ev.x, ev.y)
         if self.mode in ("draw_zone", "draw_obst"):
             self.drag = ("rubber", self.mode, wx, wy)
+            return
+        if self.mode == "draw_poly":
+            self._poly_click(ev)
             return
         for ss in (self.areas, self.blocks):          # plaatsen gaat altijd voor (ook op een greep of camera)
             if self.mode == "place_" + ss.KEY and ss.sel is not None:
@@ -6537,6 +6984,8 @@ class App:
     def on_motion(self, ev):
         if self.stage is None:
             return
+        if self.mode == "draw_poly" and self._poly_pts:
+            self._draw_poly_rubber(ev.x, ev.y)
         wx, wy = self.s2w(ev.x, ev.y)
         z = self.stage.height_at(wx, wy)
         txt = "X %s  Y %s m" % (fmt(wx, 2), fmt(wy, 2))
@@ -7772,7 +8221,8 @@ class SelfTest:
                       ("camera's", self.t_cameras), ("resolutie en doelhoogte", self.t_res_target),
                       ("slepen: grof/fijn + snelheid", self.t_drag), ("zichtlijn", self.t_sightline),
                       ("zichtlijn-geheugen per camera", self.t_bins),
-                      ("gebieden", self.t_areas), ("blokken", self.t_blocks), ("PDF", self.t_pdf),
+                      ("gebieden", self.t_areas), ("vrije vorm en omtrek uit DXF", self.t_polygon),
+                      ("blokken", self.t_blocks), ("PDF", self.t_pdf),
                       ("opslaan en openen", self.t_save_open), ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("afronden", self.t_finish)]
@@ -8752,6 +9202,141 @@ class SelfTest:
         ss.delete()
         self.settle()
         self.check("gebied weg: alles weer als eerst", self.state() == self.start)
+        self.tab(0)
+
+    def t_polygon(self):
+        """Gebied met vrije vorm: rekenwerk, tekenen met klikken (afsluiten op 3 manieren), maat/draaien schaalt
+        de vorm mee, opslaan, en 'Omtrek uit DXF' (met venster)."""
+        app = self.app
+        ss = app.areas
+        n0 = len(ss.items)
+        # rekenwerk
+        sq = zone_from_polygon("t", [(0, 0), (20, 0), (20, 10), (10, 4), (0, 10)], 1.0)
+        self.check("vrije vorm: binnen/buiten (holle V)", sq.contains(10, 2) and not sq.contains(10, 8) and
+                   sq.contains(2, 8) and not sq.contains(25, 5))
+        self.check("vrije vorm: oppervlakte", abs(polygon_area(sq.corners()) - 140.0) < 1e-6,
+                   fmt(polygon_area(sq.corners()), 1))
+        back = HeatZone.from_dict(json.loads(json.dumps(sq.to_dict())))
+        self.check("vrije vorm: opslaan en lezen", back.key() == sq.key() and back.poly is not None)
+        rect = HeatZone("r", 10, 5, 20, 10)
+        self.check("rechthoek blijft rechthoek (geen 'pts' in het bestand)", "pts" not in rect.to_dict())
+        sq.w *= 2.0
+        self.check("breedte x2 -> oppervlakte x2", abs(polygon_area(sq.corners()) - 280.0) < 1e-6)
+        sq.w /= 2.0
+        sq.rot = 90.0
+        self.check("draaien houdt de oppervlakte", abs(polygon_area(sq.corners()) - 140.0) < 1e-6)
+        segs = [(0, 0, 10, 0), (10, 0, 10, 10), (10, 10, 0, 10), (0, 10, 0, 6), (0, 5.6, 0, 0)]
+        out = outline_from_segments(segs)
+        self.check("omtrek uit lijnen met een gat van 0,4 m", out is not None and abs(polygon_area(out) - 100) < 3,
+                   fmt(polygon_area(out), 1) if out else "-")
+        # tekenen met klikken
+        fx, fy = self._free_spot()
+        tri = [(fx - 5, fy - 2), (fx + 5, fy - 2), (fx, fy + 4)]
+        for finish in ("eerste punt", "Enter", "dubbelklik"):
+            app.set_mode("draw_poly")
+            self.check("Vrije vorm: tekenmodus (%s)" % finish, app.mode == "draw_poly" and app._left_tab() == "zone")
+            for x, y in tri:
+                app.on_press(SelfTestEvent(*app.w2s(x, y)))
+                app.on_release(SelfTestEvent(*app.w2s(x, y)))
+            mx, my = app.w2s(fx + 8, fy + 8)
+            app.on_motion(SelfTestEvent(mx, my))
+            self.check("stippellijn tijdens tekenen", bool(app.canvas.find_withtag("rubber")))
+            if finish == "eerste punt":
+                app.on_press(SelfTestEvent(*app.w2s(*tri[0])))
+            elif finish == "Enter":
+                app._finish_poly()
+            else:
+                p = app.w2s(*tri[-1])
+                app.on_press(SelfTestEvent(*p))
+                app._finish_poly()
+            self.root.update()
+            zn = ss.items[-1] if len(ss.items) > n0 else None
+            want = polygon_area([app.s2w(*app.w2s(x, y)) for x, y in tri])
+            self.check("afsluiten met %s -> driehoek" % finish, zn is not None and zn.poly and len(zn.poly) == 3 and
+                       abs(polygon_area(zn.corners()) - want) < 0.05 * want and app.mode is None,
+                       "%s m²" % fmt(polygon_area(zn.corners()), 1) if zn else "-")
+            if zn is not None and len(ss.items) > n0:
+                ss.select(len(ss.items) - 1)
+                ss.delete()
+        app.set_mode("draw_poly")
+        for x, y in tri[:2]:
+            app.on_press(SelfTestEvent(*app.w2s(x, y)))
+        app._escape()
+        self.check("Esc annuleert vrije vorm", app.mode is None and len(ss.items) == n0 and
+                   not app.canvas.find_withtag("rubber"))
+        app.set_mode("draw_poly")
+        for x, y in tri[:2]:
+            app.on_press(SelfTestEvent(*app.w2s(x, y)))
+        app._finish_poly()
+        self.check("2 punten = geen gebied", len(ss.items) == n0)
+        # vrije vorm in de heatmap, verslepen, grepen, velden
+        app.set_mode("draw_poly")
+        for x, y in tri:
+            app.on_press(SelfTestEvent(*app.w2s(x, y)))
+        app._finish_poly()
+        zn = ss.items[-1]
+        ss.var_name.set("Zelftest-vrije-vorm")
+        ss.apply()
+        self.settle()
+        areas = {a[0]: a for a in app.analysis.stats[0].get("areas", [])}
+        self.check("vrije vorm telt mee in de heatmap", zn.name in areas and areas[zn.name][2] > 0,
+                   areas.get(zn.name))
+        a0 = polygon_area(zn.corners())
+        ss.vars["w"].set(fmt(zn.w * 2, 2))
+        ss.apply()
+        self.check("breedte typen schaalt de vorm", abs(polygon_area(zn.corners()) - 2 * a0) < 0.05 * a0)
+        x0 = zn.x
+        p = app.w2s(zn.x, zn.y - 0.5)
+        self.drag(p, (p[0] + 30, p[1]))
+        self.check("vrije vorm verslepen", abs(zn.x - x0) > 0.3 and len(zn.poly) == 3)
+        self.shot("vrije vorm")
+        ss.delete()
+        # omtrek uit DXF (via het venster)
+        st = app.stage
+        cand = [k for k, v in st.preview.items() if len(v) >= 3]
+        exp = (self.expect or {}).get("omtrek")
+        if exp:
+            key = (exp["soort"], exp["naam"])
+        else:
+            chosen = [(k, n) for k, n in cand if (k == "L" and n in st.floor_layers) or (k == "B" and n in st.floor_blocks)]
+            key = (chosen or sorted(cand, key=lambda k: -len(st.preview[k])) or [None])[0]
+        if key is None or key not in st.preview:
+            self.check("omtrek uit DXF: geen bruikbare laag in deze DXF", True)
+        else:
+            app.show_outline_dialog()
+            self.root.update()
+            win = app._outline_win
+            tv = win._tree
+            rows = [(tv.item(i, "text").strip(), i) for i in tv.get_children()]
+            iid = [i for txt, i in rows if txt == str(key[1])]
+            self.check("venster Omtrek uit DXF: lijst met lagen/blokken", bool(rows) and bool(iid), "%d regels" % len(rows))
+            self.shot("venster Omtrek uit DXF", win)
+            if iid:
+                tv.selection_set(iid[0])
+                var_name, var_z, _msg = win._vars
+                var_name.set("Zelftest-omtrek")
+                var_z.set(fmt(exp.get("hoogte", 1.0) if exp else 1.0, 2))
+                win._make()
+                self.root.update()
+                zn = ss.items[-1] if len(ss.items) > n0 else None
+                area = polygon_area(zn.corners()) if zn else 0.0
+                if exp:
+                    ok = exp["m2_min"] <= area <= exp["m2_max"]
+                    lim = " (verwacht %s-%s m²)" % (exp["m2_min"], exp["m2_max"])
+                else:
+                    ok = area > 0.5
+                    lim = ""
+                self.check("omtrek uit %s '%s'" % ("laag" if key[0] == "L" else "blok", key[1]),
+                           zn is not None and zn.name == "Zelftest-omtrek" and ok and not win.winfo_exists(),
+                           "%s m², %d punten%s" % (fmt(area, 0), len(zn.poly) if zn else 0, lim))
+                if zn is not None:
+                    self.settle()
+                    self.shot("omtrek uit DXF")
+                    ss.delete()
+            elif win.winfo_exists():
+                win.destroy()
+        self.settle()
+        self.check("terug als eerst", len(ss.items) == n0 and self.state() == self.start)
         self.tab(0)
 
     def t_blocks(self):
