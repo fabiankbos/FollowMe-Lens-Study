@@ -40,7 +40,7 @@ except ImportError:          # pragma: no cover
 
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.025"
+VERSION = "v0.026"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -124,7 +124,7 @@ TEXTS = {
     "lg_three": ("3 of meer", None),
     "lg_usable_short": ("(bruikbaar = ≥ %d px/m)", None),
     "lg_gap_short": ("Gat (gearceerd)", None),
-    "lg_pxm": ("(px/m)", None),
+    "lg_pxm": ("(px/m; tussen haakjes: persoon 1,80 m in beeld)", None),
     "lg_gap": ("Gat: geen camera >= %d px/m (gearceerd)", None),
     "lg_usable": ("Bruikbaar = zicht vrij en >= %d px/m", None),
     "lg_note1": ("Gemeten op %s boven het podium,", None),
@@ -2940,13 +2940,14 @@ def legend_items(mode, compact=False):
         return items
     items = []
     prev = None
+    ph = lambda v: int(round(v * PERSON_HEIGHT))     # persoon van 1,80 m in pixels
     for th, name, col in QUALITY_CLASSES:
         if prev is None:
-            rng = ("≥ %d" if compact else ">= %d px/m") % th
+            rng = ("≥ %d (≥ %d px)" if compact else ">= %d px/m, persoon >= %d px") % (th, ph(th))
         elif th == 0:
-            rng = ("< %d" if compact else "< %d px/m") % prev
+            rng = ("< %d (< %d px)" if compact else "< %d px/m, persoon < %d px") % (prev, ph(prev))
         else:
-            rng = ("%d–%d" if compact else "%d – %d px/m") % (th, prev)
+            rng = ("%d–%d (%d–%d px)" if compact else "%d – %d px/m, persoon %d – %d px") % (th, prev, ph(th), ph(prev))
         items.append((col, ("%s %s" if compact else "%s  (%s)") % (name, rng)))
         prev = th
     items.append((COLOR_NOT_VISIBLE, tx("not_visible")))
@@ -3054,6 +3055,30 @@ def run_steps(gen):
             return stop.value
 
 
+OP_PAD = 14        # px; rand rond de monitoren in de operator view
+OP_GAP = 12        # px tussen twee monitoren
+OP_HEAD = 22       # px voor de kop boven elke monitor
+
+
+def operator_monitor_size(w, h, res, n, one):
+    """Grootte van één monitor in de operator view -> (breedte, hoogte) in pixels. one=True: 1:1 (de beeldresolutie
+    van Follow-Me, pixel-op-pixel); anders passend in w x h met n monitoren naast elkaar."""
+    rw, rh = res
+    if one:
+        return rw, rh
+    s = min((w - 2 * OP_PAD - OP_GAP * (n - 1)) / float(n * rw), (h - 2 * OP_PAD - OP_HEAD) / float(rh))
+    s = max(s, 0.02)
+    return max(16, int(rw * s)), max(9, int(rh * s))
+
+
+def operator_image_steps(stage, analysis, idxs, w, h, context=True, dots=False):
+    """Beelden van alle monitoren in de operator view (generator; returnwaarde = lijst PPM-bytes)."""
+    out = []
+    for i in idxs:
+        out.append((yield from view_image_steps(stage, analysis, i, w, h, context, dots)))
+    return out
+
+
 def camera_box(w, h, res):
     """Grootste kader met de verhouding van de beeldresolutie (16:9) binnen w x h, gecentreerd
     -> (x, y, breedte, hoogte) in hele pixels."""
@@ -3064,9 +3089,11 @@ def camera_box(w, h, res):
     return (w - bw) // 2, (h - bh) // 2, max(bw, 16), max(bh, 9)
 
 
-def view_image_steps(stage, analysis, cam_index, w, h, context=True):
-    """Camerabeeld als PPM, in kleine stappen (generator; returnwaarde = PPM-bytes)."""
-    dots, polys, opolys, fills, cpolys = yield from camera_view_steps(stage, analysis, cam_index, w, h, context)
+def view_image_steps(stage, analysis, cam_index, w, h, context=True, dots=True):
+    """Camerabeeld als PPM, in kleine stappen (generator; returnwaarde = PPM-bytes).
+    dots=False: zonder de heatmap-punten (operator view: zoals de volgspotter het ziet)."""
+    dots, polys, opolys, fills, cpolys = yield from camera_view_steps(stage, analysis, cam_index, w, h, context,
+                                                                       dots=dots)
     buf = bytearray(_rgb(COL_VIEW_BG) * (w * h))
     fb = _rgb(VIEW_OBST_FILL)
     for k, t in enumerate(fills):
@@ -3082,7 +3109,7 @@ def view_image_steps(stage, analysis, cam_index, w, h, context=True):
     return b"P6 %d %d 255\n" % (w, h) + bytes(buf)
 
 
-def camera_view_steps(stage, analysis, cam_index, w, h, context=True, light=False):
+def camera_view_steps(stage, analysis, cam_index, w, h, context=True, light=False, dots=True):
     """Generatorversie van camera_view_geometry: levert af en toe None op (interface kan tussendoor
     werken); returnwaarde = (dots, polylijnen, obstakel-polylijnen, obstakelvlakken, context-polylijnen).
     light=True: alleen punten en lijnen van het speelvlak (live beeld tijdens slepen)."""
@@ -3091,8 +3118,9 @@ def camera_view_steps(stage, analysis, cam_index, w, h, context=True, light=Fals
     sx = w / W
     sy = h / H
     mask = analysis.masks[cam_index]
+    want_dots = dots
     dots = []
-    for idx, sm in enumerate(pc.sample_points(analysis.cells)):
+    for idx, sm in enumerate(pc.sample_points(analysis.cells) if want_dots else ()):
         if sm is not None:
             col = VIEW_BLOCKED_DOT if (mask is not None and mask[idx]) else quality_color(sm[2])
             dots.append((sm[0] * sx, sm[1] * sy, col))
@@ -3196,7 +3224,7 @@ def camera_view_steps(stage, analysis, cam_index, w, h, context=True, light=Fals
 #  Aanzichten (voor / zij / camera-zij): orthografische projectie, gedeeld door scherm en PDF
 # ---------------------------------------------------------------------------
 
-VIEWS = [("top", "Boven"), ("front", "Voor"), ("side", "Zij"), ("camera", "Camera")]
+VIEWS = [("top", "Boven"), ("front", "Voor"), ("side", "Zij"), ("camera", "Camera"), ("operator", "Operator")]
 VIEW_LABEL = dict(VIEWS)
 VIEW_KEY = {lab: k for k, lab in VIEWS}
 ORTHO_LINE = "#9AA5B4"          # tekening in voor-/zijaanzicht
@@ -4445,6 +4473,9 @@ def setup_style(root, scale=1.0):
                     bordercolor=COL_BORDER, lightcolor=COL_BG, darkcolor=COL_BG)
     style.map("TNotebook.Tab", background=[("selected", COL_SOFT), ("active", COL_SOFT_H)],
               foreground=[("selected", COL_ACCENT_P)], lightcolor=[("selected", COL_SOFT)])
+    # linkerkolom: vier tabbladen naast elkaar (v0.026) -> smallere tabs, zodat de namen passen
+    style.configure("Left.TNotebook.Tab", padding=(4, 5), font=(FONT_FAMILY, 9, "bold"))
+    style.map("Left.TNotebook.Tab", padding=[("selected", (4, 5))])
     style.configure("Card.TCheckbutton", background=COL_CARD, foreground=COL_TEXT, indicatorcolor="#FFFFFF",
                     indicatorbackground="#FFFFFF")
     style.map("Card.TCheckbutton", background=[("active", COL_CARD)],
@@ -4468,6 +4499,8 @@ ZONE_LABELS = [("x", "X (m)"), ("y", "Y (m)"), ("z", "Vloer reserve (m)"), ("w",
                ("rot", "Draaiing (°)")]
 OBST_LABELS = [("x", "X (m)"), ("y", "Y (m)"), ("z", "Z onderkant (m)"), ("w", "Breedte (m)"),
                ("d", "Diepte (m)"), ("h", "Hoogte (m)"), ("rot", "Draaiing (°)")]
+PERSON_NUDGE = {"x": (0.1, 2), "y": (0.1, 2), "h": (0.05, 2), "rot": (5.0, 0)}
+PERSON_LABELS = [("x", "X (m)"), ("y", "Y (m)"), ("h", "Lengte (m)"), ("rot", "Kijkrichting (°)")]
 
 
 def valid_overlap(v):
@@ -4541,7 +4574,7 @@ def load_stage(path, unit=None, progress=None, obst_layers=(), obst_blocks=(), f
 
 def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, obstacles=(),
                     obst_layers=(), obst_blocks=(), multicam=False, floor_layers=(), floor_blocks=(), zones=(),
-                    context=True, floor_max=None, zones_pdf=True):
+                    context=True, floor_max=None, zones_pdf=True, persons=()):
     return {
         "app": APP_NAME,
         "version": VERSION,
@@ -4562,6 +4595,7 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "context": bool(context),
         "floor_max": floor_max,
         "zones_pdf": bool(zones_pdf),
+        "persons": [p.to_dict() for p in persons],
     }
 
 
@@ -4602,6 +4636,7 @@ def project_from_dict(data):
         "context": bool(data.get("context", True)),
         "floor_max": _num_or_none(data.get("floor_max")),
         "zones_pdf": bool(data.get("zones_pdf", True)),
+        "persons": [Person.from_dict(p) for p in data.get("persons", []) if isinstance(p, dict)],
     }
 
 
@@ -4722,6 +4757,372 @@ def draw_ortho_overlay(cv, scene, to_px, w, h, view):
 
 
 # ===========================================================================
+#  PERSONEN: meetpoppen (v0.026). Tellen niet mee voor heatmap/dekking en blokkeren geen zicht.
+# ===========================================================================
+PERSON_MIN_H, PERSON_MAX_H = 0.5, 2.5   # m; lengte van een persoon
+PERSON_R = 0.25                         # m; straal van het rondje op de plattegrond
+PERSON_HIT_PX = 9                       # px; klikken binnen zoveel pixels pakt de persoon ook als hij klein is
+PERSON_HIDDEN = "#8A939F"               # kleur van een verborgen deel (achter een obstakel)
+PERSON_OUT = "#B9C1CC"                  # persoon niet in beeld van de camera
+PERSON_EDGE = "#1E2A38"
+PERSON_SAMPLES = (0.04, 0.28, 0.53, 0.75, 0.93)   # zichtlijn-punten als deel van de lengte: voeten .. hoofd
+_PL = (0.35, -0.45, 0.82)
+PERSON_LIGHT = tuple(v / math.sqrt(sum(c * c for c in _PL)) for v in _PL)   # licht van schuin boven/voor
+
+
+def _part_box(cx, cy, z0, z1, w0, d0, w1=None, d1=None, skip=()):
+    """Taps blok in lokale maten (x = opzij, y = kijkrichting, z = omhoog) -> (vlakken, middelpunt)."""
+    w1 = w0 if w1 is None else w1
+    d1 = d0 if d1 is None else d1
+    b = [(cx - w0 / 2, cy - d0 / 2, z0), (cx + w0 / 2, cy - d0 / 2, z0), (cx + w0 / 2, cy + d0 / 2, z0),
+         (cx - w0 / 2, cy + d0 / 2, z0)]
+    t = [(cx - w1 / 2, cy - d1 / 2, z1), (cx + w1 / 2, cy - d1 / 2, z1), (cx + w1 / 2, cy + d1 / 2, z1),
+         (cx - w1 / 2, cy + d1 / 2, z1)]
+    faces = {"back": [b[0], b[1], t[1], t[0]], "right": [b[1], b[2], t[2], t[1]], "front": [b[2], b[3], t[3], t[2]],
+             "left": [b[3], b[0], t[0], t[3]], "top": [t[0], t[1], t[2], t[3]], "bottom": [b[3], b[2], b[1], b[0]]}
+    return [f for k, f in faces.items() if k not in skip], (cx, cy, (z0 + z1) / 2.0)
+
+
+def _person_template():
+    """Mensfiguur van 1,80 m als vlakken in lokale maten -> [(punten, buitenkant-normaal)]. 41 vlakken:
+    voeten, benen, romp, armen en een hoofd (zeskantige dubbele piramide). Vlak gekleurd, licht en snel."""
+    parts = []
+    for sx in (-1, 1):
+        parts.append(_part_box(0.10 * sx, 0.05, 0.0, 0.08, 0.10, 0.26, skip=("bottom", "back")))
+        parts.append(_part_box(0.10 * sx, 0.0, 0.08, 0.92, 0.12, 0.13, 0.16, 0.18, skip=("top", "bottom")))
+        parts.append(_part_box(0.265 * sx, 0.0, 0.82, 1.44, 0.08, 0.10, 0.10, 0.11, skip=("top", "bottom")))
+    parts.append(_part_box(0.0, 0.0, 0.90, 1.48, 0.34, 0.20, 0.44, 0.22, skip=("bottom",)))
+    zc, rh, vh = 1.665, 0.105, 0.135
+    ring = [(rh * math.cos(math.radians(30 + 60 * k)), 0.01 + rh * math.sin(math.radians(30 + 60 * k)), zc)
+            for k in range(6)]
+    top, bot = (0.0, 0.01, zc + vh), (0.0, 0.01, zc - vh)
+    head = []
+    for k in range(6):
+        a, b = ring[k], ring[(k + 1) % 6]
+        head.append([a, b, top])
+        head.append([b, a, bot])
+    parts.append((head, (0.0, 0.01, zc)))
+    out = []
+    for faces, c in parts:
+        for f in faces:
+            p0, p1, p2 = f[0], f[1], f[2]
+            ax, ay, az = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            bx, by, bz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+            n = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+            ln = math.sqrt(sum(v * v for v in n)) or 1.0
+            n = [v / ln for v in n]
+            m = [sum(p[k] for p in f) / len(f) for k in range(3)]
+            if sum(n[k] * (m[k] - c[k]) for k in range(3)) < 0:
+                n = [-v for v in n]
+            out.append((f, tuple(n)))
+    return out
+
+
+PERSON_TEMPLATE = _person_template()
+
+
+class Person:
+    """Meetpop: x, y = waar hij staat, h = lengte (m), rot = kijkrichting in graden met de klok mee (zoals pan;
+    0 = +Y). De hoogte waarop hij staat volgt uit de tekening (person_floor), niet uit het bestand.
+    w en d (vaste maat van het rondje) zijn er voor de draaigreep en de gedeelde vormen-code."""
+
+    FIELDS = ("x", "y", "h", "rot")
+
+    def __init__(self, name="Persoon 1", x=0.0, y=0.0, h=PERSON_HEIGHT, rot=180.0):
+        self.name = name
+        self.x, self.y = x, y
+        self.h = h
+        self.rot = rot
+        self.w = self.d = 2.0 * PERSON_R
+
+    def to_dict(self):
+        out = {"name": self.name}
+        for k in self.FIELDS:
+            out[k] = getattr(self, k)
+        return out
+
+    @staticmethod
+    def from_dict(d):
+        p = Person()
+        if "name" in d:
+            p.name = str(d["name"])
+        for k in Person.FIELDS:
+            if k in d:
+                try:
+                    setattr(p, k, float(d[k]))
+                except (TypeError, ValueError):
+                    pass
+        p.h = min(PERSON_MAX_H, max(PERSON_MIN_H, p.h))
+        p.rot %= 360.0
+        return p
+
+    def copy(self):
+        return Person.from_dict(self.to_dict())
+
+    def key(self):
+        return tuple(round(getattr(self, k), 4) for k in self.FIELDS)
+
+    def corners(self):
+        return Obstacle.corners(self)
+
+    def contains(self, x, y):
+        return math.hypot(x - self.x, y - self.y) <= PERSON_R * 1.3
+
+    def mesh(self, z0):
+        """Vlakken in de wereld -> [(punten, normaal, deel van de lengte bij het midden van het vlak)]."""
+        s = self.h / PERSON_HEIGHT
+        ex, ey = shape_axes(self)
+        x0, y0 = self.x, self.y
+        out = []
+        for pts, (nx, ny, nz) in PERSON_TEMPLATE:
+            wp = [(x0 + s * (lx * ex[0] + ly * ey[0]), y0 + s * (lx * ex[1] + ly * ey[1]), z0 + s * lz)
+                  for lx, ly, lz in pts]
+            n = (nx * ex[0] + ny * ey[0], nx * ex[1] + ny * ey[1], nz)
+            frac = sum(p[2] for p in pts) / len(pts) / PERSON_HEIGHT
+            out.append((wp, n, frac))
+        return out
+
+
+def person_floor(stage, blocks, zones, x, y):
+    """Waar staat een persoon op -> (z, tekst). Een blok gaat voor (hij staat erbovenop: snappen), dan een
+    getekend gebied, dan het speelvlak uit de DXF, dan elke vloer uit de DXF."""
+    best = None
+    for o in blocks:
+        if o.contains(x, y) and (best is None or o.z + o.h > best[0]):
+            best = (o.z + o.h, "blok %s" % o.name)
+    if best is not None:
+        return best
+    if stage is None:
+        return 0.0, "vloer"
+    for zn in reversed(list(zones)):
+        if zn.contains(x, y):
+            z = _floor_sample(stage.floor_low_at if zn.level == "bottom" else stage.height_at, x, y)
+            if z is None:
+                z = _floor_sample(stage.floor_all_at, x, y)
+            return (zn.z if z is None else z), zn.name
+    z = _floor_sample(stage.height_at, x, y)
+    if z is not None:
+        return z, "speelvlak (DXF)"
+    z = _floor_sample(stage.floor_all_at, x, y)
+    if z is not None:
+        return z, "vloer (DXF)"
+    return stage.surface_z, "standaard vloer"
+
+
+def person_default_rot(x, y, cameras):
+    """Standaard kijkt een persoon naar de zaal: naar het midden van de camera's (5° stappen); zonder camera's
+    naar -Y."""
+    if not cameras:
+        return 180.0
+    cx = sum(c.x for c in cameras) / len(cameras)
+    cy = sum(c.y for c in cameras) / len(cameras)
+    if math.hypot(cx - x, cy - y) < 1e-6:
+        return 180.0
+    return (round(math.degrees(math.atan2(cx - x, cy - y)) / ROT_STEP) * ROT_STEP) % 360.0
+
+
+def _segment_cells(x0, y0, x1, y1, c):
+    """Vakken (i, j) van c x c m die het lijnstuk op de plattegrond raakt (Amanatides-Woo)."""
+    i, j = int(math.floor(x0 / c)), int(math.floor(y0 / c))
+    ie, je = int(math.floor(x1 / c)), int(math.floor(y1 / c))
+    dx, dy = x1 - x0, y1 - y0
+    si = 1 if dx > 0 else -1
+    sj = 1 if dy > 0 else -1
+    inf = float("inf")
+    tdx = abs(c / dx) if dx else inf
+    tdy = abs(c / dy) if dy else inf
+    tmx = (((i + (si > 0)) * c - x0) / dx) if dx else inf
+    tmy = (((j + (sj > 0)) * c - y0) / dy) if dy else inf
+    out = [(i, j)]
+    for _ in range(abs(ie - i) + abs(je - j)):
+        if tmx < tmy:
+            i += si
+            tmx += tdx
+        else:
+            j += sj
+            tmy += tdy
+        out.append((i, j))
+    return out
+
+
+class OccIndex:
+    """Vlakken die het zicht blokkeren in vakken van 1 x 1 m op de plattegrond: snel losse zichtlijnen controleren
+    (personen), los van de indeling van de zichtlijn-module. Zelfde regels: vlakken vlak bij de camera en het
+    doelpunt zelf tellen niet (OCC_NEAR, OCC_EPS)."""
+
+    CELL = 1.0
+
+    def __init__(self, tris):
+        self.tris = tris
+        idx = {}
+        c = self.CELL
+        for k, t in enumerate(tris):
+            xs = (t[0][0], t[1][0], t[2][0])
+            ys = (t[0][1], t[1][1], t[2][1])
+            for i in range(int(math.floor(min(xs) / c)), int(math.floor(max(xs) / c)) + 1):
+                for j in range(int(math.floor(min(ys) / c)), int(math.floor(max(ys) / c)) + 1):
+                    lst = idx.get((i, j))
+                    if lst is None:
+                        idx[(i, j)] = [k]
+                    else:
+                        lst.append(k)
+        self.idx = idx
+
+    def blocked(self, origin, target):
+        ox, oy, oz = origin
+        dx, dy, dz = target[0] - ox, target[1] - oy, target[2] - oz
+        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if dist < 1e-9:
+            return False
+        tmin = OCC_NEAR / dist
+        tmax = 1.0 - OCC_EPS
+        seen = set()
+        tris = self.tris
+        for cell in _segment_cells(ox, oy, target[0], target[1], self.CELL):
+            for k in self.idx.get(cell, ()):
+                if k in seen:
+                    continue
+                seen.add(k)
+                (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = tris[k]
+                e1x, e1y, e1z = x2 - x1, y2 - y1, z2 - z1
+                e2x, e2y, e2z = x3 - x1, y3 - y1, z3 - z1
+                px = dy * e2z - dz * e2y
+                py = dz * e2x - dx * e2z
+                pz = dx * e2y - dy * e2x
+                det = e1x * px + e1y * py + e1z * pz
+                if -1e-12 < det < 1e-12:
+                    continue
+                inv = 1.0 / det
+                tx, ty, tz = ox - x1, oy - y1, oz - z1
+                u = (tx * px + ty * py + tz * pz) * inv
+                if u < 0.0 or u > 1.0:
+                    continue
+                qx = ty * e1z - tz * e1y
+                qy = tz * e1x - tx * e1z
+                qz = tx * e1y - ty * e1x
+                v = (dx * qx + dy * qy + dz * qz) * inv
+                if v < 0.0 or u + v > 1.0:
+                    continue
+                tt = (e2x * qx + e2y * qy + e2z * qz) * inv
+                if tmin < tt < tmax:
+                    return True
+        return False
+
+
+def person_in_camera(person, z0, cam, res, occ=None):
+    """Hoe ziet camera cam deze persoon -> dict:
+      px      lengte in Follow-Me-pixels, echt gemeten in het beeld van voeten tot kruin (lensvervorming en kanteling
+              tellen mee); None als voeten of kruin buiten het lensmodel vallen
+      pxm     px/m op halve hoogte (zelfde maat als de heatmap); quality = naam van de klasse, color = kleur
+      frame   "in" / "deels" / "uit": hoeveel van de zichtlijn-punten op de sensor vallen
+      hidden  per zichtlijn-punt True als een obstakel ervoor zit (None zonder obstakels / niet berekend)
+      state   tekst: zichtbaar / deels verborgen / verborgen / deels in beeld / niet in beeld"""
+    pc = PosedCamera(cam, res)
+    x, y, h = person.x, person.y, person.h
+    a = pc.project(x, y, z0)
+    b = pc.project(x, y, z0 + h)
+    px = None if a is None or b is None else math.hypot(a[0] - b[0], a[1] - b[1]) * pc.scale
+    k = pc.lens.kernel(*pc._to_cam(x, y, z0 + h / 2.0))
+    dist = math.sqrt((x - cam.x) ** 2 + (y - cam.y) ** 2 + (z0 + h / 2.0 - cam.z) ** 2)
+    pxm = k[2] * pc.scale / dist if k is not None and dist > 1e-6 else None
+    pts = [(x, y, z0 + f * h) for f in PERSON_SAMPLES]
+    on = [s is not None for s in pc.sample_points(pts)]
+    frame = "in" if all(on) else ("uit" if not any(on) else "deels")
+    hidden = None
+    if occ is not None:
+        org = (cam.x, cam.y, cam.z)
+        hidden = [occ.blocked(org, p) for p in pts]
+    if frame == "uit":
+        state = "niet in beeld"
+    elif hidden is not None and all(hd for hd, o in zip(hidden, on) if o):
+        state = "verborgen"
+    elif hidden is not None and any(hd for hd, o in zip(hidden, on) if o):
+        state = "deels verborgen"
+    elif frame == "deels":
+        state = "deels in beeld"
+    else:
+        state = "zichtbaar"
+    return {"px": px, "pxm": pxm, "quality": quality_name(pxm) if pxm else "-",
+            "color": quality_color(pxm) if pxm and frame != "uit" else PERSON_OUT, "frame": frame,
+            "hidden": hidden, "state": state}
+
+
+def person_label(info, short=False):
+    """'52 px · Matig' (+ ' · deels verborgen' als dat zo is)."""
+    if info["frame"] == "uit" or info["px"] is None:
+        return "niet in beeld"
+    txt = "%d px" % round(info["px"]) if short else "%d px · %s" % (round(info["px"]), info["quality"])
+    if info["state"] not in ("zichtbaar",):
+        txt += " · " + info["state"]
+    return txt
+
+
+def _shade(col, f):
+    r, g, b = _rgb(col)
+    return "#%02X%02X%02X" % (min(255, int(r * f)), min(255, int(g * f)), min(255, int(b * f)))
+
+
+def _mix(col, other, t):
+    a, b = _rgb(col), _rgb(other)
+    return "#%02X%02X%02X" % tuple(int(a[k] * (1 - t) + b[k] * t) for k in range(3))
+
+
+def person_face_color(base, n, hidden_part):
+    lit = 0.62 + 0.45 * max(0.0, n[0] * PERSON_LIGHT[0] + n[1] * PERSON_LIGHT[1] + n[2] * PERSON_LIGHT[2])
+    return _shade(PERSON_HIDDEN if hidden_part else _mix(base, "#FFFFFF", 0.25), lit)
+
+
+def _hidden_for(frac, hidden):
+    if not hidden:
+        return False
+    best = min(range(len(PERSON_SAMPLES)), key=lambda k: abs(PERSON_SAMPLES[k] - frac))
+    return hidden[best]
+
+
+def person_polys_camera(person, z0, pc, sx, sy, ox, oy, info):
+    """Vlakken van een persoon in een camerabeeld -> [(punten op het canvas, kleur)] van ver naar dichtbij.
+    sx, sy = canvaspixels per kalibratiepixel, ox, oy = linkerbovenhoek van het beeld op het canvas."""
+    cx, cy, cz = pc.cam.x, pc.cam.y, pc.cam.z
+    out = []
+    for pts, n, frac in person.mesh(z0):
+        m = [sum(p[k] for p in pts) / len(pts) for k in range(3)]
+        if n[0] * (cx - m[0]) + n[1] * (cy - m[1]) + n[2] * (cz - m[2]) <= 0:
+            continue                                        # achterkant
+        flat = []
+        for p in pts:
+            q = pc.project(*p)
+            if q is None:
+                flat = None
+                break
+            flat.extend((ox + q[0] * sx, oy + q[1] * sy))
+        if flat is None:
+            continue
+        depth = (m[0] - cx) ** 2 + (m[1] - cy) ** 2 + (m[2] - cz) ** 2
+        out.append((depth, flat, person_face_color(info["color"], n, _hidden_for(frac, info["hidden"]))))
+    out.sort(key=lambda r: -r[0])
+    return [(flat, col) for _d, flat, col in out]
+
+
+def person_polys_ortho(person, z0, view, to_px, color):
+    """Vlakken van een persoon in een voor- of zijaanzicht -> [(punten, kleur)] van ver naar dichtbij."""
+    if view == "front":                     # vanuit de zaal: kijkt langs +Y
+        look, mp, depth = (0.0, 1.0, 0.0), (lambda p: (p[0], p[2])), (lambda m: -m[1])
+    else:                                   # zijaanzicht: kijkt langs -X
+        look, mp, depth = (-1.0, 0.0, 0.0), (lambda p: (p[1], p[2])), (lambda m: m[0])
+    out = []
+    for pts, n, _frac in person.mesh(z0):
+        if n[0] * look[0] + n[1] * look[1] + n[2] * look[2] >= 0:
+            continue
+        m = [sum(p[k] for p in pts) / len(pts) for k in range(3)]
+        flat = []
+        for p in pts:
+            flat.extend(to_px(*mp(p)))
+        out.append((depth(m), flat, person_face_color(color, n, False)))
+    out.sort(key=lambda r: r[0])
+    return [(flat, col) for _d, flat, col in out]
+
+
+# ===========================================================================
 #  VORMEN: handmatige blokken en getekende gebieden (één gedeeld onderdeel)
 # ===========================================================================
 class ShapeSet:
@@ -4789,6 +5190,7 @@ class ShapeSet:
         self.btn_del.grid(row=0, column=2, sticky="ew")
         for c in range(3):
             bar.columnconfigure(c, weight=1, uniform="shape_" + self.KEY)
+        self.bar = bar
 
     def build_props(self, parent):
         app = self.app
@@ -5059,6 +5461,7 @@ class ShapeSet:
             if sel:
                 app._draw_handles(o, self.KEY)
         cv.tag_raise("obst")
+        cv.tag_raise("person")
         cv.tag_raise("cam")
         cv.tag_raise("occ")
 
@@ -5231,6 +5634,136 @@ class AreaSet(ShapeSet):
                        font=(FONT_FAMILY, size, "bold"), tags="zone")
 
 
+class PersonSet(ShapeSet):
+    """Meetpoppen: + Persoon en klikken waar hij staat; verslepen, draaien met de draaigreep. Hij staat vanzelf op
+    de vloer eronder of bovenop het blok waar hij op staat. Alleen tekenen: geen heatmap of zichtlijn opnieuw."""
+    KEY = "person"
+    TAB = 3
+    NOUN = "persoon"
+    NEW_NAME = "Persoon"
+    DEL_WORD = "Persoon"
+    PROPS_TITLE = "Persoon-eigenschappen"
+    MIN_APPLY = PERSON_MIN_H
+    DUP_DX = 1.0
+    TAGS = ("persons",)
+    LIVE_TYPING = True
+    LABELS = PERSON_LABELS
+    NUDGE = PERSON_NUDGE
+    POS = {"x": (2, 0), "y": (2, 2), "h": (2, 4), "rot": (0, 4)}
+    TREE = ("Persoon", "Lengte  •  in beeld", 120, 150)
+    ADD_TEXT = "+ Persoon"
+    PRESS_ANY_TAB = True
+
+    def build_list(self, parent):
+        ShapeSet.build_list(self, parent)
+        for c in range(3):                      # '+ Persoon' is langer: kolommen naar hun tekst, rest gelijk
+            self.bar.columnconfigure(c, weight=1, uniform="")
+        for b in (self.btn_dup, self.btn_del):
+            b.configure(width=0)
+
+    def build_extra(self, fr):
+        ttk.Label(fr, text="Staat op", style="Muted.TLabel").grid(row=4, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        self.var_on = tk.StringVar(value="")
+        ttk.Label(fr, textvariable=self.var_on, style="Small.TLabel").grid(row=5, column=0, columnspan=6, sticky="w")
+        ttk.Label(fr, text="In beeld (lengte in Follow-Me-pixels)", style="Muted.TLabel").grid(
+            row=6, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        self.var_cams = tk.StringVar(value="")
+        self.lbl_cams = ttk.Label(fr, textvariable=self.var_cams, style="Small.TLabel", justify="left")
+        self.lbl_cams.grid(row=7, column=0, columnspan=6, sticky="w")
+        return 8
+
+    def load_extra(self, o):
+        self.load_info()
+
+    def load_info(self):
+        """Velden 'Staat op' en 'In beeld' bijwerken (na verslepen, nieuwe zichtlijn of andere camera)."""
+        app = self.app
+        o = self.current()
+        if o is None or app.stage is None:
+            self.var_on.set("")
+            self.var_cams.set("")
+            return
+        z, on = app.person_floor(o)
+        self.var_on.set("%s  (%s m)" % (on, fmt(z, 2)))
+        lines = []
+        if app._analysis_usable():
+            for i, c in enumerate(app.analysis.cameras):
+                info = app.person_info(o, i)
+                lines.append("%s:  %s" % (c.name, person_label(info)))
+        self.var_cams.set("\n".join(lines))
+
+    def apply(self, reload=True):
+        o = self.current()
+        if o is not None and not self.app._loading_props:
+            try:
+                v = parse_num(self.vars["h"].get())
+                if v > PERSON_MAX_H:
+                    self.vars["h"].set(fmt(PERSON_MAX_H, 2))
+            except ValueError:
+                pass
+        ShapeSet.apply(self, reload)
+
+    def size_text(self, o):
+        info = self.app.person_info(o, self.app.sel)
+        return "%s m  •  %s" % (fmt(o.h, 2), "-" if info is None else person_label(info, short=True))
+
+    def add(self):
+        """+ Persoon: klik op de tekening waar hij moet staan."""
+        if self.app.stage is None:
+            return
+        self.show_tab()
+        self.app.set_mode("draw_person")
+
+    def at(self, wx, wy):
+        app = self.app
+        sx, sy = app.w2s(wx, wy)
+        lim = max(PERSON_HIT_PX, PERSON_R * 1.3 * app.view_s)
+        for i in range(len(self.items) - 1, -1, -1):
+            px, py = app.w2s(self.items[i].x, self.items[i].y)
+            if math.hypot(px - sx, py - sy) <= lim:
+                return i
+        return None
+
+    def place_text(self, o):
+        return "Klik op de tekening waar '%s' moet staan.  (Esc = annuleren)" % o.name
+
+    def next_name(self):
+        names = {o.name for o in self.items}
+        k = len(self.items) + 1
+        while "%s %d" % (self.NEW_NAME, k) in names:
+            k += 1
+        return "%s %d" % (self.NEW_NAME, k)
+
+    def new_at(self, wx, wy, name=None):
+        """Nieuwe persoon op (wx, wy), kijkend naar de zaal; geselecteerd, naamveld klaar om te typen."""
+        p = Person(name or self.next_name(), wx, wy, PERSON_HEIGHT, person_default_rot(wx, wy, self.app.cameras))
+        self.items.append(p)
+        self.refresh()
+        self.show_tab()
+        self.select(len(self.items) - 1)
+        self.invalidate()
+        e = self.ent_name
+        e.focus_set()
+        e.select_range(0, "end")
+        e.icursor("end")
+        return p
+
+    def draw_one(self, cv, p, sel):
+        app = self.app
+        sx, sy = app.w2s(p.x, p.y)
+        r = max(5.0, PERSON_R * app.view_s)
+        info = app.person_info(p, app.sel)
+        col = PERSON_OUT if info is None else (PERSON_HIDDEN if info["state"] == "verborgen" else info["color"])
+        _ex, ey = shape_axes(p)
+        cv.create_line(sx, sy, sx + ey[0] * r * 1.9, sy - ey[1] * r * 1.9, fill=PERSON_EDGE, width=2, arrow="last",
+                       arrowshape=(6, 7, 3), tags="person")
+        cv.create_oval(sx - r, sy - r, sx + r, sy + r, fill=col, outline=COL_ACCENT if sel else PERSON_EDGE,
+                       width=3 if sel else 1.5, tags="person")
+        txt = p.name if info is None else "%s  %s" % (p.name, person_label(info, short=True))
+        cv.create_text(sx + r + 4, sy + r * 0.6, text=txt, anchor="w", fill=COL_TEXT,
+                       font=(FONT_FAMILY, 8, "bold" if sel else "normal"), tags="person")
+
+
 # ===========================================================================
 #  HOOFDVENSTER
 # ===========================================================================
@@ -5248,6 +5781,12 @@ class App:
         self.blocks = BlockSet(self)     # handmatige blokken (obstakels)
         self._poly_pts = []              # vrije vorm in wording (wereldpunten)
         self.areas = AreaSet(self)       # getekende heatmap-gebieden
+        self.persons = PersonSet(self)   # meetpoppen (v0.026)
+        self._pocc = None                # (obstakel-handtekening, OccIndex) voor de zichtlijn naar personen
+        self._pinfo = {}                 # cache: persoon + camera -> person_in_camera
+        self._op_one = False             # operator view 1:1 (pixel-op-pixel) in plaats van passend
+        self._aux_geom = None            # waar de beelden in het aanzicht staan (voor de personen erover)
+        self._aux_imgs = []
         self._grid = None
         self._cgrid = None               # grof raster tijdens slepen
         self._plan_ready = False         # canvas klaar voor de tekening (lijnen als één afbeelding)
@@ -5308,6 +5847,7 @@ class App:
         setup_style(root, self.ui)
         self._build_ui()
         self._wire_left_scroll()
+        root.after(150, self._fit_bars)
         root.report_callback_exception = self._tk_exception
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         if check_updates:                 # niet tijdens de zelftest
@@ -5332,8 +5872,10 @@ class App:
         _, top = self._card(root, row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(10, 6))
         ttk.Label(top, text=APP_NAME, style="Title.TLabel").pack(side="left")
         ttk.Label(top, text="  " + VERSION, style="Version.TLabel").pack(side="left", pady=(4, 0))
-        ttk.Label(top, text="   Follow-Me trackingcamera's  •  %s" % CAMERA_MODEL,
-                  style="Muted.TLabel").pack(side="left", pady=(4, 0))
+        self.lbl_sub = ttk.Label(top, text="   Follow-Me trackingcamera's  •  %s" % CAMERA_MODEL, style="Muted.TLabel")
+        self.lbl_sub.pack(side="left", pady=(4, 0))
+        self.top_bar = top
+        top.bind("<Configure>", lambda e: self._fit_bars())
         self.btn_pdf = ttk.Button(top, text="PDF exporteren", style="Accent.TButton", command=self.export_pdf)
         self.btn_pdf.pack(side="right", padx=(6, 0))
         ttk.Button(top, text="Updates", style="Soft.TButton", command=self.show_updates).pack(side="right",
@@ -5404,7 +5946,7 @@ class App:
         rows[3][1].bind("<<ComboboxSelected>>", lambda e: self.invalidate("analysis"))
 
         _, cl = self._card(left, row=1, column=0, sticky="nsew", pady=(0, 6))
-        self.nb_left = ttk.Notebook(cl)
+        self.nb_left = ttk.Notebook(cl, style="Left.TNotebook")
         self.nb_left.pack(fill="both", expand=True)
         # ---- tabblad camera's ----
         tc = ttk.Frame(self.nb_left, style="Inner.TFrame", padding=(0, 6, 0, 0))
@@ -5472,6 +6014,13 @@ class App:
         for c in range(2):
             zrow.columnconfigure(c, weight=1, uniform="zrow")
         self.areas.build_list(tz)
+        # ---- tabblad personen (meetpoppen) ----
+        tp = ttk.Frame(self.nb_left, style="Inner.TFrame", padding=(0, 6, 0, 0))
+        self.nb_left.add(tp, text="Personen")
+        ttk.Label(tp, text="Meetpoppen: zie hoe groot iemand in beeld is. + Persoon = klikken waar hij staat. Telt niet "
+                           "mee voor de heatmap en blokkeert geen zicht.",
+                  style="Muted.TLabel", wraplength=S(300)).pack(anchor="w")
+        self.persons.build_list(tp)
         self.nb_left.bind("<<NotebookTabChanged>>", lambda e: self._on_left_tab())
 
         # ---- eigenschappen (camera of obstakel) ----
@@ -5532,17 +6081,24 @@ class App:
         # eigenschappen van blokken en gebieden
         self.blocks.build_props(prc)
         self.areas.build_props(prc)
+        self.persons.build_props(prc)
 
 
         # --- midden: plattegrond ---
         _, mid = self._card(root, row=1, column=1, sticky="nsew", padx=0, pady=0)
         tb = ttk.Frame(mid, style="Inner.TFrame")
         tb.pack(fill="x", pady=(0, 6))
+        self.tool_bar = tb
+        tb.bind("<Configure>", lambda e: self._fit_bars())
         self.var_view = tk.StringVar(value=VIEW_LABEL["top"])
         self.cmb_view = ttk.Combobox(tb, textvariable=self.var_view, values=[lab for _k, lab in VIEWS],
                                      state="readonly", width=8)
         self.cmb_view.pack(side="left")
         self.cmb_view.bind("<<ComboboxSelected>>", lambda e: self.on_view_change())
+        self.btn_one = ttk.Button(tb, text="1:1", style="Soft.TButton", width=0, command=lambda: self._op_set_one(True))
+        self.var_opdots = tk.BooleanVar(value=False)
+        self.chk_opdots = ttk.Checkbutton(tb, text="Heatmap-punten", variable=self.var_opdots, style="Card.TCheckbutton",
+                                          command=lambda: self._schedule_aux(10))
         ttk.Button(tb, text="Passend", style="Soft.TButton", width=0, command=self.fit_view).pack(side="right")
         self.var_heat = tk.StringVar(value=HEAT_LABEL["selected"])
         self.cmb_heat = ttk.Combobox(tb, textvariable=self.var_heat, values=[HEAT_LABEL["selected"], HEAT_LABEL["off"]],
@@ -5550,15 +6106,27 @@ class App:
         self.cmb_heat.pack(side="right", padx=(0, 8))
         self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: (self._build_legend(), self.invalidate("heat")))
         self.var_auto = tk.BooleanVar(value=bool(self.settings.get("auto_occlusion", True)))
-        ttk.Checkbutton(tb, text="Automatisch", variable=self.var_auto, style="Card.TCheckbutton",
-                        command=self.on_auto_toggle).pack(side="right", padx=(0, 14))
+        self.chk_auto = ttk.Checkbutton(tb, text="Automatisch", variable=self.var_auto, style="Card.TCheckbutton",
+                                        command=self.on_auto_toggle)
+        self.chk_auto.pack(side="right", padx=(0, 14))
         self.btn_calc = ttk.Button(tb, text="Bereken", style="Soft.TButton", width=0, command=self.calc_occlusion)
         self.btn_calc.pack(side="right", padx=(0, 6))
         self.canvas = tk.Canvas(mid, background="#FFFFFF", highlightthickness=0, cursor="arrow")
         self.canvas.pack(fill="both", expand=True)
         # voor-, zij- en groot camerabeeld (alleen bekijken)
-        self.aux = tk.Canvas(mid, background="#FFFFFF", highlightthickness=0)
+        self.aux_box = ttk.Frame(mid, style="Inner.TFrame")
+        self.aux_box.rowconfigure(0, weight=1)
+        self.aux_box.columnconfigure(0, weight=1)
+        self.aux = tk.Canvas(self.aux_box, background="#FFFFFF", highlightthickness=0)
+        self.aux.grid(row=0, column=0, sticky="nsew")
+        self.aux_vsb = ttk.Scrollbar(self.aux_box, orient="vertical", command=self.aux.yview)
+        self.aux_hsb = ttk.Scrollbar(self.aux_box, orient="horizontal", command=self.aux.xview)
+        self.aux.configure(xscrollcommand=self.aux_hsb.set, yscrollcommand=self.aux_vsb.set)
         self.aux.bind("<Configure>", lambda e: self._schedule_aux(150))
+        self.aux.bind("<ButtonPress-1>", lambda e: self.aux.scan_mark(e.x, e.y) if self._op_scroll() else None)
+        self.aux.bind("<B1-Motion>", lambda e: self.aux.scan_dragto(e.x, e.y, gain=1) if self._op_scroll() else None)
+        self.aux.bind("<MouseWheel>", self._aux_wheel)
+        self.aux.bind("<Shift-MouseWheel>", lambda e: self._aux_wheel(e, True))
         self._aux_key = None
         self._aux_gen = None
         self._aux_job = None
@@ -5660,6 +6228,40 @@ class App:
         """Pixelmaat geschaald met de Windows-schaal."""
         return int(round(n * self.ui))
 
+    def _fit_bars(self):
+        """Bovenbalk en werkbalk passend houden bij grote Windows-schaal (150 %): eerst valt de ondertitel weg,
+        de heatmap-keuzelijst wordt smaller (tot 12 tekens). Operator view: geen heatmap-keuze (zie Heatmap-punten)."""
+        top, sub = self.top_bar, self.lbl_sub
+        others = sum(c.winfo_reqwidth() for c in top.winfo_children() if c is not sub) + self.S(80)
+        if sub.winfo_ismapped() and others + sub.winfo_reqwidth() > top.winfo_width():
+            sub.pack_forget()
+        elif not sub.winfo_ismapped() and others + sub.winfo_reqwidth() <= top.winfo_width() - self.S(20):
+            sub.pack(side="left", pady=(4, 0), after=top.winfo_children()[1])
+        tb = self.tool_bar
+        op = self.view_mode() == "operator"
+        if op and self.cmb_heat.winfo_ismapped():
+            self.cmb_heat.pack_forget()
+        elif not op and not self.cmb_heat.winfo_ismapped():
+            self.cmb_heat.pack(side="right", padx=(0, 8), before=self.chk_auto)
+
+        def too_wide():
+            tb.update_idletasks()
+            return sum(c.winfo_reqwidth() for c in tb.winfo_children() if c.winfo_ismapped()) + self.S(36) > \
+                tb.winfo_width()
+        if op:
+            self.chk_auto.configure(text="Automatisch")
+            if too_wide():
+                self.chk_auto.configure(text="Auto")
+            return
+        width = 19
+        self.chk_auto.configure(text="Automatisch")
+        self.cmb_heat.configure(width=width)
+        while width > 9 and too_wide():
+            width -= 1
+            self.cmb_heat.configure(width=width)
+        if too_wide():
+            self.chk_auto.configure(text="Auto")
+
     def _fit_left(self):
         """Linkerkolom: binnenkant even breed als de kolom en minstens even hoog (dan rekt de cameralijst mee);
         is de inhoud hoger dan het venster, dan verschijnt de scrollbalk."""
@@ -5692,7 +6294,7 @@ class App:
         win.title("Omtrek uit DXF – %s" % APP_NAME)
         win.configure(background=COL_BG)
         win.transient(self.root)
-        win.geometry("620x560")
+        win.geometry("%dx%d" % (S(620), S(560)))          # meeschalen met Windows (v0.026: viel af bij 125 %)
         set_window_icon(win)
         outer, inner = self._card(win)
         outer.pack(fill="both", expand=True, padx=12, pady=12)
@@ -5868,6 +6470,12 @@ class App:
             txt = ("Blokken blokkeren het zicht maar tellen niet als podiumvloer.\n\n+ Blok = rechthoek trekken op de "
                    "tekening. Sleep een blok om het te verplaatsen. Grepen op hoeken en zijden = maat, rondje = draaien "
                    "(Shift = per 1°).")
+        elif tab == "person":
+            txt = ("Personen zijn meetpoppen: ze laten zien hoe groot iemand in beeld is (in Follow-Me-pixels, van voeten tot "
+                   "kruin) en of hij achter een obstakel staat. Ze tellen niet mee voor de heatmap en blokkeren geen zicht."
+                   "\n\n+ Persoon = klik op de tekening. Een persoon staat vanzelf op de vloer eronder, of bovenop een blok "
+                   "als je hem daarop zet. Sleep om te verplaatsen; rondje = kijkrichting (Shift = per 1°).\n\n"
+                   "Aanzicht 'Operator' toont het beeld zoals de volgspotter het ziet; 1:1 = pixel-op-pixel.")
         elif tab == "zone":
             txt = ("Bovenste vloer = podium of tribune; onderste vloer = bv. een looproute onder een tribune (minstens "
                    "2 m vrij).\n\n'Vloer reserve' geldt waar de DXF geen vloer heeft.\n\n+ Gebied = rechthoek trekken. "
@@ -5905,7 +6513,8 @@ class App:
         state = ["!disabled"] if on else ["disabled"]
         for b in (self.btn_pdf, self.btn_save, self.btn_add, self.btn_dup, self.btn_del, self.btn_place, self.btn_fm,
                   self.btn_aim, self.blocks.btn_add, self.blocks.btn_dup, self.blocks.btn_del, self.blocks.btn_place, self.btn_layers,
-                  self.btn_calc, self.btn_floor, self.areas.btn_add, self.areas.btn_dup, self.areas.btn_del, self.areas.btn_place):
+                  self.btn_calc, self.btn_floor, self.areas.btn_add, self.areas.btn_dup, self.areas.btn_del, self.areas.btn_place,
+                  self.persons.btn_add, self.persons.btn_dup, self.persons.btn_del, self.persons.btn_place):
             b.state(state)
 
     def status(self, text):
@@ -5936,11 +6545,14 @@ class App:
         self.floor_blocks = []
         self.zones = []
         self.zsel = None
+        self.persons.items = []
+        self.persons.sel = None
         self.floor_max = None
         self.analysis = None
         self.refresh_tree()
         self.blocks.refresh()
         self.areas.refresh()
+        self.persons.refresh()
         self.var_project.set(os.path.splitext(os.path.basename(path))[0])
         self.project_path = ""
         self.load_dxf(path, None, None)
@@ -6050,11 +6662,12 @@ class App:
                 return
         self.blocks.apply()
         self.areas.apply()
+        self.persons.apply()
         data = project_to_dict(self.var_project.get(), self.dxf_path, self.unit, self.target_h(),
                                self.var_res.get(), self.heat_mode(), self.cameras, self.obstacles,
                                self.obst_layers, self.obst_blocks, self.var_multicam.get(),
                                self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
-                               self.floor_max, self.var_zones_pdf.get())
+                               self.floor_max, self.var_zones_pdf.get(), self.persons.items)
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, indent=2, ensure_ascii=False)
@@ -6106,6 +6719,10 @@ class App:
         self.zones = proj["zones"]
         self.floor_max = proj["floor_max"]
         self.zsel = 0 if self.zones else None
+        self.persons.items = proj["persons"]
+        self.persons.sel = 0 if self.persons.items else None
+        self.persons.refresh()
+        self.persons.load()
         self.var_context.set(proj["context"])
         self.var_zones_pdf.set(proj["zones_pdf"])
         self.areas.refresh()
@@ -6453,6 +7070,12 @@ class App:
                 self._shape_sig = sig
                 self.blocks.draw()
                 self.areas.draw()
+        if d & {"persons", "analysis", "obst", "zones", "plan", "cameras"}:
+            # personen: alleen tekenen (de beelden zelf blijven staan)
+            self.persons.draw()
+            self.persons.refresh()
+            self.persons.load_info()
+            self._draw_person_overlays()
         t_c0 = time.perf_counter()
         if "cameras" in d:
             self._draw_cameras()
@@ -6509,6 +7132,9 @@ class App:
     def fit_view(self):
         if self.stage is None:
             return
+        if self.view_mode() == "operator":
+            self._op_set_one(False)            # operator view: Passend = alle monitoren in beeld
+            return
         cv = self.canvas
         w = max(cv.winfo_width(), 200)
         h = max(cv.winfo_height(), 200)
@@ -6520,6 +7146,7 @@ class App:
             self.view_s, self.view_ox, self.view_oy = s, ox, oy
             self.areas.draw()
             self.blocks.draw()
+            self.persons.draw()
             self._draw_cameras()
             self.invalidate("heat")
             self._schedule_lines(0)
@@ -6678,8 +7305,15 @@ class App:
             self.status("Trek een rechthoek op de tekening voor het nieuwe %s (klik en sleep).  (Esc = annuleren)"
                         % ("gebied" if mode == "draw_zone" else "blok"))
             return
-        if mode in ("place_zone", "place_obst"):
+        if mode in ("place_zone", "place_obst", "place_person"):
             self._shapes(mode[6:]).start_place()
+            return
+        if mode == "draw_person":
+            if self.stage is None:
+                return
+            self.mode = mode
+            self.canvas.configure(cursor="crosshair")
+            self.status("Klik op de tekening waar de nieuwe persoon moet staan.  (Esc = annuleren)")
             return
         if mode == "draw_poly":
             if self.stage is None:
@@ -6777,7 +7411,13 @@ class App:
         if self.mode == "draw_poly":
             self._poly_click(ev)
             return
-        for ss in (self.areas, self.blocks):          # plaatsen gaat altijd voor (ook op een greep of camera)
+        if self.mode == "draw_person":
+            self.set_mode(None)
+            self.persons.new_at(wx, wy)
+            self.status("Typ een naam en druk op Enter. Sleep de persoon om hem te verplaatsen; rondje = kijkrichting "
+                        "(Shift = per 1°).")
+            return
+        for ss in (self.areas, self.blocks, self.persons):   # plaatsen gaat altijd voor (ook op een greep of camera)
             if self.mode == "place_" + ss.KEY and ss.sel is not None:
                 ss.place_at(wx, wy)
                 return
@@ -6810,7 +7450,7 @@ class App:
                 self.invalidate("heat", "cameras", "values", "view")
             self.canvas.configure(cursor="fleur")
             return
-        for ss in (self.areas, self.blocks):
+        for ss in (self.persons, self.areas, self.blocks):
             if not ss.PRESS_ANY_TAB and self._left_tab() != ss.KEY:
                 continue
             i = ss.at(wx, wy)
@@ -6847,7 +7487,7 @@ class App:
                 resize_shape(shape, hsx, hsy, wx, wy, ss.MIN_HANDLE)
             ss.moved()
             return
-        if kind in ("zone", "obst"):
+        if kind in ("zone", "obst", "person"):
             ss = self._shapes(kind)
             o = ss.items[idx]
             wx, wy = self.s2w(ev.x, ev.y)
@@ -6879,7 +7519,7 @@ class App:
         if kind == "handle":
             self._shapes(drag[1][0]).released()
             return
-        if kind in ("zone", "obst"):
+        if kind in ("zone", "obst", "person"):
             self._shapes(kind).released()
         if kind == "cam":
             self.canvas.configure(cursor="arrow")
@@ -6895,7 +7535,7 @@ class App:
     def _selected_shape(self):
         """Het blok of gebied met grepen: alleen het geselecteerde, in zijn eigen tabblad -> (soort, index, object)."""
         tab = self._left_tab()
-        for ss in (self.areas, self.blocks):
+        for ss in (self.areas, self.blocks, self.persons):
             if tab == ss.KEY and ss.current() is not None:
                 return ss.KEY, ss.sel, ss.current()
         return None
@@ -6926,6 +7566,8 @@ class App:
         """Grepen die op het scherm passen: zijgreep alleen bij een zijde >= HANDLE_SIDE_MIN_PX, hoekgrepen alleen
         bij een vorm >= HANDLE_CORNER_MIN_PX. Zo liggen ze bij kleine vormen niet over elkaar (verslepen en de
         draaigreep blijven altijd)."""
+        if isinstance(o, Person):
+            return []                     # een persoon heeft alleen de draaigreep (kijkrichting)
         wpx, dpx = o.w * self.view_s, o.d * self.view_s
         out = []
         for sx, sy, pt in shape_handles(o):
@@ -6977,6 +7619,7 @@ class App:
         self.view_s = news
         self.areas.draw()
         self.blocks.draw()
+        self.persons.draw()
         self._draw_cameras()
         self.invalidate("heat", delay=40)
         self._schedule_lines()
@@ -7133,6 +7776,7 @@ class App:
         cv.create_text(8, 8, text=txt, anchor="nw", fill="#FFFFFF", font=(FONT_FAMILY, 9, "bold"))
         if not complete:
             cv.create_text(w - 8, h - 8, text=busy, anchor="se", fill="#8796A8", font=(FONT_FAMILY, 8))
+        self._draw_person_view()
 
     def on_context(self):
         """Context (zaal, stoelen, rig) tonen of verbergen in alle weergaven."""
@@ -7147,15 +7791,26 @@ class App:
         return VIEW_KEY.get(self.var_view.get(), "top")
 
     def on_view_change(self):
+        op = self.view_mode() == "operator"
+        if op and not self.btn_one.winfo_ismapped():
+            self.btn_one.pack(side="left", padx=(8, 0), after=self.cmb_view)
+            self.chk_opdots.pack(side="left", padx=(8, 0), after=self.btn_one)
+        elif not op and self.btn_one.winfo_ismapped():
+            self.btn_one.pack_forget()
+            self.chk_opdots.pack_forget()
+        self._op_scrollbars(False)
+        self.aux.xview_moveto(0)
+        self.aux.yview_moveto(0)
+        self._fit_bars()
         if self.view_mode() == "top":
-            self.aux.pack_forget()
+            self.aux_box.pack_forget()
             self.canvas.pack(fill="both", expand=True, before=self.legend_bar)
             self._aux_key = None
             self._aux_gen = None
             self.invalidate("heat")
         else:
             self.canvas.pack_forget()
-            self.aux.pack(fill="both", expand=True, before=self.legend_bar)
+            self.aux_box.pack(fill="both", expand=True, before=self.legend_bar)
             self._aux_key = None
             self._schedule_aux(30)
 
@@ -7179,6 +7834,13 @@ class App:
                 return
             w, h = camera_box(w, h, an.res)[2:]           # beeld in de echte verhouding (16:9), niet uitgerekt
             key = ("camera", id(self.stage), an.view_key(self.sel), w, h, self.var_context.get())
+        elif view == "operator":
+            idxs = self._operator_cams()
+            if not idxs:
+                return
+            w, h = operator_monitor_size(w, h, an.res, len(idxs), self._op_one)
+            key = ("operator", id(self.stage), tuple(idxs), tuple(an.view_key(i) for i in idxs), w, h,
+                   self.var_context.get(), self.var_opdots.get())
         else:
             key = (view, id(self.stage), tuple(an.keys), an.occ_sig, w, h, self.var_context.get(),
                    tuple(c.color for c in an.cameras), tuple(c.name for c in an.cameras))
@@ -7194,6 +7856,8 @@ class App:
             return
         if view == "camera":
             gen = view_image_steps(self.stage, an, self.sel, w, h, self.var_context.get())
+        elif view == "operator":
+            gen = operator_image_steps(self.stage, an, key[2], w, h, self.var_context.get(), self.var_opdots.get())
         else:
             gen = ortho_image_steps(self.stage, an, view, w, h, context=self.var_context.get())
         self._aux_gen = (key, view, an, w, h, gen)
@@ -7226,6 +7890,13 @@ class App:
     def _aux_show(self, view, an, result, w, h):
         cv = self.aux
         cv.delete("all")
+        self._aux_geom = None
+        if view == "operator":
+            self._operator_show(an, result, w, h)
+            self._draw_person_overlays()
+            return
+        self._op_scrollbars(False)
+        cv.configure(scrollregion=(0, 0, 0, 0))
         if view == "camera":
             self._aux_img = tk.PhotoImage(master=self.root, data=result, format="PPM")
             ox, oy, w, h = camera_box(max(cv.winfo_width(), 200), max(cv.winfo_height(), 150), an.res)
@@ -7239,13 +7910,201 @@ class App:
             cv.create_text(ox + 10, oy + 10, anchor="nw", fill="#FFFFFF", font=(FONT_FAMILY, 10, "bold"),
                            text="%s  •  %s   H %s  V %s" % (cam.name, lens.name, fmt(lens.hfov, 1, "°"),
                                                           fmt(lens.vfov, 1, "°")))
+            pc = PosedCamera(cam, an.res)
+            self._aux_geom = ("camera", [(self.sel, ox, oy, w / float(pc.W), h / float(pc.H), w, h)])
+            self._draw_person_overlays()
             return
         ppm, scene, to_px = result
         cv.configure(background="#FFFFFF")
         self._aux_img = tk.PhotoImage(master=self.root, data=ppm, format="PPM")
         cv.create_image(0, 0, anchor="nw", image=self._aux_img)
         draw_ortho_overlay(cv, scene, to_px, w, h, view)
+        self._aux_geom = (view, to_px)
+        self._draw_person_overlays()
 
+    # ------------------------------------------------------------- operator view
+    def _operator_cams(self):
+        """Camera's van de operator view: de multicam-groep van de geselecteerde camera (monitoren naast elkaar,
+        in de volgorde van de lijst), anders alleen de geselecteerde camera."""
+        an = self.analysis
+        if an is None or self.sel is None or self.sel >= len(an.cameras):
+            return []
+        if self.var_multicam.get() and an.cameras[self.sel].mc:
+            return [i for i, c in enumerate(an.cameras) if c.mc]
+        return [self.sel]
+
+    def _op_set_one(self, one):
+        self._op_one = bool(one)
+        self._op_center = bool(one)          # 1:1: eerst het midden (kruisdraad) in beeld
+        self.aux.xview_moveto(0)
+        self.aux.yview_moveto(0)
+        self._schedule_aux(10)
+
+    def _op_scroll(self):
+        return self.view_mode() == "operator" and self._op_one
+
+    def _op_scrollbars(self, show_h, show_v=False):
+        for sb, show, pos in ((self.aux_hsb, show_h, dict(row=1, column=0, sticky="ew")),
+                              (self.aux_vsb, show_v, dict(row=0, column=1, sticky="ns"))):
+            if show and not sb.winfo_ismapped():
+                sb.grid(**pos)
+            elif not show and sb.winfo_ismapped():
+                sb.grid_remove()
+
+    def _aux_wheel(self, ev, horizontal=False):
+        if not self._op_scroll():
+            return
+        step = -1 if ev.delta > 0 else 1
+        (self.aux.xview_scroll if horizontal else self.aux.yview_scroll)(step * 3, "units")
+
+    def _operator_show(self, an, imgs, mw, mh):
+        """Monitoren naast elkaar (zoals bij de volgspotters): beeld, rand, kop en kruisdraad per camera."""
+        cv = self.aux
+        cv.configure(background=COL_TEXT)
+        idxs = self._operator_cams()
+        n = len(imgs)
+        self._aux_imgs = [tk.PhotoImage(master=self.root, data=d, format="PPM") for d in imgs]
+        self._aux_img = self._aux_imgs[0] if self._aux_imgs else None
+        cw, ch = max(cv.winfo_width(), 200), max(cv.winfo_height(), 150)
+        tot_w = 2 * OP_PAD + n * mw + (n - 1) * OP_GAP
+        tot_h = 2 * OP_PAD + OP_HEAD + mh
+        x0 = max(OP_PAD, (cw - tot_w) // 2 + OP_PAD)
+        y0 = max(OP_PAD, (ch - tot_h) // 2 + OP_PAD)
+        geom = []
+        for k, (i, img) in enumerate(zip(idxs, self._aux_imgs)):
+            cam = an.cameras[i]
+            lens = cam.lens_obj()
+            x = x0 + k * (mw + OP_GAP)
+            y = y0 + OP_HEAD
+            cv.create_image(x, y, anchor="nw", image=img)
+            cv.create_rectangle(x - 1, y - 1, x + mw, y + mh, outline="#3A4656")
+            cv.create_text(x, y - 6, anchor="sw", fill="#FFFFFF", font=(FONT_FAMILY, 10, "bold"),
+                           text="Monitor %d  –  %s  •  %s" % (k + 1, cam.name, lens.name))
+            cx, cy = x + mw / 2.0, y + mh / 2.0
+            arm = max(10, mh // 30)
+            cv.create_line(cx - arm, cy, cx + arm, cy, fill="#FFFFFF")
+            cv.create_line(cx, cy - arm, cx, cy + arm, fill="#FFFFFF")
+            pc = PosedCamera(cam, an.res)
+            geom.append((i, x, y, mw / float(pc.W), mh / float(pc.H), mw, mh))
+        pct = int(round(100.0 * mw / an.res[0]))
+        cv.create_text(x0 + n * mw + (n - 1) * OP_GAP, y0 + OP_HEAD - 6, anchor="se", fill="#B9C1CC",
+                       font=(FONT_FAMILY, 9), tags="scale",
+                       text="1:1 – pixel-op-pixel (%d x %d per monitor)" % an.res if self._op_one
+                       else "Passend – %d %% van %d x %d  (1:1 = ware grootte)" % (pct, an.res[0], an.res[1]))
+        big_w, big_h = tot_w > cw, tot_h > ch
+        cv.configure(scrollregion=(0, 0, max(cw, x0 + tot_w), max(ch, y0 + tot_h)))
+        self._op_scrollbars(self._op_one and big_w, self._op_one and big_h)
+        if self._op_one and getattr(self, "_op_center", False):
+            self._op_center = False
+            self.root.update_idletasks()
+            rw, rh = max(cw, x0 + tot_w), max(ch, y0 + tot_h)
+            cw2, ch2 = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
+            self.aux.xview_moveto(max(0.0, (rw - cw2) / 2.0) / rw)
+            self.aux.yview_moveto(max(0.0, (rh - ch2) / 2.0) / rh)
+        self._aux_geom = ("operator", geom)
+
+
+    # ------------------------------------------------------------- personen
+    def person_floor(self, p):
+        return person_floor(self.stage, self.obstacles, self.zones, p.x, p.y)
+
+    def _person_occ(self):
+        """Zichtlijn-index voor personen (opnieuw als de obstakels veranderen); None tijdens slepen van iets dat
+        de obstakels verandert (dan volgt hij na loslaten) of als er niets blokkeert."""
+        if self.stage is None or self._dragging():
+            return None
+        sig = obstacle_signature(self.stage, self.obstacles)
+        if sig is None:
+            return None
+        if self._pocc is None or self._pocc[0] != sig:
+            self._pocc = (sig, OccIndex(occluder_triangles(self.stage, self.obstacles)))
+            self._pinfo = {}
+        return self._pocc[1]
+
+    def person_info(self, p, ci):
+        """person_in_camera voor persoon p en camera ci van de getekende analyse (None als die er niet is)."""
+        an = self.analysis
+        if p is None or ci is None or not self._analysis_usable() or ci >= len(an.cameras):
+            return None
+        cam = an.cameras[ci]
+        z0, _on = self.person_floor(p)
+        occ = self._person_occ()
+        key = (p.key(), round(z0, 4), tuple(sorted(cam.to_dict().items())), an.res, an.quality,
+               None if occ is None else self._pocc[0])
+        hit = self._pinfo.get(key)
+        if hit is None:
+            if len(self._pinfo) > 2000:
+                self._pinfo = {}
+            hit = self._pinfo[key] = person_in_camera(p, z0, cam, an.res, occ)
+        return hit
+
+    def _draw_person_view(self):
+        """Personen over het kleine camerabeeld rechtsboven."""
+        cv = self.view
+        cv.delete("person")
+        an = self.analysis
+        if not self.persons.items or not self._analysis_usable() or self.sel is None or self.sel >= len(an.cameras):
+            return
+        pc = PosedCamera(an.cameras[self.sel], an.res)
+        self._persons_on(cv, pc, self.sel, 0, 0, self.view_w / float(pc.W), self.view_h / float(pc.H),
+                         self.view_w, self.view_h, small=True)
+
+    def _persons_on(self, cv, pc, ci, ox, oy, sx, sy, w, h, small=False):
+        """Alle personen als 3D-figuur in een camerabeeld op een canvas (beeld op ox, oy, w x h)."""
+        sel = self.persons.current() if self._left_tab() == "person" else None
+        for p in self.persons.items:
+            info = self.person_info(p, ci)
+            if info is None:
+                continue
+            z0, _on = self.person_floor(p)
+            polys = person_polys_camera(p, z0, pc, sx, sy, ox, oy, info)
+            drawn = False
+            for flat, col in polys:
+                xs, ys = flat[0::2], flat[1::2]
+                if max(xs) < ox or min(xs) > ox + w or max(ys) < oy or min(ys) > oy + h:
+                    continue
+                cv.create_polygon(*flat, fill=col, outline=_shade(col, 0.55), width=1, tags="person")
+                drawn = True
+            if not drawn:
+                continue
+            top = pc.project(p.x, p.y, z0 + p.h)
+            if top is None:
+                continue
+            tx, ty = ox + top[0] * sx, oy + top[1] * sy - 4
+            if small:
+                txt = person_label(info, short=True)
+                font = (FONT_FAMILY, 7)
+            else:
+                txt = "%s\n%s" % (p.name, person_label(info))
+                font = (FONT_FAMILY, 9, "bold" if p is sel else "normal")
+            cv.create_text(tx + 1, ty + 1, text=txt, anchor="s", fill="#000000", font=font, justify="center",
+                           tags="person")
+            cv.create_text(tx, ty, text=txt, anchor="s", fill="#FFD54A" if p is sel else "#FFFFFF", font=font,
+                           justify="center", tags="person")
+
+    def _draw_person_overlays(self):
+        """Personen opnieuw over het kleine camerabeeld en over het aanzicht (zonder de beelden opnieuw te maken)."""
+        self._draw_person_view()
+        cv = self.aux
+        cv.delete("person")
+        g = self._aux_geom
+        an = self.analysis
+        if g is None or not self.persons.items or not self._analysis_usable() or self.view_mode() == "top":
+            return
+        if g[0] in ("camera", "operator"):
+            for ci, ox, oy, sx, sy, w, h in g[1]:
+                if ci < len(an.cameras):
+                    self._persons_on(cv, PosedCamera(an.cameras[ci], an.res), ci, ox, oy, sx, sy, w, h)
+            return
+        view, to_px = g
+        for p in self.persons.items:
+            z0, _on = self.person_floor(p)
+            info = self.person_info(p, self.sel)
+            col = PERSON_OUT if info is None else info["color"]
+            for flat, fc in person_polys_ortho(p, z0, view, to_px, col):
+                cv.create_polygon(*flat, fill=fc, outline=_shade(fc, 0.55), width=1, tags="person")
+            hx, hy = to_px(p.x if view == "front" else p.y, z0 + p.h)
+            cv.create_text(hx, hy - 4, text=p.name, anchor="s", fill=COL_TEXT, font=(FONT_FAMILY, 8), tags="person")
 
     # ------------------------------------------------------------- waarden
     def _update_values(self):
@@ -7380,16 +8239,17 @@ class App:
 
     # ------------------------------------------------------------- obstakels
     def _left_tab(self):
-        return ("cam", "obst", "zone")[self.nb_left.index("current")]
+        return ("cam", "obst", "zone", "person")[self.nb_left.index("current")]
 
     def _on_left_tab(self):
         tab = self._left_tab()
         self.apply_props()
         self.blocks.apply()
         self.areas.apply()
-        for f in (self.cam_props, self.blocks.props, self.areas.props):
+        self.persons.apply()
+        for f in (self.cam_props, self.blocks.props, self.areas.props, self.persons.props):
             f.pack_forget()
-        if tab in ("obst", "zone"):
+        if tab in ("obst", "zone", "person"):
             ss = self._shapes(tab)
             ss.props.pack(fill="x")
             self.lbl_props.configure(text=ss.PROPS_TITLE)
@@ -7400,10 +8260,12 @@ class App:
             self.lbl_props.configure(text="Camera-eigenschappen")
         self.blocks.draw()
         self.areas.draw()
+        self.persons.draw()
+        self._draw_person_overlays()
 
     def _shapes(self, key):
-        """Blokken ("obst") of gebieden ("zone")."""
-        return self.blocks if key == "obst" else self.areas
+        """Blokken ("obst"), gebieden ("zone") of personen ("person")."""
+        return {"obst": self.blocks, "zone": self.areas, "person": self.persons}[key]
 
     # vormen als lijst/selectie (zoals overal in de App gebruikt)
     @property
@@ -8006,6 +8868,87 @@ def selftest_fm():
     return out
 
 
+def button_text_need(w, style=None):
+    """Breedte die de tekst van een knop nodig heeft: tekst + de opvulling links en rechts van zijn stijl."""
+    style = style or ttk.Style(w)
+    name = w.cget("style") or w.winfo_class()
+    f = tkfont.Font(root=w, font=style.lookup(name, "font") or style.lookup("TButton", "font") or "TkDefaultFont")
+    nums = [int(v) for v in re.findall(r"\d+", str(style.lookup(name, "padding") or ""))] or [0]
+    lr = nums[0] + (nums[2] if len(nums) > 2 else nums[0])
+    return f.measure(str(w.cget("text"))) + lr + 2
+
+
+def clipped_widgets(top, scroll_areas=()):
+    """Afgesneden tekst in een venster -> lijst met beschrijvingen (leeg = alles past). Controleert knoppen, labels en
+    vinkjes (tekst past), lijsten (kolommen passen en kolomkoppen zijn leesbaar) en of iets rechts of onder buiten het
+    venster valt. v0.026: het venster 'Omtrek uit DXF' viel bij 125 % rechts af.
+    scroll_areas: delen die zelf scrollen (linkerkolom); wat daarin onder de rand valt telt niet als 'buiten'."""
+    style = ttk.Style(top)
+    x_end = top.winfo_rootx() + top.winfo_width()
+    y_end = top.winfo_rooty() + top.winfo_height()
+    fonts = {}
+
+    def font_of(w, cls):
+        name = (w.cget("style") or cls) if cls != "Treeview" else "Heading"
+        f = style.lookup(name, "font") or style.lookup(cls, "font") or "TkDefaultFont"
+        if f not in fonts:
+            fonts[f] = tkfont.Font(root=top, font=f)
+        return fonts[f]
+
+    def walk(w):
+        for c in w.winfo_children():
+            yield c
+            yield from walk(c)
+
+    inside = set()
+    for area in scroll_areas:
+        inside.update(str(c) for c in walk(area))
+    out = []
+    for w in walk(top):
+        cls = w.winfo_class()
+        if cls not in ("TButton", "TCheckbutton", "TLabel", "Treeview") or not w.winfo_ismapped():
+            continue
+        if w.winfo_toplevel() is not top:
+            continue
+        name = str(w.cget("text"))[:30] if cls != "Treeview" else "lijst"
+        x0, y0 = w.winfo_rootx(), w.winfo_rooty()
+        if x0 + w.winfo_width() > x_end + 1 or (y0 + w.winfo_height() > y_end + 1 and str(w) not in inside):
+            out.append("buiten het venster: %s '%s'" % (cls, name))
+        if cls in ("TLabel", "TCheckbutton"):
+            need = w.winfo_reqwidth()
+        elif cls == "TButton":
+            need = button_text_need(w, style)
+        else:
+            show = str(w.cget("show"))
+            cols = list(w.cget("displaycolumns"))
+            if cols in (["#all"], ("#all",)) or "#all" in cols:
+                cols = list(w.cget("columns"))
+            cols = (["#0"] if "tree" in show else []) + cols
+            need = sum(int(w.column(c, "width")) for c in cols)
+            if "headings" in show:
+                f = font_of(w, cls)
+                for c in cols:
+                    head = str(w.heading(c, "text"))
+                    if head and f.measure(head) + 8 > int(w.column(c, "width")):
+                        out.append("kolomkop afgekapt: '%s'" % head[:30])
+        if need > w.winfo_width() + 2:
+            out.append("afgekapt: %s '%s' (%d van %d px)" % (cls, name, w.winfo_width(), need))
+    return out
+
+
+def notebook_tabs_fit(nb):
+    """Passen de namen van alle tabbladen naast elkaar? -> (ok, info)."""
+    style = ttk.Style(nb)
+    tab_style = (nb.cget("style") or "TNotebook") + ".Tab"
+    f = tkfont.Font(root=nb, font=style.lookup(tab_style, "font") or style.lookup("TNotebook.Tab", "font")
+                    or "TkDefaultFont")
+    pad = style.lookup(tab_style, "padding") or style.lookup("TNotebook.Tab", "padding") or (0,)
+    nums = [int(v) for v in re.findall(r"\d+", str(pad))] or [0]
+    px = nums[0] + (nums[2] if len(nums) > 2 else nums[0])          # links + rechts
+    need = sum(f.measure(str(nb.tab(t, "text"))) + px + 6 for t in nb.tabs())     # + rand en focusrand
+    return need <= nb.winfo_width(), "%d van %d px" % (need, nb.winfo_width())
+
+
 def selftest_layout(app):
     """Lay-out bij de huidige Windows-schaal -> [(naam, ok, info)]."""
     root = app.root
@@ -8023,7 +8966,7 @@ def selftest_layout(app):
 
     bad = []
     style = ttk.Style(root)
-    for tab in range(3):
+    for tab in range(len(app.nb_left.tabs())):
         app.nb_left.select(tab)
         root.update()
         for top in (app.left_inner, app.view.master.master.master):
@@ -8038,15 +8981,19 @@ def selftest_layout(app):
                 if cls in ("TLabel", "TCheckbutton"):
                     need = wdg.winfo_reqwidth()
                 elif cls == "TButton":
-                    fnt = tkfont.Font(root=root, font=style.lookup(wdg.cget("style") or cls, "font") or "TkDefaultFont")
-                    need = fnt.measure(str(wdg.cget("text"))) + 8
+                    need = button_text_need(wdg, style)
                 else:
                     continue
                 if need > wdg.winfo_width() + 2:
                     bad.append("afgekapt: '%s'" % str(wdg.cget("text"))[:30])
+        if root.winfo_width() >= 1900:          # hele venster: pas vanaf de minimale schermbreedte (1920)
+            bad.extend(clipped_widgets(root, (app.left_inner,)))
     app.nb_left.select(0)
     root.update()
-    out.append(("niets buiten de kolom of afgekapt", not bad, "; ".join(sorted(set(bad))[:6]) or "ok"))
+    out.append(("niets buiten de kolom of afgekapt (ook lijsten en kolomkoppen)", not bad,
+                "; ".join(sorted(set(bad))[:6]) or "ok"))
+    ok, info = notebook_tabs_fit(app.nb_left)
+    out.append(("namen van de %d tabbladen passen" % len(app.nb_left.tabs()), ok, info))
     out.append(("plattegrond groot genoeg", app.canvas.winfo_width() >= 300 and app.canvas.winfo_height() >= 250,
                 "%dx%d px" % (app.canvas.winfo_width(), app.canvas.winfo_height())))
     out.append(("waarden-paneel hoog genoeg", app.val_canvas.winfo_height() >= 120, "%d px" % app.val_canvas.winfo_height()))
@@ -8222,7 +9169,8 @@ class SelfTest:
                       ("slepen: grof/fijn + snelheid", self.t_drag), ("zichtlijn", self.t_sightline),
                       ("zichtlijn-geheugen per camera", self.t_bins),
                       ("gebieden", self.t_areas), ("vrije vorm en omtrek uit DXF", self.t_polygon),
-                      ("blokken", self.t_blocks), ("PDF", self.t_pdf),
+                      ("blokken", self.t_blocks), ("personen (meetpoppen)", self.t_persons),
+                      ("operator view", self.t_operator), ("PDF", self.t_pdf),
                       ("opslaan en openen", self.t_save_open), ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("afronden", self.t_finish)]
@@ -8425,6 +9373,7 @@ class SelfTest:
     def state(self):
         app = self.app
         return json.dumps({"cams": [c.to_dict() for c in app.cameras], "zones": [z.to_dict() for z in app.zones],
+                           "persons": [p.to_dict() for p in app.persons.items],
                            "obst": [o.to_dict() for o in app.obstacles], "mc": app.var_multicam.get(),
                            "zpdf": app.var_zones_pdf.get(), "ctx": app.var_context.get()}, sort_keys=True)
 
@@ -8573,6 +9522,7 @@ class SelfTest:
         ok = win is not None and win.winfo_exists()
         self.check("venster Instellingen opent", ok)
         if ok:
+            self.check("venster Instellingen: niets afgesneden", not clipped_widgets(win), "; ".join(clipped_widgets(win)[:4]))
             self.shot("venster Instellingen", win)
             win.destroy()
         app.show_layers()
@@ -8581,7 +9531,19 @@ class SelfTest:
         ok = win is not None and win.winfo_exists()
         self.check("venster DXF-indeling opent", ok)
         if ok:
+            bad = clipped_widgets(win)
+            self.check("venster DXF-indeling: niets afgesneden", not bad, "; ".join(bad[:4]))
             self.shot("venster DXF-indeling", win)
+            win.destroy()
+        app.show_outline_dialog()
+        self.root.update()
+        win = getattr(app, "_outline_win", None)
+        ok = win is not None and win.winfo_exists()
+        self.check("venster Omtrek uit DXF opent", ok)
+        if ok:
+            bad = clipped_widgets(win)
+            self.check("venster Omtrek uit DXF: niets afgesneden (v0.026 viel rechts af bij 125 %)", not bad,
+                       "; ".join(bad[:4]))
             win.destroy()
         self.root.update()
         self.check("vensters dicht, niets veranderd", self.state() == self.start)
@@ -8680,7 +9642,8 @@ class SelfTest:
     def t_layout(self):
         for n, ok, info in selftest_layout(self.app):
             self.check(n, ok, info)
-        for k, label in ((0, "tabblad camera's"), (1, "tabblad obstakels"), (2, "tabblad gebieden")):
+        for k, label in ((0, "tabblad camera's"), (1, "tabblad obstakels"), (2, "tabblad gebieden"),
+                         (3, "tabblad personen")):
             self.tab(k)
             self.shot(label)
         self.tab(0)
@@ -8708,6 +9671,8 @@ class SelfTest:
         self.check("regel 'Wordt' na vinkje om", out2 != out, out2[-40:])
         var_f.set(fl)
         self.root.update()
+        bad = clipped_widgets(win)
+        self.check("venster Uit Follow-Me: niets afgesneden", not bad, "; ".join(bad[:4]))
         self.shot("venster Uit Follow-Me", win)
         win._apply()
         self.root.update()
@@ -9362,6 +10327,310 @@ class SelfTest:
         self.check("blok weg: alles weer als eerst", self.state() == self.start)
         self.tab(0)
 
+    def t_persons(self):
+        """Meetpoppen: rekenwerk (model, vloer, zichtlijn, meting), tabblad en velden, plaatsen, slepen en draaien
+        zonder herberekening, snappen op een blok, (deels) verborgen achter een obstakel, buiten beeld, tekenen in alle
+        beelden, opslaan. Aan het eind is alles weer als eerst."""
+        app = self.app
+        ss = app.persons
+        # ---- rekenwerk, zonder project ----
+        p = Person("t", 1.0, 2.0, 1.80, 30.0)
+        back = Person.from_dict(json.loads(json.dumps(p.to_dict())))
+        self.check("persoon: opslaan en lezen", back.key() == p.key() and back.name == "t")
+        self.check("persoon: lengte begrensd 0,5 – 2,5 m", Person.from_dict({"h": 0.1}).h == PERSON_MIN_H and
+                   Person.from_dict({"h": 9}).h == PERSON_MAX_H and Person.from_dict({"rot": 370}).rot == 10.0)
+        mesh = p.mesh(1.0)
+        zs = [q[2] for f, _n, _fr in mesh for q in f]
+        self.check("3D-poppetje: %d vlakken (max ~40), voeten op de vloer, kruin op 1,80 m" % len(mesh),
+                   len(mesh) <= 44 and abs(min(zs) - 1.0) < 1e-9 and abs(max(zs) - 2.8) < 1e-9,
+                   "%s – %s m" % (fmt(min(zs), 3), fmt(max(zs), 3)))
+        self.check("3D-poppetje: normalen hebben lengte 1", all(abs(math.sqrt(sum(v * v for v in n)) - 1) < 1e-9
+                                                               for _f, n, _fr in mesh))
+        kid = Person("k", 1.0, 2.0, 0.9, 30.0).mesh(1.0)
+        self.check("lengte 0,90 m -> figuur half zo hoog", abs(max(q[2] for f, _n, _fr in kid for q in f) - 1.9) < 1e-9)
+        cams = [Camera("a", "6 mm", 0.0, -30.0, 8.0, 0, 0, 0)]
+        self.check("kijkt standaard naar de zaal (naar de camera's)", person_default_rot(0, 0, cams) == 180.0 and
+                   person_default_rot(0, 0, [Camera("b", "6 mm", 10.0, 0.0, 8.0, 0, 0, 0)]) == 90.0 and
+                   person_default_rot(0, 0, []) == 180.0)
+        rnd = random.Random(26)
+        ok = True
+        for _ in range(300):
+            x0, y0, x1, y1 = (rnd.uniform(-20, 20) for _k in range(4))
+            cells = _segment_cells(x0, y0, x1, y1, 1.0)
+            if cells[0] != (math.floor(x0), math.floor(y0)) or cells[-1] != (math.floor(x1), math.floor(y1)):
+                ok = False
+            if any(abs(a[0] - b[0]) + abs(a[1] - b[1]) != 1 for a, b in zip(cells, cells[1:])):
+                ok = False
+        self.check("zichtlijn naar personen: vakjes langs de lijn sluiten aan (300 lijnen)", ok)
+        wall = Obstacle("w", 0.0, -10.0, 0.0, 6.0, 0.3, 6.0, 0.0)
+        idx = OccIndex(wall.triangles())
+        self.check("zichtlijn naar personen: muur ertussen = geblokkeerd, ernaast = vrij",
+                   idx.blocked((0, -30, 3), (0, 0, 1)) and not idx.blocked((0, -30, 3), (10, 0, 1)) and
+                   not idx.blocked((0, -10.1, 3), (0, -20, 1)))
+        if app.stage is None:
+            return
+        # ---- tabblad en velden ----
+        self.check("tabblad 'Personen'", app.nb_left.tab(3, "text") == "Personen")
+        self.check("knop '+ Persoon'", ss.btn_add.cget("text") == "+ Persoon")
+        ss.show_tab()
+        self.root.update()
+        self.check("titel 'Persoon-eigenschappen'", app.lbl_props.cget("text") == "Persoon-eigenschappen")
+        pos = {"rot": (1, 4), "x": (3, 0), "y": (3, 2), "h": (3, 4)}
+        bad = ["%s op %s,%s" % (k, e.grid_info()["row"], e.grid_info()["column"]) for k, e in ss.entries.items()
+               if (int(e.grid_info()["row"]), int(e.grid_info()["column"])) != pos[k]]
+        self.check("veldvolgorde (naam | kijkrichting / X Y lengte)", not bad and set(ss.entries) == set(pos),
+                   "; ".join(bad))
+        n0 = len(self.popups)
+        app.show_props_help()
+        got = self.popups[n0:]
+        del self.popups[n0:]
+        self.check("hulptekst personen", got and "+ Persoon" in got[0][1] and "Operator" in got[0][1])
+        # ---- plaatsen ----
+        an = app.analysis
+        cam = an.cameras[0]
+        fx, fy = self._free_spot()
+        ss.add()
+        self.check("+ Persoon: klikmodus", app.mode == "draw_person")
+        e = self.ev(fx, fy)
+        app.on_press(e)
+        app.on_release(e)
+        self.root.update()
+        app.render_now()
+        per = ss.current()
+        self.check("persoon geplaatst en geselecteerd", per is not None and app.mode is None and
+                   per.name.startswith("Persoon") and abs(per.x - fx) < 0.2 and abs(per.y - fy) < 0.2,
+                   per.name if per else "-")
+        if per is None:
+            return
+        self.check("kijkt naar de zaal", per.rot == person_default_rot(per.x, per.y, app.cameras), fmt(per.rot, 0))
+        z0, on = app.person_floor(per)
+        self.check("staat vanzelf op de vloer", ss.var_on.get().startswith(on) and fmt(z0, 2) in ss.var_on.get(),
+                   ss.var_on.get())
+        info = app.person_info(per, 0)
+        pc = PosedCamera(cam, an.res)
+        mid = (per.x, per.y, z0 + per.h / 2.0)
+        sm = pc.sample(*mid)
+        d = [mid[k] - (cam.x, cam.y, cam.z)[k] for k in range(3)]
+        sin_t = math.sqrt(d[0] ** 2 + d[1] ** 2) / math.sqrt(sum(v * v for v in d))
+        want = info["pxm"] * per.h * sin_t if info and info["pxm"] else None
+        self.check("persoon in beeld met lengte in pixels", info is not None and info["frame"] == "in" and
+                   info["px"] is not None, person_label(info) if info else "-")
+        if info and info["px"] and want:
+            self.check("px/m van de persoon = px/m van de heatmap-berekening", sm is not None and
+                       abs(sm[2] - info["pxm"]) < 1e-9, "%s px/m" % fmt(info["pxm"], 1))
+            self.check("gemeten lengte klopt met px/m x lengte x kanteling (3 %)", abs(info["px"] - want) / want < 0.03,
+                       "gemeten %s px, verwacht %s px" % (fmt(info["px"], 1), fmt(want, 1)))
+            self.check("kwaliteit volgens de grenzen", info["quality"] == quality_name(info["pxm"]), info["quality"])
+        self.check("lijst toont lengte en pixels", "px" in ss.tree.item(str(ss.sel), "values")[0],
+                   ss.tree.item(str(ss.sel), "values")[0])
+        self.check("veld 'In beeld' per camera", all(c.name in ss.var_cams.get() for c in an.cameras), ss.var_cams.get())
+        self.check("tekening: persoon getekend", bool(app.canvas.find_withtag("person")))
+        self.check("camerabeeld rechtsboven: persoon getekend", bool(app.view.find_withtag("person")) or
+                   info["frame"] == "uit")
+        self.shot("personen")
+        # ---- slepen en draaien: geen herberekening ----
+        an_id = id(app.analysis)
+        sp = app.w2s(per.x, per.y)
+        x_old = per.x
+        self.drag(sp, (sp[0] + 40, sp[1]))
+        app.render_now()
+        self.check("persoon slepen", per.x > x_old + 0.1 and ss.current() is per, "%s -> %s" % (fmt(x_old, 2), fmt(per.x, 2)))
+        self.check("slepen rekent de heatmap niet opnieuw (alleen tekenen)", id(app.analysis) == an_id)
+        (_a, (rx, ry)) = app._rot_handle_pos(per)
+        hd = app._handle_at(rx, ry)
+        self.check("draaigreep (kijkrichting), geen maatgrepen", hd is not None and hd[2] is None and
+                   not app._visible_handles(per))
+        r_old = per.rot
+        self.drag((rx, ry), (sp[0] + 40 + 60, sp[1]))
+        self.check("kijkrichting draaien met de greep", per.rot != r_old and abs(per.rot - 90.0) < 0.01,
+                   "%s° -> %s°" % (fmt(r_old, 0), fmt(per.rot, 0)))
+        ss.vars["h"].set("3,4")
+        ss.apply()
+        self.check("lengte begrensd bij typen (max 2,50 m)", abs(per.h - PERSON_MAX_H) < 1e-9, fmt(per.h, 2))
+        ss.vars["h"].set("1,80")
+        ss.apply()
+        # ---- snappen op een blok ----
+        blk = Obstacle("riser", per.x, per.y, z0, 2.0, 2.0, 0.40, 0.0)
+        app.obstacles.append(blk)
+        z1, on1 = app.person_floor(per)
+        self.check("snapt op het blok eronder (staat erbovenop)", abs(z1 - (z0 + 0.40)) < 1e-9 and "riser" in on1,
+                   "%s (%s m)" % (on1, fmt(z1, 2)))
+        app.obstacles.remove(blk)
+        self.check("blok weg: weer op de vloer", abs(app.person_floor(per)[0] - z0) < 1e-9)
+        # ---- (deels) verborgen achter een obstakel ----
+        info = app.person_info(per, 0)
+        hx, hy = (cam.x + per.x) / 2.0, (cam.y + per.y) / 2.0
+        horiz = math.hypot(per.x - cam.x, per.y - cam.y)
+        ang = math.degrees(math.atan2(per.x - cam.x, per.y - cam.y))
+        if info["frame"] == "in" and horiz > 4.0:
+            near = 1.5 / horiz                                   # muur 1,5 m voor de persoon
+            wx, wy = per.x + (cam.x - per.x) * near, per.y + (cam.y - per.y) * near
+
+            def ray_z(frac):
+                zp = z0 + frac * per.h
+                return zp + (cam.z - zp) * near
+            top = (ray_z(PERSON_SAMPLES[1]) + ray_z(PERSON_SAMPLES[2])) / 2.0
+            low = Obstacle("muur laag", wx, wy, z0 - 0.5, 4.0, 0.2, top - z0 + 0.5, ang)
+            app.obstacles.append(low)
+            info2 = app.person_info(per, 0)
+            self.check("lage muur: deels verborgen (voeten weg, hoofd zichtbaar)", info2["state"] == "deels verborgen"
+                       and info2["hidden"][0] and not info2["hidden"][-1], "%s %s" % (info2["state"], info2["hidden"]))
+            app.obstacles.remove(low)
+            high = Obstacle("muur hoog", hx, hy, -5.0, 6.0, 0.2, cam.z + 20.0, ang)
+            app.obstacles.append(high)
+            info3 = app.person_info(per, 0)
+            self.check("hoge muur: verborgen", info3["state"] == "verborgen" and all(info3["hidden"]), info3["state"])
+            app.invalidate("persons")
+            app.render_now()
+            app._draw_person_view()
+            cols = {app.view.itemcget(i, "fill") for i in app.view.find_withtag("person")
+                    if app.view.type(i) == "polygon"}
+            grey = {person_face_color("#000000", n, True).upper() for _f, n, _fr in per.mesh(z0)}
+            self.check("verborgen persoon wordt grijs getekend", cols and all(c.upper() in grey for c in cols),
+                       "%d kleuren" % len(cols))
+            self.shot("persoon verborgen")
+            app.obstacles.remove(high)
+            app.invalidate("persons")
+            app.render_now()
+            self.check("muur weg: weer zichtbaar", app.person_info(per, 0)["state"] in ("zichtbaar", "deels in beeld"),
+                       app.person_info(per, 0)["state"])
+        else:
+            self.check("muur-test overgeslagen (persoon niet volledig in beeld)", True, info["state"])
+        # ---- buiten beeld ----
+        far = Person("achter", cam.x - 60 * math.sin(math.radians(cam.pan)),
+                     cam.y - 60 * math.cos(math.radians(cam.pan)), 1.8, 0.0)
+        z2 = app.person_floor(far)[0]
+        info4 = person_in_camera(far, z2, cam, an.res)
+        self.check("persoon achter de camera: niet in beeld", info4["frame"] == "uit" and
+                   person_label(info4) == "niet in beeld", info4["state"])
+        # ---- in de aanzichten ----
+        for key in ("camera", "front", "side"):
+            app.var_view.set(VIEW_LABEL[key])
+            app.on_view_change()
+            self.wait(lambda: app._aux_gen is None and app._aux_job is None, 120)
+            self.root.update()
+            self.check("aanzicht %s: persoon getekend" % VIEW_LABEL[key], bool(app.aux.find_withtag("person")))
+            if key == "camera":
+                self.shot("persoon in camera-aanzicht")
+        app.var_view.set(VIEW_LABEL["top"])
+        app.on_view_change()
+        self.root.update()
+        # ---- tweede persoon, kopie, opslaan ----
+        ss.dup()
+        self.check("kopie van een persoon", len(ss.items) >= 2 and ss.items[-1].name.endswith("kopie"))
+        path = os.path.join(self.tmp, "personen.fmls")
+        keep_path = app.project_path
+        app.project_path = path
+        app.save_project()
+        app.project_path = keep_path
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                saved = json.load(fh).get("persons", [])
+        except (OSError, ValueError):
+            saved = []
+        self.check("personen in het projectbestand", [Person.from_dict(d).key() for d in saved] ==
+                   [q.key() for q in ss.items], "%d stuks" % len(saved))
+        self.check("oud projectbestand zonder personen", project_from_dict({})["persons"] == [])
+        # ---- opruimen ----
+        while ss.items:
+            ss.select(len(ss.items) - 1)
+            ss.delete()
+        app.render_now()
+        self.check("personen weg: niets meer getekend", not app.canvas.find_withtag("person") and
+                   not app.view.find_withtag("person"))
+        self.check("niet meegeteld: heatmap en zichtlijn ongewijzigd", self.settle() and self.state() == self.start)
+        self.tab(0)
+
+    def t_operator(self):
+        """Operator view: monitoren naast elkaar (multicam-groep), Passend past in het vlak, 1:1 = de beeldresolutie
+        pixel-op-pixel met schuifbalken, heatmap-punten standaard uit, poppetjes erin."""
+        app = self.app
+        an = app.analysis
+        fx, fy = self._free_spot()
+        per = app.persons.new_at(fx, fy, "Operator-test")
+        app.root.focus_set()
+        app.var_view.set(VIEW_LABEL["operator"])
+        app.on_view_change()
+        done = self.wait(lambda: app._aux_gen is None and app._aux_job is None, 180)
+        self.root.update()
+        cw, ch = app.aux.winfo_width(), app.aux.winfo_height()
+        imgs = app._aux_imgs
+        self.check("operator view: knoppen 1:1 en Heatmap-punten zichtbaar", app.btn_one.winfo_ismapped() and
+                   app.chk_opdots.winfo_ismapped())
+        self.check("heatmap-punten standaard uit", not app.var_opdots.get())
+        tb = app.tool_bar
+        app._fit_bars()
+        need = sum(c.winfo_reqwidth() for c in tb.winfo_children() if c.winfo_ismapped())
+        self.check("werkbalk past in operator view (geen heatmap-keuze)", need <= tb.winfo_width() and
+                   not app.cmb_heat.winfo_ismapped(), "%d van %d px" % (need, tb.winfo_width()))
+        self.check("Passend: één monitor, 16:9, past in het vlak", done and len(imgs) == 1 and
+                   abs(imgs[0].width() / float(imgs[0].height()) - an.res[0] / float(an.res[1])) < 0.02 and
+                   imgs[0].width() <= cw and imgs[0].height() <= ch,
+                   "%dx%d in %dx%d" % (imgs[0].width(), imgs[0].height(), cw, ch) if imgs else "-")
+        self.check("operator view: poppetje getekend", bool(app.aux.find_withtag("person")))
+        self.shot("operator view passend")
+        key_off = app._aux_key
+        app.var_opdots.set(True)
+        app._schedule_aux(1)
+        self.wait(lambda: app._aux_job is None and app._aux_gen is None and app._aux_key != key_off, 120)
+        on_bytes = app._aux_cache.get(app._aux_key)
+        off_bytes = app._aux_cache.get(key_off)
+        self.check("Heatmap-punten aan: ander beeld", on_bytes is not None and off_bytes is not None and
+                   on_bytes != off_bytes)
+        app.var_opdots.set(False)
+        t0 = time.perf_counter()
+        app._op_set_one(True)
+        done = self.wait(lambda: app._aux_gen is None and app._aux_job is None, 300)
+        self.root.update()
+        imgs = app._aux_imgs
+        self.check("1:1: pixel-op-pixel (%d x %d)" % an.res, done and imgs and imgs[0].width() == an.res[0] and
+                   imgs[0].height() == an.res[1], "%.1f s" % (time.perf_counter() - t0))
+        self.check("1:1: schuifbalken als het niet past", app.aux_hsb.winfo_ismapped() == (imgs[0].width() > cw))
+        self.check("1:1: midden (kruisdraad) in beeld", app.aux.xview()[0] > 0.0 or imgs[0].width() <= cw,
+                   "%s" % (app.aux.xview(),))
+        self.shot("operator view 1-1")
+        app.fit_view()
+        self.wait(lambda: app._aux_gen is None and app._aux_job is None, 120)
+        self.check("Passend zet 1:1 uit", not app._op_one and not app.aux_hsb.winfo_ismapped())
+        # multicam: twee monitoren naast elkaar
+        mc = app.var_multicam.get()
+        n = len(app.cameras)
+        added = n < 2
+        if added:
+            app.select(0)
+            app.dup_camera()
+        mcs = [c.mc for c in app.cameras]
+        for c in app.cameras[:2]:
+            c.mc = True
+        app.var_multicam.set(True)
+        app.on_multicam()
+        app.select(0)
+        self.settle()
+        app._schedule_aux(1)
+        self.wait(lambda: app._aux_gen is None and app._aux_job is None and app._aux_key is not None, 180)
+        self.root.update()
+        want = sum(1 for c in app.analysis.cameras if c.mc)
+        imgs = app._aux_imgs
+        self.check("multicam: %d monitoren naast elkaar" % want, len(imgs) == want and want >= 2 and
+                   2 * OP_PAD + want * imgs[0].width() + (want - 1) * OP_GAP <= app.aux.winfo_width() + 1,
+                   "%d beelden van %dx%d" % (len(imgs), imgs[0].width(), imgs[0].height()) if imgs else "-")
+        self.shot("operator view multicam")
+        for c, m in zip(app.cameras, mcs):
+            c.mc = m
+        if added:
+            app.select(len(app.cameras) - 1)
+            app.del_camera()
+        app.var_multicam.set(mc)
+        app.on_multicam()
+        app.var_view.set(VIEW_LABEL["top"])
+        app.on_view_change()
+        self.root.update()
+        self.check("terug naar Boven: knoppen operator weg", not app.btn_one.winfo_ismapped())
+        app.persons.select(app.persons.items.index(per))
+        app.persons.delete()
+        self.check("terug als eerst", self.settle() and self.state() == self.start)
+        self.tab(0)
+
     def t_pdf(self):
         app = self.app
         os.makedirs(self.filedir, exist_ok=True)
@@ -9452,7 +10721,7 @@ class SelfTest:
         again = project_to_dict(pr["project"], pr["dxf"], pr["unit"], pr["target_h"], pr["resolution"],
                                 pr["heatmap"], pr["cameras"], pr["obstacles"], pr["obst_layers"], pr["obst_blocks"],
                                 pr["multicam"], pr["floor_layers"], pr["floor_blocks"], pr["zones"], pr["context"],
-                                pr["floor_max"], pr["zones_pdf"])
+                                pr["floor_max"], pr["zones_pdf"], pr["persons"])
         self.check("lezen en opnieuw schrijven geeft hetzelfde", json.dumps(again, sort_keys=True) == json.dumps(
             d, sort_keys=True))
         old = json.loads(json.dumps(d))
