@@ -22,11 +22,13 @@ echo ============================================
 echo   FollowMe Lens Study - zelftest
 echo   Het programma opent vanzelf, test en sluit weer.
 echo   Niet aan muis of toetsenbord komen tijdens de test.
+echo   Duur: ongeveer 4 tot 6 minuten per project. De voortgang staat
+echo   onderin het programma (statusbalk).
 echo ============================================
 echo.
 set FAIL=0
 for %%f in (testcases\*.fmls) do (
-    echo   %%~nf ...
+    echo   %%~nf ...  ^(%time:~0,5%^)
     start "" /wait "%EXE%" --zelftest "%%~ff" --uit "%~dp0testresultaten"
     if errorlevel 1 (
         echo      FOUT - zie testresultaten
