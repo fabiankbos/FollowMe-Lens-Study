@@ -40,7 +40,7 @@ except ImportError:          # pragma: no cover
 
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.022"
+VERSION = "v0.023"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -1857,6 +1857,8 @@ SHAPE_STEP = 0.1          # m; maten afronden bij slepen met grepen
 ROT_STEP = 5.0            # graden per stap met de draaigreep (Shift = 1°)
 ROT_HANDLE_PX = 26        # draaigreep zoveel pixels boven de bovenrand
 HANDLE_PX = 8             # grootte greep (pixels)
+HANDLE_SIDE_MIN_PX = 40   # zijgreep alleen als die zijde op het scherm minstens zo lang is
+HANDLE_CORNER_MIN_PX = 20  # hoekgrepen alleen als de vorm op het scherm minstens zo groot is
 
 
 def shape_axes(o):
@@ -2187,10 +2189,11 @@ class Sightline:
       forced         -> True na Bereken (ook rekenen als automatisch uit staat); gaat uit als alles klaar is
       reset()        -> alles vergeten (nieuwe stage)
     Gedrag: camera verschuiven = opnieuw rekenen; pan/tilt/lens = alleen de nieuw zichtbare cellen (de indeling
-    van de vlakken per camerapositie blijft bewaard, laatste twee); obstakels wijzigen = alles opnieuw;
+    van de vlakken blijft per camera bewaard, maximaal MAX_BINS camera's); obstakels wijzigen = alles opnieuw;
     gebied hernoemen = niets (de sleutel bevat geen namen). Grof raster (slepen) wordt niet afgemaakt."""
 
     MAX_MASKS = 150
+    MAX_BINS = 3          # bewaarde vlakken-indelingen (~190 MB per stuk bij een grote zaal), één per camera
 
     def __init__(self):
         self.reset()
@@ -2217,7 +2220,7 @@ class Sightline:
             i, okey = sorted(missing, key=lambda m: m[0] != prefer)[0]
             cam = an.cameras[i]
             idxs = occlusion_needed(self.masks.get(okey), an.raw[i])
-            self._gen = self._job(an, okey, (cam.x, cam.y, cam.z), idxs)
+            self._gen = self._job(an, i, okey, (cam.x, cam.y, cam.z), idxs)
             self._cur = okey
             self._idx = idxs
             self._n = len(an.cells)
@@ -2246,7 +2249,7 @@ class Sightline:
             cam = an.cameras[i]
             entry = self.masks.get(okey)
             idxs = occlusion_needed(entry, an.raw[i])
-            res = run_steps(self._job(an, okey, (cam.x, cam.y, cam.z), idxs))
+            res = run_steps(self._job(an, i, okey, (cam.x, cam.y, cam.z), idxs))
             self.masks[okey] = occlusion_update(entry, len(an.cells), idxs, res)
         return bool(todo)
 
@@ -2273,13 +2276,24 @@ class Sightline:
             self._tris = (an.occ_sig, occluder_triangles(an.stage, an.obstacles))
         return self._tris[1]
 
-    def _job(self, an, okey, origin, idxs):
-        binning = self._bins.get(okey)
+    def bins_kept(self):
+        """Aantal bewaarde vlakken-indelingen (voor de zelftest)."""
+        return len(self._bins)
+
+    def _job(self, an, cam_i, okey, origin, idxs):
+        """Indeling per camera bewaren (camera i -> (sleutel, indeling)); de langst niet gebruikte valt eruit."""
+        binning = None
+        for slot, (key, b) in list(self._bins.items()):
+            if key == okey:
+                binning = b
+                del self._bins[slot]
+                break
         if binning is None:
             binning = yield from occlusion_bins_steps(self._triangles(an), origin, an.cells)
-            if len(self._bins) >= 2:
-                del self._bins[next(iter(self._bins))]
-            self._bins[okey] = binning
+        self._bins.pop(cam_i, None)
+        while len(self._bins) >= self.MAX_BINS:
+            del self._bins[next(iter(self._bins))]
+        self._bins[cam_i] = (okey, binning)
         gc_ = an.grid.cells
         return (yield from occlusion_query_steps(binning, [an.cells[k] for k in idxs],
                                                  [(gc_[k][0], gc_[k][1]) for k in idxs]))
@@ -3344,6 +3358,17 @@ def heat_image(grid, colors, s, ox, oy, w, h, hatch=None, lines=None):
 
 def _png_chunk(tag, data):
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+
+def no_heatmap_text(stage):
+    """Uitleg als er geen heatmap over is: door Obstakel-keuzes, of omdat de gekozen lagen alleen lijnen hebben."""
+    if stage.obst_layers or stage.obst_blocks:
+        return ("Er is geen heatmap over: alle vloeren liggen op een laag of in een blok dat als Obstakel is "
+                "aangevinkt.\n\nOpen DXF-indeling en zet alleen de objecten die het zicht blokkeren op Obstakel; "
+                "het podium hoort bij Heatmap.")
+    return ("Er is geen heatmap: in de gekozen DXF-lagen of -blokken staan geen vlakke vloeren, alleen lijnen "
+            "(het podium is waarschijnlijk als lijnen of als 3D-solid getekend).\n\nTeken het podium als gebied "
+            "(tabblad Gebieden, + Gebied) en zet 'Vloer reserve' op de hoogte van het podium.")
 
 
 def big_heatmap_note(area):
@@ -4757,6 +4782,19 @@ class ShapeSet:
     def draw_one(self, cv, o, sel):
         raise NotImplementedError
 
+    _fonts = {}
+
+    def name_fits(self, o, size, bold):
+        """Past de naam (horizontaal) binnen de vorm zoals die op het scherm staat?"""
+        f = self._fonts.get((size, bold))
+        if f is None:
+            f = tkfont.Font(family=FONT_FAMILY, size=size, weight="bold" if bold else "normal")
+            self._fonts[(size, bold)] = f
+        pts = [self.app.w2s(x, y) for x, y in o.corners()]
+        bw = max(p[0] for p in pts) - min(p[0] for p in pts)
+        bh = max(p[1] for p in pts) - min(p[1] for p in pts)
+        return f.measure(o.name) <= bw * 0.9 and f.metrics("linespace") <= bh * 0.9
+
 
 class BlockSet(ShapeSet):
     """Handmatige blokken (obstakels)."""
@@ -4805,8 +4843,9 @@ class BlockSet(ShapeSet):
                           width=3 if sel else 1.5, tags="obst")
         cx, cy = app.w2s(o.x, o.y)
         size = max(9, min(16, int(min(o.w, o.d) * app.view_s / 4)))
-        cv.create_text(cx, cy, text=o.name, fill=COL_TEXT, font=(FONT_FAMILY, size, "bold" if sel else "normal"),
-                       tags="obst")
+        if sel or self.name_fits(o, size, False):
+            cv.create_text(cx, cy, text=o.name, fill=COL_TEXT, font=(FONT_FAMILY, size, "bold" if sel else "normal"),
+                           tags="obst")
 
 
 class AreaSet(ShapeSet):
@@ -4876,6 +4915,8 @@ class AreaSet(ShapeSet):
                        dash=() if sel else (8, 4), tags="zone")
         cx, cy = app.w2s(zn.x, zn.y)
         size = max(9, min(16, int(min(zn.w, zn.d) * app.view_s / 4)))
+        if not (sel or self.name_fits(zn, size, True)):
+            return
         cv.create_text(cx, cy, text=zn.name, fill=COL_ACCENT_P if sel else "#14703F",
                        font=(FONT_FAMILY, size, "bold"), tags="zone")
 
@@ -5351,6 +5392,8 @@ class App:
             v.trace_add("write", lambda *_a: update())        # ook bij plakken met de muis
         var_m = tk.BooleanVar(master=win, value=cam.flip)
         var_f = tk.BooleanVar(master=win, value=cam.flip)
+        for v in (var_m, var_f):
+            v.trace_add("write", lambda *_a: update())       # ook als de vinkjes anders dan met de muis veranderen
         ttk.Checkbutton(inner, text="Mirror image", variable=var_m, style="Card.TCheckbutton",
                         command=lambda: update()).grid(row=3, column=4, columnspan=2, sticky="w", padx=(8, 0))
         ttk.Checkbutton(inner, text="Flip image", variable=var_f, style="Card.TCheckbutton",
@@ -5552,10 +5595,7 @@ class App:
         elif (stage.floor_layers or stage.floor_blocks) and area > FLOOR_WARN_AREA:
             self.status(big_heatmap_note(area))
         if len(stage.grid) == 0 and not stage.needs_choice and not self.zones:
-            messagebox.showwarning(APP_NAME, "Er is geen heatmap over: alle vloeren liggen op een laag of in een "
-                                             "blok dat als Obstakel is aangevinkt.\n\nOpen DXF-indeling en zet "
-                                             "alleen de objecten die het zicht blokkeren op Obstakel; het podium "
-                                             "hoort bij Heatmap.")
+            messagebox.showwarning(APP_NAME, no_heatmap_text(stage))
         if self._pending_cams is not None:
             self.cameras = self._pending_cams
             self._pending_cams = None
@@ -6222,14 +6262,7 @@ class App:
         if self.mode in ("draw_zone", "draw_obst"):
             self.drag = ("rubber", self.mode, wx, wy)
             return
-        hd = self._handle_at(ev.x, ev.y)
-        if hd is not None:
-            kind, idx, sx, sy = hd
-            self._shapes(kind).apply()
-            self.drag = ("handle", (kind, idx, sx, sy), 0, 0)
-            self.canvas.configure(cursor="fleur")
-            return
-        for ss in (self.areas, self.blocks):
+        for ss in (self.areas, self.blocks):          # plaatsen gaat altijd voor (ook op een greep of camera)
             if self.mode == "place_" + ss.KEY and ss.sel is not None:
                 ss.place_at(wx, wy)
                 return
@@ -6245,6 +6278,13 @@ class App:
             self.set_mode(None)
             self.load_props()
             self.invalidate("analysis")
+            return
+        hd = self._handle_at(ev.x, ev.y)
+        if hd is not None:
+            kind, idx, sx, sy = hd
+            self._shapes(kind).apply()
+            self.drag = ("handle", (kind, idx, sx, sy), 0, 0)
+            self.canvas.configure(cursor="fleur")
             return
         idx = self.cam_at(ev.x, ev.y)
         if idx is not None:
@@ -6361,11 +6401,26 @@ class App:
         _a, (rx, ry) = self._rot_handle_pos(o)
         if math.hypot(px - rx, py - ry) <= HANDLE_PX:
             return kind, idx, None, None
-        for sx, sy, (x, y) in shape_handles(o):
+        for sx, sy, (x, y) in self._visible_handles(o):
             hx, hy = self.w2s(x, y)
             if abs(px - hx) <= HANDLE_PX and abs(py - hy) <= HANDLE_PX:
                 return kind, idx, sx, sy
         return None
+
+    def _visible_handles(self, o):
+        """Grepen die op het scherm passen: zijgreep alleen bij een zijde >= HANDLE_SIDE_MIN_PX, hoekgrepen alleen
+        bij een vorm >= HANDLE_CORNER_MIN_PX. Zo liggen ze bij kleine vormen niet over elkaar (verslepen en de
+        draaigreep blijven altijd)."""
+        wpx, dpx = o.w * self.view_s, o.d * self.view_s
+        out = []
+        for sx, sy, pt in shape_handles(o):
+            if sx and sy:
+                ok = min(wpx, dpx) >= HANDLE_CORNER_MIN_PX
+            else:
+                ok = (wpx if sx == 0 else dpx) >= HANDLE_SIDE_MIN_PX
+            if ok:
+                out.append((sx, sy, pt))
+        return out
 
     def _draw_handles(self, o, tag):
         cv = self.canvas
@@ -6373,7 +6428,7 @@ class App:
         cv.create_line(ax, ay, rx, ry, fill=COL_ACCENT, width=2, tags=(tag, "handle"))
         cv.create_oval(rx - 6, ry - 6, rx + 6, ry + 6, fill="#FFFFFF", outline=COL_ACCENT, width=2, tags=(tag, "handle"))
         hs = HANDLE_PX / 2.0 + 1
-        for _sx, _sy, (x, y) in shape_handles(o):
+        for _sx, _sy, (x, y) in self._visible_handles(o):
             hx, hy = self.w2s(x, y)
             cv.create_rectangle(hx - hs, hy - hs, hx + hs, hy + hs, fill="#FFFFFF", outline=COL_ACCENT, width=2,
                                 tags=(tag, "handle"))
@@ -7582,10 +7637,25 @@ PDF_KEYS_BASE = ["subtitle_model", "ov_title", "ov_setup", "ov_setup1", "ov_setu
                  "v_profile", "v_fov", "v_res", "v_flip", "v_pos", "v_ptr", "v_height", "v_aim", "v_aim_dist",
                  "v_aim_img", "v_aim_pxm", "v_cover_area", "v_cover_total", "v_blocked", "v_near", "v_far",
                  "v_near_img", "v_far_img", "v_pxm", "v_person", "v_worst"]
+# Alleen in het overzicht als er 2 of meer camera's zijn (met 1 camera staat daar de heatmap)
+PDF_KEYS_MULTI_CAM = ["ov_setup", "ov_setup1", "ov_setup2"]
 # Extra teksten in een PDF met multicam aan
 PDF_KEYS_MC = ["ov_shared", "mc_title", "mc_sub", "mc_shared", "mc_overlap", "mc_group", "mc_xyz", "mc_pxm",
                "mc_shared_row", "mc_overlap_row", "mc_gap_row", "lg_shared", "lg_overlap", "lg_none", "lg_one",
                "lg_two", "lg_three", "lg_gap", "lg_usable", "lg_note1", "lg_note2", "lg_note3"]
+
+
+def load_expectations(fmls):
+    """verwacht.json in de map van het project -> dict, None (geen bestand) of {"fout": tekst}."""
+    path = os.path.join(os.path.dirname(os.path.abspath(fmls)), "verwacht.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {"fout": "geen object"}
+    except (OSError, ValueError) as exc:
+        return {"fout": str(exc)}
 
 
 def _pdf_key_bytes(key):
@@ -7619,14 +7689,17 @@ class SelfTest:
         self.section = ""
         self.stamp = datetime.datetime.now().strftime("%Y-%m-%d %H%M%S")
         self.name = os.path.splitext(os.path.basename(fmls))[0]
+        self.expect = load_expectations(fmls)
         self.filedir = os.path.join(outdir, "zelftest %s %s %s" % (self.name, VERSION, self.stamp))
         self.tmp = tempfile.mkdtemp(prefix="fmls_zelftest_")
         self.step_no = 0
         self.steps = [("vaste gegevens", self.t_fixed), ("Follow-Me-omrekening", self.t_followme),
-                      ("project openen", self.t_open), ("lay-out", self.t_layout), ("namen en knoppen", self.t_names),
+                      ("project openen", self.t_open), ("testcase-verwachtingen", self.t_case),
+                      ("lay-out", self.t_layout), ("namen en knoppen", self.t_names),
                       ("venster Uit Follow-Me", self.t_fm_window), ("vensters", self.t_dialogs),
                       ("camera's", self.t_cameras), ("resolutie en doelhoogte", self.t_res_target),
                       ("slepen: grof/fijn + snelheid", self.t_drag), ("zichtlijn", self.t_sightline),
+                      ("zichtlijn-geheugen per camera", self.t_bins),
                       ("gebieden", self.t_areas), ("blokken", self.t_blocks), ("PDF", self.t_pdf),
                       ("opslaan en openen", self.t_save_open), ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
@@ -7755,6 +7828,77 @@ class SelfTest:
         t0 = time.perf_counter()
         self.check("zichtlijn berekend", self.settle(), "%.1f s" % (time.perf_counter() - t0))
         self.start = self.state()
+        self.fine_cells = len(app.analysis.cells)
+
+    def t_case(self):
+        """Controles uit verwacht.json naast het project: Follow-Me-waarden, targets, ankerwaarden, notities."""
+        app = self.app
+        ex = self.expect
+        if ex is None:
+            self.check("geen verwacht.json bij dit project (alleen de algemene tests)", True)
+            return
+        if "fout" in ex:
+            self.check("verwacht.json lezen", False, ex["fout"])
+            return
+        self.check("testcase '%s'" % ex.get("naam", self.name), True, ex.get("beschrijving", ""))
+        names = {c.name: i for i, c in enumerate(app.cameras)}
+        for fm in ex.get("follow_me", []):
+            cname = fm.get("camera")
+            v = fm.get("waarden", {})
+            try:
+                res = fm_import(v["x"], v["y"], v["z"], v["rx"], v["ry"], v["rz"], v["hfov"],
+                                bool(fm.get("mirror")), bool(fm.get("flip")))
+            except (KeyError, TypeError, ValueError) as exc:
+                self.check("Follow-Me-waarden %s lezen" % cname, False, exc)
+                continue
+            self.check("%s: Follow-Me-lens %s" % (cname, fm.get("lens")), res["lens"] == fm.get("lens"), res["lens"])
+            if cname not in names:
+                self.check("%s staat in het project" % cname, False)
+                continue
+            c = app.cameras[names[cname]]
+            dpos = max(abs(c.x - res["x"]), abs(c.y - res["y"]), abs(c.z - res["z"]))
+            dang = max(abs((c.pan - res["pan"] + 180) % 360 - 180), abs(c.tilt - res["tilt"]), abs(c.roll - res["roll"]))
+            self.check("%s: project = Follow-Me (positie, richting, lens, ondersteboven)" % cname,
+                       dpos < 0.01 and dang < 0.05 and c.lens == res["lens"] and c.flip == res["flip"],
+                       "positie %s m, hoek %s°, lens %s/%s, ondersteboven %s/%s" % (
+                           fmt(dpos, 3), fmt(dang, 2), c.lens, res["lens"], c.flip, res["flip"]))
+            targets = fm.get("targets") or []
+            if targets:
+                sw, sh, ox, oy = fm.get("scherm", (3840.0, 2160.0, 0.0, 0.0))
+                pc = PosedCamera(Camera("t", res["lens"], res["x"], res["y"], res["z"], res["pan"], res["tilt"],
+                                        res["roll"], flip=res["flip"]), (1920, 1080))
+                err = 0.0
+                for t in targets:
+                    q = pc.project(*t["xyz"])
+                    err = 1e9 if q is None else max(err, math.hypot(ox + q[0] / 3840.0 * sw - t["px"][0],
+                                                                    oy + q[1] / 2160.0 * sh - t["px"][1]))
+                lim = fm.get("grens_px", 20)
+                self.check("%s: %d targets op de juiste plek" % (cname, len(targets)), err <= lim,
+                           "grootste afwijking %.1f px (grens %s)" % (err, lim))
+        an = app.analysis
+        tol = float(ex.get("speling", 0.01))
+        for cname, want in sorted(ex.get("anker", {}).items()):
+            if cname not in names:
+                self.check("anker %s: camera bestaat" % cname, False)
+                continue
+            st = an.stats[names[cname]]
+            bad = []
+            for key in ("aim_pxm", "pxm_min", "pxm_max", "cover", "blocked"):
+                if key not in want:
+                    continue
+                a, b = want[key], st.get(key)
+                if (a is None) != (b is None) or (a is not None and abs(b - a) > tol * max(abs(a), 1.0)):
+                    bad.append("%s %s -> %s" % (key, a, None if b is None else round(b, 3)))
+            areas = {n: (pct, m2) for n, pct, m2 in st.get("areas", [])}
+            for zname, (pct, m2) in want.get("gebieden", {}).items():
+                got = areas.get(zname)
+                if got is None or abs(got[0] - pct) > 0.5 or abs(got[1] - m2) > tol * max(m2, 1.0):
+                    bad.append("gebied %s %s -> %s" % (zname, (pct, m2), got))
+            self.check("anker %s: px/m en dekking zoals vastgelegd (speling %s %%)" % (cname, fmt(tol * 100, 0)),
+                       not bad, "; ".join(bad) or "aim %s px/m, min-max %s-%s" % (
+                           fmt(st.get("aim_pxm"), 1), fmt(st.get("pxm_min"), 1), fmt(st.get("pxm_max"), 1)))
+        for note in ex.get("notities", []):
+            self.check("notitie", True, note)
 
     def state(self):
         app = self.app
@@ -7793,6 +7937,11 @@ class SelfTest:
         self.check("lenzen: langere brandpuntsafstand = smallere beeldhoek (1° speling)",
                    all(a[1] > b[1] - 1.0 for a, b in zip(mm, mm[1:])))
         self.check("OPVALLEND in de lensprofielen (geen fout)", True, " | ".join(odd) or "niets")
+        class _St:
+            obst_layers, obst_blocks = [], []
+        self.check("melding zonder heatmap: alleen lijnen -> teken een gebied", "+ Gebied" in no_heatmap_text(_St()))
+        _St.obst_layers = ["x"]
+        self.check("melding zonder heatmap: door Obstakel-keuze", "Obstakel" in no_heatmap_text(_St()))
         rnd = random.Random(19122026)
         worst = 0.0
         for _ in range(300):
@@ -7972,6 +8121,15 @@ class SelfTest:
             vars_[k].set(fmt(v, 2))
         var_m.set(mi)
         var_f.set(fl)
+        self.root.update()
+        out = win._vars[3].get()
+        self.check("regel 'Wordt' volgt Mirror/Flip", ("ondersteboven ja" in out) == bool(mi and fl), out[-40:])
+        var_f.set(not fl)
+        self.root.update()
+        out2 = win._vars[3].get()
+        self.check("regel 'Wordt' na vinkje om", out2 != out, out2[-40:])
+        var_f.set(fl)
+        self.root.update()
         self.shot("venster Uit Follow-Me", win)
         win._apply()
         self.root.update()
@@ -8015,9 +8173,11 @@ class SelfTest:
         self.root.after(16, move)
         self.wait(lambda: st.get("done"), 60)
         self.shot("tijdens slepen (grof raster)")
-        self.check("grof raster tijdens slepen", st["coarse"] and all(st["coarse"]),
-                   "%d van %d metingen grof" % (sum(st["coarse"]), len(st["coarse"])))
-        self.check("waarden 'Voorlopige' tijdens slepen", st["voorl"] and any(st["voorl"]))
+        big = self.fine_cells > COARSE_MAX
+        self.check("grof raster tijdens slepen alleen bij een grote heatmap (> %d cellen)" % COARSE_MAX,
+                   st["coarse"] and all(c == big for c in st["coarse"]),
+                   "%d cellen, %d van %d metingen grof" % (self.fine_cells, sum(st["coarse"]), len(st["coarse"])))
+        self.check("waarden 'Voorlopige' tijdens slepen alleen bij grof raster", st["voorl"] and any(st["voorl"]) == big)
         app.on_release(ev)
         self.root.update()
         self.rows = app._perf_rows[n0:]
@@ -8104,6 +8264,7 @@ class SelfTest:
             self.settle()
             self.check("terugdraaien: niets opnieuw", cnt["cells"] == 0, cnt["cells"])
             # verplaatsen: alles opnieuw voor deze camera
+            x_start = cam.x
             cam.x += 1.0
             app.load_props()
             app.invalidate("analysis")
@@ -8113,7 +8274,7 @@ class SelfTest:
             self.check("verplaatsen: nieuwe indeling + alle cellen in beeld", cnt["bins"] == 1 and
                        cnt["cells"] == len(visible()), "%d indeling, %d van %d cellen, %.1f s" % (
                            cnt["bins"], cnt["cells"], len(visible()), time.perf_counter() - t0))
-            cam.x -= 1.0
+            cam.x = x_start
             app.load_props()
             app.invalidate("analysis")
             reset()
@@ -8171,7 +8332,7 @@ class SelfTest:
             app.finish_occlusion()
             self.check("afmaken voor PDF", not was and app.analysis.complete and not app.sightline.busy,
                        "%.1f s" % (time.perf_counter() - t0))
-            cam.x -= 0.5
+            cam.x = x_start
             app.load_props()
             # blok weg: alles weer als eerst (uit het geheugen)
             app.blocks.select(len(app.obstacles) - 1)
@@ -8188,6 +8349,63 @@ class SelfTest:
                 app.invalidate("analysis")
                 self.settle()
             self.tab(0)
+
+    def t_bins(self):
+        """Per camera blijft de vlakken-indeling bewaard (max Sightline.MAX_BINS): camera 2 verslepen mag de
+        indeling van camera 1 niet weggooien."""
+        app = self.app
+        g = globals()
+        orig_b = g["occlusion_bins_steps"]
+        cnt = {"bins": 0}
+
+        def spy_b(*a, **k):
+            cnt["bins"] += 1
+            return (yield from orig_b(*a, **k))
+
+        keep = [c.to_dict() for c in app.cameras]
+        app.select(0)
+        while len(app.cameras) < 2:
+            app.dup_camera()
+            app.cameras[-1].x += 4.0
+        app.load_props()
+        app.invalidate("analysis")
+        self.settle()
+        c1 = app.cameras[0]
+        pan1 = c1.pan
+        c1.pan = (pan1 + 40) % 360              # camera 1 eerst laten rekenen: zijn indeling staat dan in het geheugen
+        app.invalidate("analysis")
+        self.settle()
+        g["occlusion_bins_steps"] = spy_b
+        try:
+            c2 = app.cameras[1]
+            c2.x += 1.5
+            app.invalidate("analysis")
+            cnt["bins"] = 0
+            self.settle()
+            self.check("camera 2 verplaatst: één nieuwe indeling", cnt["bins"] == 1, cnt["bins"])
+            c1.pan = (pan1 + 80) % 360
+            app.invalidate("analysis")
+            cnt["bins"] = 0
+            self.settle()
+            self.check("daarna camera 1 pannen: indeling van camera 1 nog bewaard", cnt["bins"] == 0, cnt["bins"])
+            for k in range(3):
+                app.select(0)
+                app.dup_camera()
+                app.cameras[-1].x += 3.0 * (k + 1)
+                app.cameras[-1].y += 2.0
+            app.invalidate("analysis")
+            self.settle()
+            kept = app.sightline.bins_kept()
+            self.check("geheugen: nooit meer dan %d indelingen" % Sightline.MAX_BINS, kept <= Sightline.MAX_BINS,
+                       "%d bewaard bij %d camera's" % (kept, len(app.cameras)))
+        finally:
+            g["occlusion_bins_steps"] = orig_b
+            app.cameras[:] = [Camera.from_dict(d) for d in keep]
+            app.refresh_tree()
+            app.select(0)
+            app.invalidate("analysis")
+            self.settle()
+        self.check("terug als eerst", self.state() == self.start)
 
     def _shape_scenario(self, ss, other):
         """Gezamenlijke controles voor blokken en gebieden (ss) -> de nieuwe vorm."""
@@ -8223,8 +8441,9 @@ class SelfTest:
         self.root.focus_set()
         self.check("grepen alleen op eigen tabblad", bool(app.canvas.find_withtag("handle")))
         self.tab(0 if ss.KEY == "zone" else 2)
-        self.check("geen grepen op ander tabblad", not app.canvas.find_withtag("handle") and
-                   app._handle_at(*app._rot_handle_pos(o)[1]) is None)
+        own = set(app.canvas.find_withtag(ss.KEY)) & set(app.canvas.find_withtag("handle"))
+        hd = app._handle_at(*app._rot_handle_pos(o)[1])
+        self.check("geen grepen op ander tabblad", not own and (hd is None or hd[0] != ss.KEY))
         ss.show_tab()
         self.root.update()
         self.check("titel eigenschappen", app.lbl_props.cget("text") == ss.PROPS_TITLE, app.lbl_props.cget("text"))
@@ -8268,6 +8487,27 @@ class SelfTest:
         opp2 = [h[2] for h in shape_handles(o) if h[0] == -1 and h[1] == -1][0]
         self.check("gedraaid: hoekgreep in eigen assen", abs(o.w - (wb + 2)) < 0.25 and abs(o.d - db) < 0.15 and
                    math.hypot(opp[0] - opp2[0], opp[1] - opp2[1]) < 0.15, "%s x %s" % (fmt(o.w, 2), fmt(o.d, 2)))
+        # grepen naar schermgrootte
+        vs = app.view_s
+        app.view_s = 8.0 / max(o.w, o.d)
+        self.check("grepen: heel klein (< 20 px) -> geen grepen, wel draaigreep",
+                   not app._visible_handles(o) and app._handle_at(*app._rot_handle_pos(o)[1]) is not None)
+        app.view_s = 30.0 / min(o.w, o.d)
+        wpx, dpx = o.w * app.view_s, o.d * app.view_s
+        want = 4 + 2 * (wpx >= HANDLE_SIDE_MIN_PX) + 2 * (dpx >= HANDLE_SIDE_MIN_PX)
+        self.check("grepen: klein -> hoeken, zijgrepen alleen bij zijden >= %d px" % HANDLE_SIDE_MIN_PX,
+                   len(app._visible_handles(o)) == want, "%d grepen (%d x %d px)" % (
+                       len(app._visible_handles(o)), wpx, dpx))
+        app.view_s = 100.0 / min(o.w, o.d)
+        self.check("grepen: groot -> alle 8", len(app._visible_handles(o)) == 8)
+        app.view_s = 8.0 / max(o.w, o.d)
+        self.check("naam verborgen als hij niet past", not ss.name_fits(o, 9, ss.KEY == "zone"))
+        app.view_s = 400.0 / min(o.w, o.d)
+        self.check("naam zichtbaar als hij past", ss.name_fits(o, 9, ss.KEY == "zone"))
+        app.view_s = vs
+        app.areas.draw()
+        app.blocks.draw()
+        self.root.update()
         # verslepen
         xb, yb = o.x, o.y
         p = app.w2s(o.x, o.y)
@@ -8307,6 +8547,17 @@ class SelfTest:
                    ss.sel == n1, c.name)
         app.set_mode("place_" + ss.KEY)
         self.check("plaatsmodus", app.mode == "place_" + ss.KEY and "Klik op de tekening" in app.lbl_status.cget("text"))
+        hpts = app._visible_handles(c)
+        if hpts:
+            hx, hy = hpts[0][2]
+            p = tuple(int(v) for v in app.w2s(hx, hy))
+            wb = (c.w, c.d)
+            app.on_press(SelfTestEvent(*p))
+            app.on_release(SelfTestEvent(*p))
+            px_, py_ = app.s2w(*p)
+            self.check("plaatsen op een greep plaatst (geen maat veranderd)", app.mode is None and (c.w, c.d) == wb and
+                       abs(c.x - px_) < 0.05 and abs(c.y - py_) < 0.05)
+            app.set_mode("place_" + ss.KEY)
         tx, ty = c.x, c.y + c.d + max(c.w, c.d) + 3.0          # vrije plek, niet op een greep
         p = app.w2s(tx, ty)
         app.on_press(SelfTestEvent(*p))
@@ -8434,8 +8685,9 @@ class SelfTest:
             self.check("PDF: camera '%s' staat erin" % c.name, ("(%s" % c.name).encode("latin-1", "replace") in txt)
         self.check("PDF: gebiedsnaam staat erin", b"(Zelftest-PDF)" in txt)
         self.check("PDF: project/versie", VERSION.encode() in raw or VERSION.encode() in txt)
-        missing = [k for k in PDF_KEYS_BASE if _pdf_key_bytes(k) not in txt]
-        self.check("PDF: alle %d vaste teksten staan erin" % len(PDF_KEYS_BASE), not missing, ", ".join(missing))
+        keys = [k for k in PDF_KEYS_BASE if len(app.cameras) >= 2 or k not in PDF_KEYS_MULTI_CAM]
+        missing = [k for k in keys if _pdf_key_bytes(k) not in txt]
+        self.check("PDF: alle %d vaste teksten staan erin" % len(keys), not missing, ", ".join(missing))
         filedialog.asksaveasfilename = lambda **k: tmp
         app.areas.select(len(app.zones) - 1)
         app.areas.var_pdfname.set(False)
@@ -8646,6 +8898,9 @@ class SelfTest:
             with open(os.path.join(self.outdir, "zelftest %s %s %s.txt" % (self.name, VERSION, self.stamp)), "w",
                       encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
+            with open(os.path.join(self.outdir, "zelftest overzicht %s.txt" % VERSION), "a", encoding="utf-8") as fh:
+                fh.write("%s  %-40s %-9s %3d/%-3d controles  %4.0f s\n" % (
+                    self.stamp, self.name, "ALLES OK" if ok_all else "FOUT", n_ok, n_all, total))
         except OSError:
             pass
         return 0 if ok_all else 1
