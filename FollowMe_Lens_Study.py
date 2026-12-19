@@ -40,7 +40,7 @@ except ImportError:          # pragma: no cover
 
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.023"
+VERSION = "v0.024"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2804,6 +2804,16 @@ def run_steps(gen):
             return stop.value
 
 
+def camera_box(w, h, res):
+    """Grootste kader met de verhouding van de beeldresolutie (16:9) binnen w x h, gecentreerd
+    -> (x, y, breedte, hoogte) in hele pixels."""
+    rw, rh = res
+    bw = min(w, int(h * rw / float(rh)))
+    bh = min(h, int(bw * rh / float(rw)))
+    bw = int(bh * rw / float(rh)) if bh < h else bw
+    return (w - bw) // 2, (h - bh) // 2, max(bw, 16), max(bh, 9)
+
+
 def view_image_steps(stage, analysis, cam_index, w, h, context=True):
     """Camerabeeld als PPM, in kleine stappen (generator; returnwaarde = PPM-bytes)."""
     dots, polys, opolys, fills, cpolys = yield from camera_view_steps(stage, analysis, cam_index, w, h, context)
@@ -3369,6 +3379,29 @@ def no_heatmap_text(stage):
     return ("Er is geen heatmap: in de gekozen DXF-lagen of -blokken staan geen vlakke vloeren, alleen lijnen "
             "(het podium is waarschijnlijk als lijnen of als 3D-solid getekend).\n\nTeken het podium als gebied "
             "(tabblad Gebieden, + Gebied) en zet 'Vloer reserve' op de hoogte van het podium.")
+
+
+SMALL_HEAT_SHARE = 0.10   # heatmap kleiner dan 10 % van wat de gekozen lagen beslaan -> waarschuwen
+
+
+def small_heatmap_text(stage):
+    """Waarschuwing als de gekozen Heatmap-lagen/-blokken een groot vlak beslaan (lijnen), maar er bijna geen
+    vlakke vloer in zit (het podium is dan als lijnen getekend). None = niets aan de hand."""
+    xs, ys = [], []
+    for ch in stage.plan_chains:
+        for p in ch:
+            xs.append(p[0])
+            ys.append(p[1])
+    if not xs:
+        return None
+    w, d = max(xs) - min(xs), max(ys) - min(ys)
+    area = len(stage.grid) * stage.grid.cell_area
+    if w * d < 50.0 or area >= SMALL_HEAT_SHARE * w * d:
+        return None
+    return ("De heatmap is maar %s m², terwijl de gekozen Heatmap-lagen/-blokken ongeveer %s x %s m beslaan.\n\n"
+            "Het podium staat waarschijnlijk alleen als lijnen in de DXF (geen vlakke vloer). Teken het podium als "
+            "gebied (tabblad Gebieden, + Gebied) en zet 'Vloer reserve' op de hoogte van het podium."
+            % (fmt(area, 0), fmt(w, 0), fmt(d, 0)))
 
 
 def big_heatmap_note(area):
@@ -4996,6 +5029,7 @@ class App:
         root.minsize(1100, 700)
         setup_style(root, self.ui)
         self._build_ui()
+        self._wire_left_scroll()
         root.report_callback_exception = self._tk_exception
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         if check_updates:                 # niet tijdens de zelftest
@@ -5596,6 +5630,10 @@ class App:
             self.status(big_heatmap_note(area))
         if len(stage.grid) == 0 and not stage.needs_choice and not self.zones:
             messagebox.showwarning(APP_NAME, no_heatmap_text(stage))
+        elif not stage.needs_choice and not self.zones and (stage.floor_layers or stage.floor_blocks):
+            note = small_heatmap_text(stage)
+            if note:
+                messagebox.showwarning(APP_NAME, note)
         if self._pending_cams is not None:
             self.cameras = self._pending_cams
             self._pending_cams = None
@@ -5858,9 +5896,39 @@ class App:
         widget.bind("<Down>", lambda e: (fn(-1, False), "break")[1])
         widget.bind("<Shift-Up>", lambda e: (fn(1, True), "break")[1])
         widget.bind("<Shift-Down>", lambda e: (fn(-1, True), "break")[1])
-        widget.bind("<MouseWheel>", lambda e: (fn(1 if e.delta > 0 else -1, bool(e.state & 1)), "break")[1])
-        widget.bind("<Button-4>", lambda e: (fn(1, bool(e.state & 1)), "break")[1])
-        widget.bind("<Button-5>", lambda e: (fn(-1, bool(e.state & 1)), "break")[1])
+        widget._nudge = True
+        widget.bind("<MouseWheel>", lambda e: self._field_wheel(widget, fn, 1 if e.delta > 0 else -1, e.state))
+        widget.bind("<Button-4>", lambda e: self._field_wheel(widget, fn, 1, e.state))
+        widget.bind("<Button-5>", lambda e: self._field_wheel(widget, fn, -1, e.state))
+
+    def _field_wheel(self, widget, fn, direction, state):
+        """Scrollwiel boven een getalveld: alleen de waarde veranderen als het veld actief is (erin geklikt);
+        anders gewoon de kolom scrollen. Zo verandert scrollen nooit per ongeluk een waarde."""
+        if self.root.focus_get() is widget:
+            fn(direction, bool(state & 1))
+        else:
+            self._scroll_from(widget, -direction)
+        return "break"
+
+    def _scroll_from(self, widget, step):
+        """Scrollen doorgeven aan de kolom waar het widget in staat (links of het waardenpaneel)."""
+        name = str(widget)
+        if name.startswith(str(self.left_inner)):
+            self._left_wheel(step)
+        elif hasattr(self, "values") and name.startswith(str(self.values)):
+            self.val_canvas.yview_scroll(step, "units")
+
+    def _wire_left_scroll(self, widget=None):
+        """Scrollwiel overal in de linkerkolom = kolom scrollen (keuzelijsten wisselen dan niet van keuze).
+        Lijsten met een eigen scrollbalk (Treeview) scrollen zelf; getalvelden: zie _field_wheel."""
+        widget = widget or self.left_inner
+        for child in widget.winfo_children():
+            if isinstance(child, (ttk.Treeview, ttk.Scrollbar)) or getattr(child, "_nudge", False):
+                continue
+            child.bind("<MouseWheel>", lambda e: (self._left_wheel(-1 if e.delta > 0 else 1), "break")[1])
+            child.bind("<Button-4>", lambda e: (self._left_wheel(-1), "break")[1])
+            child.bind("<Button-5>", lambda e: (self._left_wheel(1), "break")[1])
+            self._wire_left_scroll(child)
 
     def _nudge_cam(self, key, direction, big):
         if self.sel is None or self.sel >= len(self.cameras):
@@ -6660,6 +6728,7 @@ class App:
         if view == "camera":
             if self.sel is None or self.sel >= len(an.cameras):
                 return
+            w, h = camera_box(w, h, an.res)[2:]           # beeld in de echte verhouding (16:9), niet uitgerekt
             key = ("camera", id(self.stage), an.view_key(self.sel), w, h, self.var_context.get())
         else:
             key = (view, id(self.stage), tuple(an.keys), an.occ_sig, w, h, self.var_context.get(),
@@ -6710,13 +6779,15 @@ class App:
         cv.delete("all")
         if view == "camera":
             self._aux_img = tk.PhotoImage(master=self.root, data=result, format="PPM")
-            cv.configure(background=COL_VIEW_BG)
-            cv.create_image(0, 0, anchor="nw", image=self._aux_img)
+            ox, oy, w, h = camera_box(max(cv.winfo_width(), 200), max(cv.winfo_height(), 150), an.res)
+            cv.configure(background=COL_TEXT)
+            cv.create_image(ox, oy, anchor="nw", image=self._aux_img, tags="camimg")
             cam = an.cameras[self.sel]
             lens = cam.lens_obj()
-            cv.create_line(w / 2 - 10, h / 2, w / 2 + 10, h / 2, fill="#FFFFFF")
-            cv.create_line(w / 2, h / 2 - 10, w / 2, h / 2 + 10, fill="#FFFFFF")
-            cv.create_text(10, 10, anchor="nw", fill="#FFFFFF", font=(FONT_FAMILY, 10, "bold"),
+            cx, cy = ox + w / 2, oy + h / 2
+            cv.create_line(cx - 10, cy, cx + 10, cy, fill="#FFFFFF")
+            cv.create_line(cx, cy - 10, cx, cy + 10, fill="#FFFFFF")
+            cv.create_text(ox + 10, oy + 10, anchor="nw", fill="#FFFFFF", font=(FONT_FAMILY, 10, "bold"),
                            text="%s  •  %s   H %s  V %s" % (cam.name, lens.name, fmt(lens.hfov, 1, "°"),
                                                           fmt(lens.vfov, 1, "°")))
             return
@@ -7696,6 +7767,7 @@ class SelfTest:
         self.steps = [("vaste gegevens", self.t_fixed), ("Follow-Me-omrekening", self.t_followme),
                       ("project openen", self.t_open), ("testcase-verwachtingen", self.t_case),
                       ("lay-out", self.t_layout), ("namen en knoppen", self.t_names),
+                      ("scrollwiel", self.t_wheel),
                       ("venster Uit Follow-Me", self.t_fm_window), ("vensters", self.t_dialogs),
                       ("camera's", self.t_cameras), ("resolutie en doelhoogte", self.t_res_target),
                       ("slepen: grof/fijn + snelheid", self.t_drag), ("zichtlijn", self.t_sightline),
@@ -7942,6 +8014,18 @@ class SelfTest:
         self.check("melding zonder heatmap: alleen lijnen -> teken een gebied", "+ Gebied" in no_heatmap_text(_St()))
         _St.obst_layers = ["x"]
         self.check("melding zonder heatmap: door Obstakel-keuze", "Obstakel" in no_heatmap_text(_St()))
+
+        class _Grid(list):
+            cell_area = 0.25
+        _St.plan_chains = [[(-20.0, 7.0), (20.0, 7.0), (20.0, 32.0), (-20.0, 32.0)]]
+        _St.grid = _Grid([0] * 16)
+        self.check("melding kleine heatmap: 4 m² op 40 x 25 m", "40 x 25 m" in (small_heatmap_text(_St()) or ""))
+        _St.grid = _Grid([0] * 3000)
+        self.check("geen melding bij een normale heatmap", small_heatmap_text(_St()) is None)
+        for w, h in ((860, 868), (1200, 500), (300, 200)):
+            bx, by, bw, bh = camera_box(w, h, (1920, 1080))
+            if abs(bw / float(bh) - 16 / 9.0) > 0.01 or bw > w or bh > h:
+                self.check("camera_box %dx%d" % (w, h), False, (bx, by, bw, bh))
         rnd = random.Random(19122026)
         worst = 0.0
         for _ in range(300):
@@ -7986,6 +8070,50 @@ class SelfTest:
             need = {1: "+ Blok", 2: "+ Gebied"}.get(k, "Ondersteboven")
             self.check("hulptekst %s" % label, need in text, text[:60])
         self.tab(0)
+
+    def t_wheel(self):
+        """Scrollwiel mag nooit per ongeluk een waarde of keuze veranderen (v0.024: doelhoogte sprong naar 2,10)."""
+        app = self.app
+        self.tab(0)
+        app.select(0)
+        self.root.focus_set()
+        self.root.update()
+        before = (app.var_target.get(), app.var_res.get(), app.var_unit.get(), app.var_lens.get(),
+                  {k: v.get() for k, v in app.vars_num.items()})
+
+        def wheel(w, delta):
+            try:
+                w.event_generate("<MouseWheel>", delta=delta, x=4, y=4)
+            except tk.TclError:
+                w.event_generate("<Button-4>" if delta > 0 else "<Button-5>", x=4, y=4)
+            self.root.update()
+
+        combos = [w for w in self._descendants(app.left_inner) if isinstance(w, ttk.Combobox)]
+        entries = [app.ent_target] + list(app.num_entries.values())
+        for w in combos + entries:
+            for d in (120, 120, -120, 120):
+                wheel(w, d)
+        after = (app.var_target.get(), app.var_res.get(), app.var_unit.get(), app.var_lens.get(),
+                 {k: v.get() for k, v in app.vars_num.items()})
+        self.check("scrollen boven %d velden en %d keuzelijsten verandert niets" % (len(entries), len(combos)),
+                   before == after, "" if before == after else "%s -> %s" % (before, after))
+        app.ent_target.focus_set()
+        self.root.update()
+        t0 = app.var_target.get()
+        wheel(app.ent_target, 120)
+        self.check("scrollen in een actief veld (erin geklikt) verandert de waarde wel", app.var_target.get() != t0,
+                   "%s -> %s" % (t0, app.var_target.get()))
+        app.var_target.set(t0)
+        app.invalidate("analysis")
+        self.root.focus_set()
+        self.check("terug als eerst", self.settle() and app.var_target.get() == before[0])
+
+    def _descendants(self, w):
+        out = []
+        for c in w.winfo_children():
+            out.append(c)
+            out.extend(self._descendants(c))
+        return out
 
     def t_dialogs(self):
         app = self.app
@@ -8814,6 +8942,14 @@ class SelfTest:
             t0 = time.perf_counter()
             done = self.wait(lambda: app._aux_gen is None and app._aux_job is None, 120)
             self.check("aanzicht %s" % label, done, "%.1f s" % (time.perf_counter() - t0))
+            if key == "camera":
+                img = app._aux_img
+                cw, ch = app.aux.winfo_width(), app.aux.winfo_height()
+                ratio = img.width() / float(img.height())
+                want = app.analysis.res[0] / float(app.analysis.res[1])
+                self.check("camera-aanzicht in de echte verhouding (%s)" % fmt(want, 2), abs(ratio - want) < 0.01 and
+                           img.width() <= cw and img.height() <= ch,
+                           "beeld %dx%d (%s) in vlak %dx%d" % (img.width(), img.height(), fmt(ratio, 3), cw, ch))
             if key != "top":
                 self.shot("aanzicht %s" % label)
         app.var_view.set(VIEW_LABEL["top"])
