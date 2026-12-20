@@ -40,7 +40,7 @@ except ImportError:          # pragma: no cover
 
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.026"
+VERSION = "v0.027"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2556,7 +2556,13 @@ class Sightline:
 GRID_RES = 0.25   # m; resolutie heatmap
 COARSE_MAX = 15000   # zoveel cellen hooguit tijdens slepen (grof raster)
 RIGHT_GROWTH = 0.7      # rechterkolom groeit voor 70 % mee met de Windows-schaal (meer ruimte voor de plattegrond)
-LIST_MIN_HEIGHT = 270   # px (bij 100 %): tabbladen links tonen zo altijd minstens 4 regels van de lijst
+LIST_MIN_HEIGHT = 270   # px (bij 100 %): de lijst toont zo altijd minstens 4 regels
+LIST_W = 300            # px (bij 100 %): breedte van het lijstpaneel naast de zijbalk (indeling C, v0.027)
+SECTIONS = [("Camera's", "cam"), ("Obstakels", "obst"), ("Gebieden", "zone"), ("Personen", "person"),
+            ("Project", "project")]                    # zijbalk: tekst en icoon, volgorde = tabblad in nb_left
+TAB_PROPS, TAB_VALUES, TAB_MC = 0, 1, 2              # rechts: Eigenschappen | Waarden | Multicam
+SHORTCUTS = [("Ctrl+Shift+O", "DXF"), ("Ctrl+O", "Project"), ("Ctrl+S", "Opslaan"), ("Ctrl+P", "PDF"),
+             ("Ctrl+N", "Camera"), ("Del", "Wissen"), ("F5", "Passend")]
 DRAG_UI_INTERVAL = 0.25   # s; lijst en waarden tijdens slepen hooguit zo vaak bijwerken
 DRAG_DELAY = 30      # ms; tijdens slepen hooguit zo lang wachten met verversen (meer muisbewegingen per ververs-stap)
 
@@ -3335,8 +3341,8 @@ def ortho_image_steps(stage, analysis, view, w, h, cam_index=None, context=True)
     clines = (yield from ortho_lines_steps(stage.ctx_view_chains, mp, to_px, w, h)) if context else []
     lines = yield from ortho_lines_steps(stage.view_chains, mp, to_px, w, h)
     olines = yield from ortho_lines_steps(stage.obst_view_chains, mp, to_px, w, h)
-    buf = bytearray(b"\xff\xff\xff" * (w * h))
-    for pl, col in ((clines, PLAN_CTX_LINE), (lines, ORTHO_LINE), (olines, PLAN_OBST_LINE)):
+    buf = bytearray(bytes(_rgb(THEME["plan_bg"])) * (w * h))
+    for pl, col in ((clines, THEME["plan_ctx"]), (lines, THEME["ortho_line"]), (olines, THEME["plan_obst"])):
         cb = _rgb(col)
         for k in range(0, len(pl), 400):
             yield
@@ -3465,7 +3471,7 @@ class LinesLayer:
     heatmaprij maar één bitbewerking is. Alleen opnieuw nodig na zoomen/pannen of Context aan/uit."""
 
     def __init__(self, stage, s, ox, oy, w, h, context=True):
-        self.sig = (id(stage), round(s, 6), round(ox, 2), round(oy, 2), w, h, bool(context))
+        self.sig = (id(stage), round(s, 6), round(ox, 2), round(oy, 2), w, h, bool(context), THEME_KEY[0])
         self.w, self.h = w, h
         buf = plan_lines_rgb(stage, s, ox, oy, w, h, context)
         stride = w * 3
@@ -3494,8 +3500,8 @@ def plan_lines_rgb(stage, s, ox, oy, w, h, context=True):
     """Alle tekeninglijnen van de plattegrond in een RGB-buffer (zwart = geen lijn) voor het zichtbare deel van
     het canvas (schaal s, oorsprong ox/oy)."""
     buf = bytearray(w * h * 3)
-    sets = [(stage.ctx_plan_chains, PLAN_CTX_LINE)] if context else []
-    sets += [(stage.plan_chains, PLAN_LINE), (stage.obst_plan_chains, PLAN_OBST_LINE)]
+    sets = [(stage.ctx_plan_chains, THEME["plan_ctx"])] if context else []      # schermkleuren (thema)
+    sets += [(stage.plan_chains, THEME["plan_line"]), (stage.obst_plan_chains, THEME["plan_obst"])]
     vx0, vx1 = -ox / s, (w - ox) / s
     vy0, vy1 = (oy - h) / s, oy / s
     for chains, col in sets:
@@ -3572,7 +3578,7 @@ def heat_image(grid, colors, s, ox, oy, w, h, hatch=None, lines=None):
     ih = Y1 - Y0
     if iw < 1 or ih < 1:
         return None
-    white = b"\xff\xff\xff"
+    white = bytes(_rgb(THEME["plan_bg"]))          # achtergrond van de plattegrond (thema)
     rowcols = [None] * gny
     for (i, j, _x, _y, _z), col in zip(grid.cells, colors):
         row = rowcols[j]
@@ -4313,19 +4319,51 @@ def export_pdf(path, project, stage, analysis, context=True, zones=()):
 #  STIJL (frisse kleuren, afgeronde hoeken via ttk-afbeeldingselementen)
 # ===========================================================================
 
-COL_BG = "#EEF2F7"
-COL_CARD = "#FFFFFF"
-COL_BORDER = "#DDE3EA"
-COL_TEXT = "#1E2A38"
-COL_MUTED = "#6B7A90"
-COL_ACCENT = "#1F7AE0"
-COL_ACCENT_H = "#3A8EEB"
-COL_ACCENT_P = "#1663B8"
-COL_SOFT = "#E8F0FB"
-COL_SOFT_H = "#D6E5F8"
-COL_SOFT_P = "#C3D8F3"
-COL_DISABLED = "#B8C3D1"
+# ---- thema's (v0.027): één indeling, twee looks. Standaard donker (Graphite). De PDF blijft altijd wit papier
+# en gebruikt eigen vaste kleuren (PLAN_LINE enz.), niet deze. ----
+THEMES = {
+    "dark": {
+        "bg": "#0E1012", "menu": "#15171A", "card": "#17191C", "card2": "#1E2125", "border": "#2A2E33",
+        "text": "#E4E7EB", "muted": "#8C939C", "accent": "#3D8BFD", "accent_h": "#5A9DFF", "accent_p": "#2F72D6",
+        "accent_text": "#7FB2FF", "soft": "#23272C", "soft_h": "#2C3137", "soft_p": "#363C44", "disabled": "#50565E",
+        "dis_bg": "#1B1E22", "field": "#101215", "sel": "#22344F", "view_bg": "#0B0D10", "plan_bg": "#121417",
+        "plan_line": "#8A94A0", "plan_ctx": "#373D45", "plan_obst": "#C27A4C", "ortho_line": "#7C8794",
+        "warn": "#FF7A6E", "zone_text": "#6CD99A", "handle": "#17191C", "cam_edge": "#E4E7EB", "empty_bar": "#0B0D10",
+    },
+    "light": {
+        "bg": "#E9ECEF", "menu": "#F7F8F9", "card": "#FFFFFF", "card2": "#F4F6F8", "border": "#D8DCE1",
+        "text": "#1B1F24", "muted": "#677180", "accent": "#1F6FE0", "accent_h": "#3A84EB", "accent_p": "#1659B8",
+        "accent_text": "#1659B8", "soft": "#EDF0F3", "soft_h": "#E1E6EB", "soft_p": "#D3DAE2", "disabled": "#B3BAC4",
+        "dis_bg": "#F2F4F6", "field": "#FFFFFF", "sel": "#D9E6FA", "view_bg": "#101820", "plan_bg": "#FFFFFF",
+        "plan_line": "#5B6675", "plan_ctx": "#C3CAD4", "plan_obst": "#D08A5C", "ortho_line": "#9AA5B4",
+        "warn": "#C0392B", "zone_text": "#14703F", "handle": "#FFFFFF", "cam_edge": "#1E2A38", "empty_bar": "#FFFFFF",
+    },
+}
+THEME_NAMES = {"dark": "Donker", "light": "Licht"}
+THEME = dict(THEMES["dark"])
+THEME_KEY = ["dark"]
+COL_BG = COL_CARD = COL_BORDER = COL_TEXT = COL_MUTED = COL_ACCENT = COL_ACCENT_H = COL_ACCENT_P = ""
+COL_SOFT = COL_SOFT_H = COL_SOFT_P = COL_DISABLED = ""
 COL_VIEW_BG = "#101820"
+
+
+def apply_theme(name):
+    """Kleuren van thema 'dark' of 'light' actief maken (alleen het scherm; de PDF heeft eigen kleuren)."""
+    global COL_BG, COL_CARD, COL_BORDER, COL_TEXT, COL_MUTED, COL_ACCENT, COL_ACCENT_H, COL_ACCENT_P
+    global COL_SOFT, COL_SOFT_H, COL_SOFT_P, COL_DISABLED, COL_VIEW_BG
+    name = name if name in THEMES else "dark"
+    THEME_KEY[0] = name
+    THEME.clear()
+    THEME.update(THEMES[name])
+    t = THEME
+    COL_BG, COL_CARD, COL_BORDER, COL_TEXT, COL_MUTED = t["bg"], t["card"], t["border"], t["text"], t["muted"]
+    COL_ACCENT, COL_ACCENT_H, COL_ACCENT_P = t["accent"], t["accent_h"], t["accent_text"]
+    COL_SOFT, COL_SOFT_H, COL_SOFT_P, COL_DISABLED = t["soft"], t["soft_h"], t["soft_p"], t["disabled"]
+    COL_VIEW_BG = t["view_bg"]
+    return name
+
+
+apply_theme("dark")
 FONT_FAMILY = "Segoe UI" if sys.platform.startswith("win") else "DejaVu Sans"
 SETTINGS_FILE = os.path.join(app_data_dir(), "settings.json")
 
@@ -4391,25 +4429,43 @@ def ui_scale(root):
 
 
 def setup_style(root, scale=1.0):
+    """ttk-stijlen voor het actieve thema (apply_theme). Mag opnieuw worden aangeroepen bij wisselen van thema:
+    beeld-elementen krijgen de themanaam in hun naam (een element kan in Tk maar één keer worden gemaakt)."""
     style = ttk.Style(root)
     style.theme_use("clam")
-    imgs = {}
+    t = THEME
+    tag = THEME_KEY[0]
+    made = getattr(root, "_style_made", set())
+    imgs = getattr(root, "_style_images", {})
 
     def img(key, w, h, r, fill, border=None):
-        imgs[key] = tk.PhotoImage(master=root, data=rounded_png(w, h, r, fill, border))
-        return imgs[key]
+        k = "%s_%s" % (tag, key)
+        if k not in imgs:
+            imgs[k] = tk.PhotoImage(master=root, data=rounded_png(w, h, r, fill, border))
+        return imgs[k]
+
+    def element(name, *args, **kw):
+        full = "%s.%s" % (tag, name)
+        if full not in made:
+            style.element_create(full, "image", *args, **kw)
+            made.add(full)
+        return full
 
     base = (FONT_FAMILY, 10)
     bold = (FONT_FAMILY, 10, "bold")
     root.option_add("*Font", base)
-    style.configure(".", background=COL_BG, foreground=COL_TEXT, font=base)
-    # kaarten
-    style.element_create("card.bg", "image", img("card", 512, 512, 10, COL_CARD, COL_BORDER),
-                         border=11, sticky="nsew", width=28, height=28)
-    style.layout("Card.TFrame", [("card.bg", {"sticky": "nsew"})])
+    style.configure(".", background=COL_BG, foreground=COL_TEXT, font=base, troughcolor=t["card2"],
+                    bordercolor=COL_BORDER, lightcolor=t["card2"], darkcolor=t["card2"], arrowcolor=COL_MUTED)
+    # kaarten (vlak, dunne rand, kleine ronding)
+    card = element("card.bg", img("card", 256, 256, 6, COL_CARD, COL_BORDER), border=8, sticky="nsew",
+                   width=20, height=20)
+    style.layout("Card.TFrame", [(card, {"sticky": "nsew"})])
     style.configure("Card.TFrame", background=COL_BG)
     style.configure("Bg.TFrame", background=COL_BG)
     style.configure("Inner.TFrame", background=COL_CARD)
+    style.configure("Menu.TFrame", background=t["menu"])
+    style.configure("Rail.TFrame", background=t["menu"])
+    style.configure("Status.TFrame", background=t["menu"])
     # labels
     style.configure("TLabel", background=COL_BG, foreground=COL_TEXT)
     style.configure("Card.TLabel", background=COL_CARD, foreground=COL_TEXT)
@@ -4417,74 +4473,247 @@ def setup_style(root, scale=1.0):
     style.configure("Head.TLabel", background=COL_CARD, foreground=COL_TEXT, font=(FONT_FAMILY, 11, "bold"))
     style.configure("Value.TLabel", background=COL_CARD, foreground=COL_TEXT, font=bold)
     style.configure("Small.TLabel", background=COL_CARD, foreground=COL_TEXT, font=(FONT_FAMILY, 9))
-    style.configure("Warn.TLabel", background=COL_CARD, foreground="#C0392B", font=(FONT_FAMILY, 9))
-    style.configure("Title.TLabel", background=COL_CARD, foreground=COL_TEXT, font=(FONT_FAMILY, 15, "bold"))
-    style.configure("Version.TLabel", background=COL_CARD, foreground=COL_ACCENT, font=(FONT_FAMILY, 10, "bold"))
-    style.configure("Status.TLabel", background=COL_BG, foreground=COL_MUTED, font=(FONT_FAMILY, 9))
+    style.configure("Warn.TLabel", background=COL_CARD, foreground=t["warn"], font=(FONT_FAMILY, 9))
+    style.configure("Title.TLabel", background=t["menu"], foreground=COL_TEXT, font=(FONT_FAMILY, 11, "bold"))
+    style.configure("Version.TLabel", background=t["menu"], foreground=t["accent_text"], font=(FONT_FAMILY, 9, "bold"))
+    style.configure("MenuMuted.TLabel", background=t["menu"], foreground=COL_MUTED, font=(FONT_FAMILY, 9))
+    style.configure("Logo.TLabel", background=t["menu"])
+    style.configure("Status.TLabel", background=t["menu"], foreground=COL_MUTED, font=(FONT_FAMILY, 9))
+    style.configure("Key.TLabel", background=t["menu"], foreground=COL_TEXT, font=(FONT_FAMILY, 9, "bold"))
     # knoppen
-    style.element_create("accent.btn", "image", img("acc_n", 240, 48, 8, COL_ACCENT),
-                         ("disabled", img("acc_d", 240, 48, 8, COL_DISABLED)),
-                         ("pressed", img("acc_p", 240, 48, 8, COL_ACCENT_P)),
-                         ("active", img("acc_h", 240, 48, 8, COL_ACCENT_H)),
-                         border=8, sticky="nsew", width=24, height=24)
-    style.layout("Accent.TButton", [("accent.btn", {"sticky": "nsew", "children": [
+    acc = element("accent.btn", img("acc_n", 120, 40, 4, t["accent"]),
+                  ("disabled", img("acc_d", 120, 40, 4, t["dis_bg"])),
+                  ("pressed", img("acc_p", 120, 40, 4, t["accent_p"])),
+                  ("active", img("acc_h", 120, 40, 4, t["accent_h"])),
+                  border=6, sticky="nsew", width=20, height=20)
+    style.layout("Accent.TButton", [(acc, {"sticky": "nsew", "children": [
         ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
-    style.configure("Accent.TButton", foreground="#FFFFFF", background=COL_ACCENT, font=bold,
+    style.configure("Accent.TButton", foreground="#FFFFFF", background=t["accent"], font=bold,
                     padding=(14, 6), anchor="center")
-    style.map("Accent.TButton", foreground=[("disabled", "#F2F5F9")],
-              background=[("disabled", COL_DISABLED), ("pressed", COL_ACCENT_P), ("active", COL_ACCENT_H)])
-    style.element_create("soft.btn", "image", img("soft_n", 240, 48, 8, COL_SOFT),
-                         ("disabled", img("soft_d", 240, 48, 8, "#F1F3F6")),
-                         ("pressed", img("soft_p", 240, 48, 8, COL_SOFT_P)),
-                         ("active", img("soft_h", 240, 48, 8, COL_SOFT_H)),
-                         border=8, sticky="nsew", width=24, height=24)
-    style.layout("Soft.TButton", [("soft.btn", {"sticky": "nsew", "children": [
+    style.map("Accent.TButton", foreground=[("disabled", COL_DISABLED)],
+              background=[("disabled", t["dis_bg"]), ("pressed", t["accent_p"]), ("active", t["accent_h"])])
+    soft = element("soft.btn", img("soft_n", 120, 40, 4, COL_SOFT, COL_BORDER),
+                   ("disabled", img("soft_d", 120, 40, 4, t["dis_bg"], COL_BORDER)),
+                   ("pressed", img("soft_p", 120, 40, 4, COL_SOFT_P, COL_BORDER)),
+                   ("active", img("soft_h", 120, 40, 4, COL_SOFT_H, COL_BORDER)),
+                   border=6, sticky="nsew", width=20, height=20)
+    style.layout("Soft.TButton", [(soft, {"sticky": "nsew", "children": [
         ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
-    style.configure("Soft.TButton", foreground=COL_ACCENT_P, background=COL_SOFT, font=bold,
+    style.configure("Soft.TButton", foreground=COL_TEXT, background=COL_SOFT, font=bold,
                     padding=(10, 5), anchor="center")
     style.layout("Compact.TButton", style.layout("Soft.TButton"))
-    style.configure("Compact.TButton", foreground=COL_ACCENT_P, background=COL_SOFT, font=(FONT_FAMILY, 9, "bold"),
+    style.configure("Compact.TButton", foreground=COL_TEXT, background=COL_SOFT, font=(FONT_FAMILY, 9, "bold"),
                     padding=(8, 1), anchor="center")
-    style.map("Soft.TButton", foreground=[("disabled", COL_DISABLED)],
-              background=[("disabled", "#F1F3F6"), ("pressed", COL_SOFT_P), ("active", COL_SOFT_H)])
-    style.map("Compact.TButton", foreground=[("disabled", COL_DISABLED)],
-              background=[("disabled", "#F1F3F6"), ("pressed", COL_SOFT_P), ("active", COL_SOFT_H)])
+    for st in ("Soft.TButton", "Compact.TButton"):
+        style.map(st, foreground=[("disabled", COL_DISABLED)],
+                  background=[("disabled", t["dis_bg"]), ("pressed", COL_SOFT_P), ("active", COL_SOFT_H)])
+    # menubalk en zijbalk: vlakke knoppen met icoon, licht bij aanwijzen
+    flat = element("flat.btn", img("flat_n", 120, 40, 4, t["menu"]),
+                   ("disabled", img("flat_d", 120, 40, 4, t["menu"])),
+                   ("pressed", img("flat_p", 120, 40, 4, COL_SOFT_P)),
+                   ("active", img("flat_h", 120, 40, 4, COL_SOFT_H)),
+                   border=6, sticky="nsew", width=20, height=20)
+    on = element("railon.btn", img("rail_on", 120, 40, 4, COL_SOFT_H),
+                 ("active", img("rail_onh", 120, 40, 4, COL_SOFT_P)), border=6, sticky="nsew", width=20, height=20)
+    for st, el in (("Menu.TButton", flat), ("Rail.TButton", flat), ("RailOn.TButton", on)):
+        style.layout(st, [(el, {"sticky": "nsew", "children": [
+            ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
+    style.configure("Menu.TButton", foreground=COL_TEXT, background=t["menu"], font=base, padding=(8, 4),
+                    anchor="center")
+    style.map("Menu.TButton", foreground=[("disabled", COL_DISABLED)])
+    style.configure("Rail.TButton", foreground=COL_MUTED, background=t["menu"], font=(FONT_FAMILY, 8),
+                    padding=(2, 6), anchor="center")
+    style.configure("RailOn.TButton", foreground=COL_TEXT, background=COL_SOFT_H, font=(FONT_FAMILY, 8, "bold"),
+                    padding=(2, 6), anchor="center")
+    style.map("Rail.TButton", foreground=[("disabled", COL_DISABLED), ("active", COL_TEXT)])
     # invoervelden
-    style.configure("TEntry", fieldbackground="#FFFFFF", bordercolor=COL_BORDER, lightcolor=COL_BORDER,
-                    darkcolor=COL_BORDER, padding=(6, 4))
-    style.map("TEntry", bordercolor=[("focus", COL_ACCENT)], lightcolor=[("focus", COL_ACCENT)])
-    style.configure("TCombobox", fieldbackground="#FFFFFF", background=COL_SOFT, bordercolor=COL_BORDER,
-                    lightcolor=COL_BORDER, darkcolor=COL_BORDER, arrowcolor=COL_ACCENT_P, padding=(6, 4))
-    style.map("TCombobox", fieldbackground=[("readonly", "#FFFFFF")],
-              selectbackground=[("readonly", "#FFFFFF")], selectforeground=[("readonly", COL_TEXT)],
-              bordercolor=[("focus", COL_ACCENT)])
+    style.configure("TEntry", fieldbackground=t["field"], foreground=COL_TEXT, insertcolor=COL_TEXT,
+                    bordercolor=COL_BORDER, lightcolor=COL_BORDER, darkcolor=COL_BORDER, padding=(6, 4),
+                    selectbackground=t["sel"], selectforeground=COL_TEXT)
+    style.map("TEntry", bordercolor=[("focus", t["accent"])], lightcolor=[("focus", t["accent"])],
+              fieldbackground=[("disabled", t["dis_bg"])], foreground=[("disabled", COL_DISABLED)])
+    style.configure("TCombobox", fieldbackground=t["field"], background=COL_SOFT, foreground=COL_TEXT,
+                    bordercolor=COL_BORDER, lightcolor=COL_BORDER, darkcolor=COL_BORDER, arrowcolor=COL_MUTED,
+                    padding=(6, 4), insertcolor=COL_TEXT)
+    style.map("TCombobox", fieldbackground=[("readonly", t["field"]), ("disabled", t["dis_bg"])],
+              selectbackground=[("readonly", t["field"])], selectforeground=[("readonly", COL_TEXT)],
+              foreground=[("disabled", COL_DISABLED)], background=[("active", COL_SOFT_H)],
+              bordercolor=[("focus", t["accent"])])
     root.option_add("*TCombobox*Listbox.font", base)
-    root.option_add("*TCombobox*Listbox.selectBackground", COL_ACCENT)
+    root.option_add("*TCombobox*Listbox.background", t["card2"])
+    root.option_add("*TCombobox*Listbox.foreground", COL_TEXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", t["accent"])
+    root.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
     # tabel
-    style.configure("Treeview", background="#FFFFFF", fieldbackground="#FFFFFF", foreground=COL_TEXT,
+    style.configure("Treeview", background=t["card"], fieldbackground=t["card"], foreground=COL_TEXT,
                     rowheight=int(round(26 * scale)), bordercolor=COL_BORDER, borderwidth=0)
-    style.map("Treeview", background=[("selected", COL_SOFT_H)], foreground=[("selected", COL_TEXT)])
-    style.configure("Treeview.Heading", background=COL_BG, foreground=COL_MUTED, relief="flat",
-                    font=(FONT_FAMILY, 9, "bold"))
-    style.map("Treeview.Heading", background=[("active", COL_SOFT)])
+    style.map("Treeview", background=[("selected", t["sel"])], foreground=[("selected", COL_TEXT)])
+    style.configure("Treeview.Heading", background=t["card2"], foreground=COL_MUTED, relief="flat",
+                    font=(FONT_FAMILY, 9, "bold"), bordercolor=COL_BORDER, lightcolor=t["card2"],
+                    darkcolor=t["card2"])
+    style.map("Treeview.Heading", background=[("active", COL_SOFT_H)])
     style.configure("TNotebook", background=COL_CARD, borderwidth=0, bordercolor=COL_BORDER,
                     lightcolor=COL_CARD, darkcolor=COL_CARD, tabmargins=(0, 0, 0, 0))
-    style.configure("TNotebook.Tab", background=COL_BG, foreground=COL_MUTED, padding=(14, 5), font=bold,
-                    bordercolor=COL_BORDER, lightcolor=COL_BG, darkcolor=COL_BG)
-    style.map("TNotebook.Tab", background=[("selected", COL_SOFT), ("active", COL_SOFT_H)],
-              foreground=[("selected", COL_ACCENT_P)], lightcolor=[("selected", COL_SOFT)])
-    # linkerkolom: vier tabbladen naast elkaar (v0.026) -> smallere tabs, zodat de namen passen
-    style.configure("Left.TNotebook.Tab", padding=(4, 5), font=(FONT_FAMILY, 9, "bold"))
-    style.map("Left.TNotebook.Tab", padding=[("selected", (4, 5))])
-    style.configure("Card.TCheckbutton", background=COL_CARD, foreground=COL_TEXT, indicatorcolor="#FFFFFF",
-                    indicatorbackground="#FFFFFF")
-    style.map("Card.TCheckbutton", background=[("active", COL_CARD)],
-              indicatorcolor=[("selected", COL_ACCENT), ("pressed", COL_SOFT_P)])
-    style.configure("Horizontal.TProgressbar", troughcolor=COL_SOFT, background=COL_ACCENT,
-                    bordercolor=COL_BG, lightcolor=COL_ACCENT, darkcolor=COL_ACCENT)
+    style.configure("TNotebook.Tab", background=COL_CARD, foreground=COL_MUTED, padding=(12, 5), font=bold,
+                    bordercolor=COL_BORDER, lightcolor=COL_CARD, darkcolor=COL_CARD)
+    style.map("TNotebook.Tab", background=[("selected", COL_SOFT_H), ("active", COL_SOFT)],
+              foreground=[("selected", COL_TEXT)], lightcolor=[("selected", COL_SOFT_H)])
+    # lijstpaneel: tabbladen verborgen (je kiest via de zijbalk)
+    style.layout("Hidden.TNotebook.Tab", [])
+    style.configure("Hidden.TNotebook", background=COL_CARD, borderwidth=0, lightcolor=COL_CARD,
+                    darkcolor=COL_CARD, bordercolor=COL_CARD, tabmargins=(0, 0, 0, 0))
+    style.configure("Card.TCheckbutton", background=COL_CARD, foreground=COL_TEXT, indicatorbackground=t["field"],
+                    indicatorforeground="#FFFFFF", upperbordercolor=COL_MUTED, lowerbordercolor=COL_MUTED)
+    style.map("Card.TCheckbutton", background=[("active", COL_CARD)], foreground=[("disabled", COL_DISABLED)],
+              indicatorbackground=[("selected", t["accent"]), ("pressed", COL_SOFT_P)],
+              indicatorforeground=[("selected", "#FFFFFF")])
+    style.configure("Horizontal.TProgressbar", troughcolor=COL_SOFT, background=t["accent"],
+                    bordercolor=t["menu"], lightcolor=t["accent"], darkcolor=t["accent"])
+    for orient in ("Vertical", "Horizontal"):
+        style.configure("%s.TScrollbar" % orient, background=COL_SOFT, troughcolor=COL_CARD, bordercolor=COL_CARD,
+                        lightcolor=COL_SOFT, darkcolor=COL_SOFT, arrowcolor=COL_MUTED, gripcount=0)
+        style.map("%s.TScrollbar" % orient, background=[("active", COL_SOFT_P), ("pressed", COL_SOFT_P)])
     root.configure(background=COL_BG)
     root._style_images = imgs
+    root._style_made = made
     return style
+
+
+# ---- iconen en logo: zelf getekend (afstandsvelden, anti-aliased), geen losse bestanden ----
+ICON_SPECS = {
+    # 24 x 24 ontwerpraster. l = lijn, c = cirkel (omtrek), d = schijf (vol), r = afgeronde rechthoek, a = boog,
+    # h = halve schijf (links). Polylijnen = lijnen achter elkaar.
+    "dxf": [("pl", [(6, 3), (14, 3), (19, 8), (19, 21), (6, 21), (6, 3)]), ("pl", [(14, 3), (14, 8), (19, 8)]),
+            ("l", 9, 13, 16, 13), ("l", 9, 17, 14, 17)],
+    "open": [("pl", [(3, 7), (9, 7), (11, 9.5), (21, 9.5), (21, 19), (3, 19), (3, 7)])],
+    "save": [("r", 4, 4, 16, 16, 2), ("pl", [(8, 4), (8, 9), (15, 9), (15, 4)]), ("l", 8, 15, 16, 15)],
+    "pdf": [("pl", [(6, 3), (14, 3), (19, 8), (19, 21), (6, 21), (6, 3)]), ("pl", [(14, 3), (14, 8), (19, 8)]),
+            ("l", 12.5, 10.5, 12.5, 17.5), ("pl", [(9.5, 14.5), (12.5, 17.5), (15.5, 14.5)])],
+    "settings": [("c", 12, 12, 3), ("c", 12, 12, 7)] + [
+        ("l", 12 + 7 * math.cos(math.radians(a)), 12 + 7 * math.sin(math.radians(a)),
+         12 + 9.8 * math.cos(math.radians(a)), 12 + 9.8 * math.sin(math.radians(a))) for a in range(0, 360, 45)],
+    "updates": [("a", 12, 12, 7.5, 40, 320), ("pl", [(19.5, 4.5), (18.5, 9.5), (13.5, 8.5)])],
+    "theme": [("c", 12, 12, 8), ("h", 12, 12, 8)],
+    "cam": [("r", 3, 7, 13, 10, 2), ("pl", [(16, 10.5), (21, 7.5), (21, 16.5), (16, 13.5), (16, 10.5)])],
+    "obst": [("r", 4, 9, 11, 11, 1), ("pl", [(4, 9), (8.5, 4.5), (19.5, 4.5), (15, 9)]),
+             ("pl", [(19.5, 4.5), (19.5, 15.5), (15, 20)])],
+    "zone": [("pl", [(4, 6), (14, 3.5), (20.5, 10), (17, 20.5), (6, 18.5), (4, 6)])],
+    "person": [("c", 12, 7.5, 3.5), ("a", 12, 21.5, 7.5, 20, 160)],
+    "project": [("r", 5, 3.5, 14, 17, 2), ("l", 8.5, 9, 15.5, 9), ("l", 8.5, 12.5, 15.5, 12.5),
+                ("l", 8.5, 16, 13, 16)],
+}
+LOGO_DOTS = ("#FFC400", "#9BE000", "#00A846")      # rij boven, midden, onder (beeldkwaliteit)
+
+
+def _sd_segment(px, py, x1, y1, x2, y2):
+    dx, dy = x2 - x1, y2 - y1
+    ll = dx * dx + dy * dy
+    t = 0.0 if ll == 0 else max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / ll))
+    return math.hypot(px - x1 - t * dx, py - y1 - t * dy)
+
+
+def _sd_rrect(px, py, x, y, w, h, r):
+    cx, cy = x + w / 2.0, y + h / 2.0
+    qx = abs(px - cx) - (w / 2.0 - r)
+    qy = abs(py - cy) - (h / 2.0 - r)
+    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
+
+
+def _prim_alpha(prim, px, py, sw, k):
+    """Dekking (0..1) van één vorm op ontwerppunt (px, py); sw = lijndikte, k = pixels per ontwerpeenheid."""
+    kind = prim[0]
+    half = sw / 2.0
+    if kind == "l":
+        d = _sd_segment(px, py, *prim[1:5]) - half
+    elif kind == "pl":
+        pts = prim[1]
+        d = min(_sd_segment(px, py, a[0], a[1], b[0], b[1]) for a, b in zip(pts, pts[1:])) - half
+    elif kind == "c":
+        d = abs(math.hypot(px - prim[1], py - prim[2]) - prim[3]) - half
+    elif kind == "d":
+        d = math.hypot(px - prim[1], py - prim[2]) - prim[3]
+    elif kind == "h":
+        d = math.hypot(px - prim[1], py - prim[2]) - prim[3] + half * 0.6
+        d = max(d, px - prim[1])
+    elif kind == "r":
+        d = abs(_sd_rrect(px, py, *prim[1:6])) - half
+    elif kind == "rf":
+        d = _sd_rrect(px, py, *prim[1:6])
+    elif kind == "a":
+        cx, cy, r, a0, a1 = prim[1:6]
+        ang = math.degrees(math.atan2(cy - py, px - cx)) % 360.0
+        if (a0 <= ang <= a1) if a0 <= a1 else (ang >= a0 or ang <= a1):
+            d = abs(math.hypot(px - cx, py - cy) - r) - half
+        else:
+            ends = [(cx + r * math.cos(math.radians(a)), cy - r * math.sin(math.radians(a))) for a in (a0, a1)]
+            d = min(math.hypot(px - ex, py - ey) for ex, ey in ends) - half
+    else:
+        return 0.0
+    return max(0.0, min(1.0, 0.5 - d * k))
+
+
+def draw_png(prims, size, sw=1.8, box=24.0):
+    """Vormen [(kleur, vorm)] als PNG (RGBA, base64) van size x size pixels."""
+    k = size / box
+    rows = []
+    for yy in range(size):
+        row = bytearray(b"\x00")
+        for xx in range(size):
+            px, py = (xx + 0.5) / k, (yy + 0.5) / k
+            r = g = b = a = 0.0
+            for col, prim in prims:
+                al = _prim_alpha(prim, px, py, sw, k)
+                if al <= 0.0:
+                    continue
+                cr, cg, cb = _rgb_t(col)
+                na = al + a * (1.0 - al)                        # 'over' samenstellen
+                if na > 0:
+                    r = (cr * al + r * a * (1.0 - al)) / na
+                    g = (cg * al + g * a * (1.0 - al)) / na
+                    b = (cb * al + b * a * (1.0 - al)) / na
+                a = na
+            row += bytes((int(r + 0.5), int(g + 0.5), int(b + 0.5), int(a * 255 + 0.5)))
+        rows.append(bytes(row))
+    png = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) \
+        + _png_chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + _png_chunk(b"IEND", b"")
+    return png
+
+
+def _rgb_t(col):
+    return tuple(int(col[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def icon_png(name, size, color):
+    return base64.b64encode(draw_png([(color, p) for p in ICON_SPECS[name]], size)).decode("ascii")
+
+
+def logo_prims(line="#FFFFFF", tile=None):
+    """Het logo: camera met een 3 x 3-raster van gekleurde punten (oranje, limoen, groen = beeldkwaliteit)."""
+    out = []
+    if tile:
+        out.append((tile, ("rf", 0.5, 0.5, 23.0, 23.0, 5.0)))
+    out.append((line, ("r", 2.4, 5.2, 14.4, 13.6, 3.2)))
+    out.append((line, ("pl", [(18.6, 10.2), (22.2, 8.0), (22.2, 16.0), (18.6, 13.8), (18.6, 10.2)])))
+    for rr, col in enumerate(LOGO_DOTS):
+        for cc in range(3):
+            out.append((col, ("d", 5.9 + cc * 3.7, 8.6 + rr * 3.4, 1.35)))
+    return out
+
+
+def logo_png(size, line="#FFFFFF", tile=None):
+    return draw_png(logo_prims(line, tile), size, sw=1.9 if size >= 32 else 2.2)
+
+
+def logo_ico_bytes(sizes=(16, 24, 32, 48, 64, 128, 256)):
+    """icon.ico met PNG-plaatjes (Windows Vista en nieuwer): wit logo op een donkere tegel."""
+    pngs = [logo_png(sz, "#FFFFFF", "#17191C") for sz in sizes]
+    head = struct.pack("<HHH", 0, 1, len(sizes))
+    off = 6 + 16 * len(sizes)
+    ents = b""
+    for sz, png in zip(sizes, pngs):
+        ents += struct.pack("<BBBBHHII", sz % 256, sz % 256, 0, 0, 1, 32, len(png), off)
+        off += len(png)
+    return head + ents + b"".join(pngs)
 
 
 NAV_KEYS = {"Return", "KP_Enter", "Tab", "ISO_Left_Tab", "Up", "Down", "Left", "Right", "Home", "End",
@@ -4534,12 +4763,21 @@ def resource_path(name):
 
 
 def set_window_icon(win):
+    """Logo in de titelbalk: icon.ico op Windows (scherp op elke maat), anders het zelf getekende logo."""
     path = resource_path("icon.ico")
     if sys.platform.startswith("win") and os.path.isfile(path):
         try:
             win.iconbitmap(path)
+            return
         except tk.TclError:
             pass
+    try:
+        imgs = [tk.PhotoImage(master=win, data=base64.b64encode(logo_png(sz, "#FFFFFF", "#17191C")).decode("ascii"))
+                for sz in (16, 32, 64)]
+        win.iconphoto(True, *imgs)
+        win._logo_imgs = imgs
+    except tk.TclError:
+        pass
 
 
 # ===========================================================================
@@ -5189,7 +5427,9 @@ class ShapeSet:
         self.btn_del = ttk.Button(bar, text="Wissen", style="Soft.TButton", command=self.delete)
         self.btn_del.grid(row=0, column=2, sticky="ew")
         for c in range(3):
-            bar.columnconfigure(c, weight=1, uniform="shape_" + self.KEY)
+            bar.columnconfigure(c, weight=1)
+        for b in (self.btn_add, self.btn_dup, self.btn_del):
+            b.configure(width=0)
         self.bar = bar
 
     def build_props(self, parent):
@@ -5350,6 +5590,8 @@ class ShapeSet:
     def show_tab(self):
         if self.app._left_tab() != self.KEY:
             self.app.nb_left.select(self.TAB)
+        if self.app.nb_vals.index("current") != TAB_PROPS:
+            self.app.nb_vals.select(TAB_PROPS)            # eigenschappen in beeld (rechts)
 
     def add(self):
         """+ Blok / + Gebied: een rechthoek trekken op de tekening."""
@@ -5630,7 +5872,7 @@ class AreaSet(ShapeSet):
         size = max(9, min(16, int(min(zn.w, zn.d) * app.view_s / 4)))
         if not (sel or self.name_fits(zn, size, True)):
             return
-        cv.create_text(cx, cy, text=zn.name, fill=COL_ACCENT_P if sel else "#14703F",
+        cv.create_text(cx, cy, text=zn.name, fill=COL_ACCENT_P if sel else THEME["zone_text"],
                        font=(FONT_FAMILY, size, "bold"), tags="zone")
 
 
@@ -5656,10 +5898,6 @@ class PersonSet(ShapeSet):
 
     def build_list(self, parent):
         ShapeSet.build_list(self, parent)
-        for c in range(3):                      # '+ Persoon' is langer: kolommen naar hun tekst, rest gelijk
-            self.bar.columnconfigure(c, weight=1, uniform="")
-        for b in (self.btn_dup, self.btn_del):
-            b.configure(width=0)
 
     def build_extra(self, fr):
         ttk.Label(fr, text="Staat op", style="Muted.TLabel").grid(row=4, column=0, columnspan=6, sticky="w", pady=(6, 0))
@@ -5844,9 +6082,11 @@ class App:
         set_window_icon(root)
         self.ui = ui_scale(root)
         root.minsize(1100, 700)
+        apply_theme(self.settings.get("theme", "dark"))
         setup_style(root, self.ui)
         self._build_ui()
         self._wire_left_scroll()
+        self._wire_left_scroll(self.list_panel)       # ook het lijstpaneel: keuzelijsten wisselen niet door scrollen
         root.after(150, self._fit_bars)
         root.report_callback_exception = self._tk_exception
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -5863,58 +6103,160 @@ class App:
             outer.grid(**grid)
         return outer, inner
 
+    def _themed(self, widget, **opts):
+        """Gewone Tk-widget met kleuren uit het thema: opts = optie -> themasleutel. Wordt bij wisselen van thema
+        opnieuw gezet (set_theme)."""
+        widget._th = opts
+        widget.configure(**{o: THEME[k] for o, k in opts.items()})
+        return widget
+
+    def _icon(self, name, size=18, color=None):
+        """Icoon als PhotoImage in de tekstkleur van het thema (gecachet per thema en maat)."""
+        key = (name, size, color or COL_TEXT)
+        img = self._icons.get(key)
+        if img is None:
+            img = self._icons[key] = tk.PhotoImage(master=self.root, data=icon_png(name, self.S(size), key[2]))
+        return img
+
     def _build_ui(self):
         root = self.root
-        root.columnconfigure(1, weight=1)
+        S = self.S
+        self._icons = {}
+        root.columnconfigure(2, weight=1)
         root.rowconfigure(1, weight=1)
 
-        # --- bovenbalk ---
-        _, top = self._card(root, row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(10, 6))
-        ttk.Label(top, text=APP_NAME, style="Title.TLabel").pack(side="left")
-        ttk.Label(top, text="  " + VERSION, style="Version.TLabel").pack(side="left", pady=(4, 0))
-        self.lbl_sub = ttk.Label(top, text="   Follow-Me trackingcamera's  •  %s" % CAMERA_MODEL, style="Muted.TLabel")
-        self.lbl_sub.pack(side="left", pady=(4, 0))
+        # --- menubalk ---
+        top = ttk.Frame(root, style="Menu.TFrame", padding=(S(8), S(4)))
+        top.grid(row=0, column=0, columnspan=4, sticky="ew")
         self.top_bar = top
+        self.lbl_logo = ttk.Label(top, style="Logo.TLabel")
+        self.lbl_logo.pack(side="left", padx=(2, 6))
+        ttk.Label(top, text=APP_NAME, style="Title.TLabel").pack(side="left")
+        self._sub_after = ttk.Label(top, text="  " + VERSION, style="Version.TLabel")
+        self._sub_after.pack(side="left", pady=(2, 0))
+        self.lbl_sub = ttk.Label(top, text="   Follow-Me trackingcamera's  •  %s" % CAMERA_MODEL,
+                                 style="MenuMuted.TLabel")
+        self.lbl_sub.pack(side="left", pady=(2, 0))
         top.bind("<Configure>", lambda e: self._fit_bars())
-        self.btn_pdf = ttk.Button(top, text="PDF exporteren", style="Accent.TButton", command=self.export_pdf)
-        self.btn_pdf.pack(side="right", padx=(6, 0))
-        ttk.Button(top, text="Updates", style="Soft.TButton", command=self.show_updates).pack(side="right",
-                                                                                          padx=(6, 18))
-        ttk.Button(top, text="Instellingen", style="Soft.TButton", command=self.show_settings).pack(side="right",
-                                                                                                 padx=(6, 0))
-        self.btn_save = ttk.Button(top, text="Project opslaan", style="Soft.TButton", command=self.save_project)
-        self.btn_save.pack(side="right", padx=(6, 0))
-        self.btn_openp = ttk.Button(top, text="Project openen", style="Soft.TButton", command=self.open_project)
-        self.btn_openp.pack(side="right", padx=(6, 0))
-        self.btn_dxf = ttk.Button(top, text="DXF openen", style="Accent.TButton", command=self.open_dxf)
-        self.btn_dxf.pack(side="right", padx=(6, 0))
+        self.menu_btns = {}
 
-        # --- linkerkolom ---
-        S = self.S
-        holder = ttk.Frame(root, style="Bg.TFrame", width=S(360))
-        holder.grid(row=1, column=0, sticky="nsw", padx=(10, 6), pady=0)
-        holder.grid_propagate(False)
-        holder.rowconfigure(0, weight=1)
-        holder.columnconfigure(0, weight=1)
-        # past de kolom niet in de hoogte (klein scherm, grote Windows-schaal), dan kan hij scrollen
-        self.left_canvas = tk.Canvas(holder, background=COL_BG, highlightthickness=0, borderwidth=0)
-        self.left_canvas.grid(row=0, column=0, sticky="nsew")
-        self.left_sb = ttk.Scrollbar(holder, orient="vertical", command=self.left_canvas.yview)
-        self.left_canvas.configure(yscrollcommand=self.left_sb.set)
-        left = ttk.Frame(self.left_canvas, style="Bg.TFrame")
-        self.left_inner = left
-        self._left_win = self.left_canvas.create_window(0, 0, anchor="nw", window=left)
-        left.columnconfigure(0, weight=1)
-        left.rowconfigure(1, weight=1, minsize=S(LIST_MIN_HEIGHT))
-        self.left_canvas.bind("<Configure>", lambda e: self._fit_left())
-        left.bind("<Configure>", lambda e: self._fit_left())
-        for wdg in (self.left_canvas, left):
-            wdg.bind("<MouseWheel>", lambda e: self._left_wheel(-1 if e.delta > 0 else 1))
-            wdg.bind("<Button-4>", lambda e: self._left_wheel(-1))
-            wdg.bind("<Button-5>", lambda e: self._left_wheel(1))
+        def mbtn(key, text, icon, cmd, side="right", padx=(2, 0)):
+            b = ttk.Button(top, text=text, style="Menu.TButton", compound="left", command=cmd)
+            b._icon_name = icon
+            b.pack(side=side, padx=padx)
+            self.menu_btns[key] = b
+            return b
+        mbtn("updates", "Updates", "updates", self.show_updates)
+        mbtn("settings", "Instellingen", "settings", self.show_settings)
+        self.btn_theme = mbtn("theme", "", "theme", self.toggle_theme, padx=(2, S(18)))
+        self.btn_pdf = mbtn("pdf", "PDF exporteren", "pdf", self.export_pdf, padx=(2, S(18)))
+        self.btn_save = mbtn("save", "Project opslaan", "save", self.save_project)
+        self.btn_openp = mbtn("openp", "Project openen", "open", self.open_project)
+        self.btn_dxf = mbtn("dxf", "DXF openen", "dxf", self.open_dxf)
 
-        _, st = self._card(left, row=0, column=0, sticky="ew", pady=(0, 6))
-        ttk.Label(st, text="Project", style="Head.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
+        # --- zijbalk (indeling C): kies wat er in de lijst staat ---
+        rail = ttk.Frame(root, style="Rail.TFrame", padding=(S(4), S(6)))
+        rail.grid(row=1, column=0, sticky="ns")
+        self.rail = rail
+        self.rail_btns = []
+        for k, (text, icon) in enumerate(SECTIONS):
+            b = ttk.Button(rail, text=text, style="Rail.TButton", compound="top", width=0,
+                           command=lambda k=k: self.show_section(k))
+            b._icon_name = icon
+            b.pack(fill="x", pady=(0, S(2)))
+            self.rail_btns.append(b)
+
+        # --- lijstpaneel ---
+        _, cl = self._card(root, row=1, column=1, sticky="ns", padx=(S(6), S(6)), pady=(S(8), S(6)))
+        self.list_panel = cl
+        cl.configure(width=S(LIST_W))
+        cl.master.configure(width=S(LIST_W) + 24)
+        cl.master.grid_propagate(False)
+        cl.master.pack_propagate(False)
+        self.lbl_section = ttk.Label(cl, text="Camera's", style="Head.TLabel")
+        self.lbl_section.pack(anchor="w", pady=(0, 4))
+        self.nb_left = ttk.Notebook(cl, style="Hidden.TNotebook")
+        self.nb_left.pack(fill="both", expand=True)
+        # ---- camera's ----
+        tc = ttk.Frame(self.nb_left, style="Inner.TFrame")
+        self.nb_left.add(tc, text="Camera's")
+        self.var_multicam = tk.BooleanVar(value=False)
+        self.chk_multicam = ttk.Checkbutton(tc, text="Multicam (MC = werkt samen)", variable=self.var_multicam,
+                                            style="Card.TCheckbutton", command=self.on_multicam)
+        self.chk_multicam.pack(anchor="w")
+        bf = ttk.Frame(tc, style="Inner.TFrame")
+        bf.pack(side="bottom", fill="x")
+        tv_frame = ttk.Frame(tc, style="Inner.TFrame")
+        tv_frame.pack(fill="both", expand=True, pady=(4, 6))
+        self.tree = ttk.Treeview(tv_frame, columns=("mc", "lens", "cov"), show="tree headings", height=5,
+                                 selectmode="browse", displaycolumns=("lens", "cov"))
+        self.tree.heading("#0", text="Naam")
+        self.tree.heading("mc", text="MC")
+        self.tree.heading("lens", text="Lens")
+        self.tree.heading("cov", text="Dekking")
+        self.tree.column("#0", width=110)
+        self.tree.column("mc", width=36, anchor="center", stretch=False)
+        self.tree.column("lens", width=60, anchor="center")
+        self.tree.column("cov", width=66, anchor="e")
+        sb = ttk.Scrollbar(tv_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
+        self.tree.bind("<Button-1>", self.on_tree_click, add="+")
+        self.btn_add = ttk.Button(bf, text="+ Camera", style="Accent.TButton", command=self.add_camera)
+        self.btn_add.grid(row=0, column=0, sticky="ew")
+        self.btn_dup = ttk.Button(bf, text="Kopie", style="Soft.TButton", command=self.dup_camera)
+        self.btn_dup.grid(row=0, column=1, sticky="ew", padx=6)
+        self.btn_del = ttk.Button(bf, text="Wissen", style="Soft.TButton", command=self.del_camera)
+        self.btn_del.grid(row=0, column=2, sticky="ew")
+        for c in range(3):
+            bf.columnconfigure(c, weight=1)
+        for b in (self.btn_add, self.btn_dup, self.btn_del):
+            b.configure(width=0)                            # knoppen zo breed als hun tekst (+ Camera past altijd)
+        # ---- obstakels ----
+        to = ttk.Frame(self.nb_left, style="Inner.TFrame")
+        self.nb_left.add(to, text="Obstakels")
+        dxf_row = ttk.Frame(to, style="Inner.TFrame")
+        dxf_row.pack(fill="x")
+        self.btn_layers = ttk.Button(dxf_row, text="DXF-indeling…", style="Soft.TButton",
+                                     command=self.show_layers)
+        self.btn_layers.pack(side="right")
+        self.lbl_obst_dxf = ttk.Label(dxf_row, text="Uit DXF: niets gekozen", style="Muted.TLabel",
+                                      wraplength=S(LIST_W - 130))
+        self.lbl_obst_dxf.pack(side="left", fill="x")
+        self.blocks.build_list(to)
+        # ---- gebieden (getekende heatmap-gebieden) ----
+        tz = ttk.Frame(self.nb_left, style="Inner.TFrame")
+        self.nb_left.add(tz, text="Gebieden")
+        ttk.Label(tz, text="Extra heatmap-gebieden, bv. podium, B-stage, catwalk of looproute. + Gebied = rechthoek "
+                           "trekken; Vrije vorm = hoekpunten klikken; Omtrek uit DXF = vorm van een laag of blok.",
+                  style="Muted.TLabel", wraplength=S(LIST_W - 10)).pack(anchor="w")
+        self.var_zones_pdf = tk.BooleanVar(value=True)
+        ttk.Checkbutton(tz, text="Gebieden in PDF tonen", variable=self.var_zones_pdf,
+                        style="Card.TCheckbutton").pack(anchor="w", pady=(4, 0))
+        zrow = ttk.Frame(tz, style="Inner.TFrame")
+        zrow.pack(side="bottom", fill="x", pady=(6, 0))
+        self.btn_zpoly = ttk.Button(zrow, text="Vrije vorm", style="Soft.TButton",
+                                    command=lambda: self.set_mode("draw_poly"))
+        self.btn_zpoly.grid(row=0, column=0, sticky="ew")
+        self.btn_zdxf = ttk.Button(zrow, text="Omtrek uit DXF…", style="Soft.TButton", command=self.show_outline_dialog)
+        self.btn_zdxf.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        for c in range(2):
+            zrow.columnconfigure(c, weight=1)
+        for b in (self.btn_zpoly, self.btn_zdxf):
+            b.configure(width=0)
+        self.areas.build_list(tz)
+        # ---- personen (meetpoppen) ----
+        tp = ttk.Frame(self.nb_left, style="Inner.TFrame")
+        self.nb_left.add(tp, text="Personen")
+        ttk.Label(tp, text="Meetpoppen: zie hoe groot iemand in beeld is. + Persoon = klikken waar hij staat. Telt niet "
+                           "mee voor de heatmap en blokkeert geen zicht.",
+                  style="Muted.TLabel", wraplength=S(LIST_W - 10)).pack(anchor="w")
+        self.persons.build_list(tp)
+        # ---- project ----
+        st = ttk.Frame(self.nb_left, style="Inner.TFrame")
+        self.nb_left.add(st, text="Project")
         self.var_project = tk.StringVar(value="")
         self.var_unit = tk.StringVar(value="mm")
         self.var_target = tk.StringVar(value=fmt(1.5, 2))
@@ -5933,7 +6275,7 @@ class App:
                                                           values=list(RESOLUTIONS.keys()),
                                                           state="readonly", width=20))]
         for r, (lab, w) in enumerate(rows, start=1):
-            ttk.Label(st, text=lab, style="Muted.TLabel").grid(row=r * 2 - 1, column=0, sticky="w", pady=(4, 0))
+            ttk.Label(st, text=lab, style="Muted.TLabel").grid(row=r * 2 - 1, column=0, sticky="w", pady=(6, 0))
             w.grid(row=r * 2, column=0, sticky="ew")
         st.columnconfigure(0, weight=1)
         self.ent_target = rows[2][1]
@@ -5944,87 +6286,130 @@ class App:
                              add="+")
         cmb_unit.bind("<<ComboboxSelected>>", lambda e: self.on_unit_change())
         rows[3][1].bind("<<ComboboxSelected>>", lambda e: self.invalidate("analysis"))
-
-        _, cl = self._card(left, row=1, column=0, sticky="nsew", pady=(0, 6))
-        self.nb_left = ttk.Notebook(cl, style="Left.TNotebook")
-        self.nb_left.pack(fill="both", expand=True)
-        # ---- tabblad camera's ----
-        tc = ttk.Frame(self.nb_left, style="Inner.TFrame", padding=(0, 6, 0, 0))
-        self.nb_left.add(tc, text="Camera's")
-        self.var_multicam = tk.BooleanVar(value=False)
-        self.chk_multicam = ttk.Checkbutton(tc, text="Multicam (MC = werkt samen)", variable=self.var_multicam,
-                                            style="Card.TCheckbutton", command=self.on_multicam)
-        self.chk_multicam.pack(anchor="w")
-        bf = ttk.Frame(tc, style="Inner.TFrame")
-        bf.pack(side="bottom", fill="x")
-        tv_frame = ttk.Frame(tc, style="Inner.TFrame")
-        tv_frame.pack(fill="both", expand=True, pady=(4, 6))
-        self.tree = ttk.Treeview(tv_frame, columns=("mc", "lens", "cov"), show="tree headings", height=5,
-                                 selectmode="browse", displaycolumns=("lens", "cov"))
-        self.tree.heading("#0", text="Naam")
-        self.tree.heading("mc", text="MC")
-        self.tree.heading("lens", text="Lens")
-        self.tree.heading("cov", text="Dekking")
-        self.tree.column("#0", width=130)
-        self.tree.column("mc", width=36, anchor="center", stretch=False)
-        self.tree.column("lens", width=66, anchor="center")
-        self.tree.column("cov", width=66, anchor="e")
-        sb = ttk.Scrollbar(tv_frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
-        self.tree.bind("<Button-1>", self.on_tree_click, add="+")
-        self.btn_add = ttk.Button(bf, text="+ Camera", style="Accent.TButton", command=self.add_camera)
-        self.btn_add.grid(row=0, column=0, sticky="ew")
-        self.btn_dup = ttk.Button(bf, text="Kopie", style="Soft.TButton", command=self.dup_camera)
-        self.btn_dup.grid(row=0, column=1, sticky="ew", padx=6)
-        self.btn_del = ttk.Button(bf, text="Wissen", style="Soft.TButton", command=self.del_camera)
-        self.btn_del.grid(row=0, column=2, sticky="ew")
-        for c in range(3):
-            bf.columnconfigure(c, weight=1, uniform="camb")
-        # ---- tabblad obstakels ----
-        to = ttk.Frame(self.nb_left, style="Inner.TFrame", padding=(0, 6, 0, 0))
-        self.nb_left.add(to, text="Obstakels")
-        dxf_row = ttk.Frame(to, style="Inner.TFrame")
-        dxf_row.pack(fill="x")
-        self.btn_layers = ttk.Button(dxf_row, text="DXF-indeling…", style="Soft.TButton",
-                                     command=self.show_layers)
-        self.btn_layers.pack(side="right")
-        self.lbl_obst_dxf = ttk.Label(dxf_row, text="Uit DXF: niets gekozen", style="Muted.TLabel",
-                                      wraplength=S(170))
-        self.lbl_obst_dxf.pack(side="left", fill="x")
-        self.blocks.build_list(to)
-        # ---- tabblad gebieden (getekende heatmap-gebieden) ----
-        tz = ttk.Frame(self.nb_left, style="Inner.TFrame", padding=(0, 6, 0, 0))
-        self.nb_left.add(tz, text="Gebieden")
-        ttk.Label(tz, text="Extra heatmap-gebieden, bv. podium, B-stage, catwalk of looproute. + Gebied = rechthoek "
-                           "trekken; Vrije vorm = hoekpunten klikken; Omtrek uit DXF = vorm van een laag of blok.",
-                  style="Muted.TLabel", wraplength=S(300)).pack(anchor="w")
-        self.var_zones_pdf = tk.BooleanVar(value=True)
-        ttk.Checkbutton(tz, text="Gebieden in PDF tonen", variable=self.var_zones_pdf,
-                        style="Card.TCheckbutton").pack(anchor="w", pady=(4, 0))
-        zrow = ttk.Frame(tz, style="Inner.TFrame")
-        zrow.pack(side="bottom", fill="x", pady=(6, 0))
-        self.btn_zpoly = ttk.Button(zrow, text="Vrije vorm", style="Soft.TButton",
-                                    command=lambda: self.set_mode("draw_poly"))
-        self.btn_zpoly.grid(row=0, column=0, sticky="ew")
-        self.btn_zdxf = ttk.Button(zrow, text="Omtrek uit DXF…", style="Soft.TButton", command=self.show_outline_dialog)
-        self.btn_zdxf.grid(row=0, column=1, sticky="ew", padx=(6, 0))
-        for c in range(2):
-            zrow.columnconfigure(c, weight=1, uniform="zrow")
-        self.areas.build_list(tz)
-        # ---- tabblad personen (meetpoppen) ----
-        tp = ttk.Frame(self.nb_left, style="Inner.TFrame", padding=(0, 6, 0, 0))
-        self.nb_left.add(tp, text="Personen")
-        ttk.Label(tp, text="Meetpoppen: zie hoe groot iemand in beeld is. + Persoon = klikken waar hij staat. Telt niet "
-                           "mee voor de heatmap en blokkeert geen zicht.",
-                  style="Muted.TLabel", wraplength=S(300)).pack(anchor="w")
-        self.persons.build_list(tp)
         self.nb_left.bind("<<NotebookTabChanged>>", lambda e: self._on_left_tab())
 
-        # ---- eigenschappen (camera of obstakel) ----
-        _, prc = self._card(left, row=2, column=0, sticky="ew", pady=(0, 6))
+        # --- midden: plattegrond ---
+        _, mid = self._card(root, row=1, column=2, sticky="nsew", padx=0, pady=(S(8), S(6)))
+        tb = ttk.Frame(mid, style="Inner.TFrame")
+        tb.pack(fill="x", pady=(0, 6))
+        self.tool_bar = tb
+        tb.bind("<Configure>", lambda e: self._fit_bars())
+        self.var_view = tk.StringVar(value=VIEW_LABEL["top"])
+        self.cmb_view = ttk.Combobox(tb, textvariable=self.var_view, values=[lab for _k, lab in VIEWS],
+                                     state="readonly", width=8)
+        self.cmb_view.pack(side="left")
+        self.cmb_view.bind("<<ComboboxSelected>>", lambda e: self.on_view_change())
+        self.btn_one = ttk.Button(tb, text="1:1", style="Soft.TButton", width=0, command=lambda: self._op_set_one(True))
+        self.var_opdots = tk.BooleanVar(value=False)
+        self.chk_opdots = ttk.Checkbutton(tb, text="Heatmap-punten", variable=self.var_opdots, style="Card.TCheckbutton",
+                                          command=lambda: self._schedule_aux(10))
+        ttk.Button(tb, text="Passend", style="Soft.TButton", width=0, command=self.fit_view).pack(side="right")
+        self.var_heat = tk.StringVar(value=HEAT_LABEL["selected"])
+        self.cmb_heat = ttk.Combobox(tb, textvariable=self.var_heat, values=[HEAT_LABEL["selected"], HEAT_LABEL["off"]],
+                                     state="readonly", width=19)
+        self.cmb_heat.pack(side="right", padx=(0, 8))
+        self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: (self._build_legend(), self.invalidate("heat")))
+        self.var_auto = tk.BooleanVar(value=bool(self.settings.get("auto_occlusion", True)))
+        self.chk_auto = ttk.Checkbutton(tb, text="Automatisch", variable=self.var_auto, style="Card.TCheckbutton",
+                                        command=self.on_auto_toggle)
+        self.chk_auto.pack(side="right", padx=(0, 14))
+        self.btn_calc = ttk.Button(tb, text="Bereken", style="Soft.TButton", width=0, command=self.calc_occlusion)
+        self.btn_calc.pack(side="right", padx=(0, 6))
+        self.canvas = self._themed(tk.Canvas(mid, highlightthickness=0, cursor="arrow"), background="plan_bg")
+        self.canvas.pack(fill="both", expand=True)
+        # voor-, zij-, camera- en operatorbeeld (alleen bekijken)
+        self.aux_box = ttk.Frame(mid, style="Inner.TFrame")
+        self.aux_box.rowconfigure(0, weight=1)
+        self.aux_box.columnconfigure(0, weight=1)
+        self.aux = self._themed(tk.Canvas(self.aux_box, highlightthickness=0), background="plan_bg")
+        self.aux.grid(row=0, column=0, sticky="nsew")
+        self.aux_vsb = ttk.Scrollbar(self.aux_box, orient="vertical", command=self.aux.yview)
+        self.aux_hsb = ttk.Scrollbar(self.aux_box, orient="horizontal", command=self.aux.xview)
+        self.aux.configure(xscrollcommand=self.aux_hsb.set, yscrollcommand=self.aux_vsb.set)
+        self.aux.bind("<Configure>", lambda e: self._schedule_aux(150))
+        self.aux.bind("<ButtonPress-1>", lambda e: self.aux.scan_mark(e.x, e.y) if self._op_scroll() else None)
+        self.aux.bind("<B1-Motion>", lambda e: self.aux.scan_dragto(e.x, e.y, gain=1) if self._op_scroll() else None)
+        self.aux.bind("<MouseWheel>", self._aux_wheel)
+        self.aux.bind("<Shift-MouseWheel>", lambda e: self._aux_wheel(e, True))
+        self._aux_key = None
+        self._aux_gen = None
+        self._aux_job = None
+        self._aux_cache = {}
+        self._aux_img = None
+        lbar = ttk.Frame(mid, style="Inner.TFrame")
+        lbar.pack(fill="x", side="bottom", pady=(6, 0))
+        self.legend_bar = lbar
+        self.var_context = tk.BooleanVar(value=True)
+        ttk.Checkbutton(lbar, text="Context (zaal, rig)", variable=self.var_context, style="Card.TCheckbutton",
+                        command=self.on_context).pack(side="right", anchor="n")
+        self.legend = self._themed(tk.Canvas(lbar, height=20, highlightthickness=0), background="card")
+        self.legend.pack(side="left", fill="x", expand=True)
+        self.legend.bind("<Configure>", lambda e: self._build_legend())
+        self._build_legend()
+        cv = self.canvas
+        cv.bind("<Configure>", lambda e: self._on_canvas_resize())
+        cv.bind("<ButtonPress-1>", self.on_press)
+        cv.bind("<B1-Motion>", self.on_drag)
+        cv.bind("<ButtonRelease-1>", self.on_release)
+        cv.bind("<ButtonPress-2>", self.on_pan_start)
+        cv.bind("<B2-Motion>", self.on_pan_move)
+        cv.bind("<ButtonPress-3>", self.on_pan_start)
+        cv.bind("<B3-Motion>", self.on_pan_move)
+        cv.bind("<Motion>", self.on_motion)
+        cv.bind("<Double-Button-1>", lambda e: self._finish_poly())
+        cv.bind("<MouseWheel>", self.on_wheel)
+        cv.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.15))
+        cv.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.15))
+        root.bind("<Escape>", lambda e: self._escape())
+        root.bind("<Return>", lambda e: self._finish_poly() if self.mode == "draw_poly" else None, add="+")
+        # sneltoetsen
+        root.bind("<Control-o>", lambda e: self.open_project())
+        root.bind("<Control-O>", lambda e: self.open_dxf())
+        root.bind("<Control-s>", lambda e: self.save_project())
+        root.bind("<Control-p>", lambda e: self.export_pdf())
+        root.bind("<Control-n>", lambda e: self.add_camera() if self.stage is not None else None)
+        root.bind("<F5>", lambda e: self.fit_view())
+        root.bind("<Control-D>", lambda e: self.toggle_perf())
+        self.tree.bind("<Delete>", lambda e: self.del_camera())
+
+        # --- rechts: camerabeeld + Eigenschappen | Waarden (| Multicam) ---
+        rs = lambda n: int(round(n * (1.0 + RIGHT_GROWTH * (self.ui - 1.0))))   # rechterkolom groeit minder mee
+        right = ttk.Frame(root, style="Bg.TFrame", width=rs(470))
+        right.grid(row=1, column=3, sticky="nse", padx=(S(6), S(8)), pady=(S(8), S(6)))
+        right.grid_propagate(False)
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(1, weight=1)
+        _, vw = self._card(right, row=0, column=0, sticky="ew", pady=(0, 6))
+        self.lbl_view = ttk.Label(vw, text="Camerabeeld", style="Head.TLabel")
+        self.lbl_view.pack(anchor="w")
+        self.view_w, self.view_h = rs(440), rs(248)
+        self.view = self._themed(tk.Canvas(vw, width=self.view_w, height=self.view_h, highlightthickness=0),
+                                 background="view_bg")
+        self.view.pack(pady=(6, 0))
+        ttk.Label(vw, text="Punten = speelvlak op doelhoogte, gekleurd naar beeldkwaliteit. "
+                           "Grijs vlak = obstakel, donkere punten = zicht geblokkeerd.",
+                  style="Muted.TLabel", wraplength=rs(440)).pack(anchor="w", pady=(4, 0))
+        _, vals = self._card(right, row=1, column=0, sticky="nsew")
+        self.nb_vals = ttk.Notebook(vals)
+        self.nb_vals.pack(fill="both", expand=True)
+        # ---- Eigenschappen (scrollt als het niet past) ----
+        tprops = ttk.Frame(self.nb_vals, style="Inner.TFrame", padding=(0, 6, 0, 0))
+        self.nb_vals.add(tprops, text="Eigenschappen")
+        tprops.rowconfigure(0, weight=1)
+        tprops.columnconfigure(0, weight=1)
+        self.left_canvas = self._themed(tk.Canvas(tprops, highlightthickness=0, borderwidth=0), background="card")
+        self.left_canvas.grid(row=0, column=0, sticky="nsew")
+        self.left_sb = ttk.Scrollbar(tprops, orient="vertical", command=self.left_canvas.yview)
+        self.left_canvas.configure(yscrollcommand=self.left_sb.set)
+        prc = ttk.Frame(self.left_canvas, style="Inner.TFrame")
+        self.left_inner = prc
+        self._left_win = self.left_canvas.create_window(0, 0, anchor="nw", window=prc)
+        self.left_canvas.bind("<Configure>", lambda e: self._fit_left())
+        prc.bind("<Configure>", lambda e: self._fit_left())
+        for wdg in (self.left_canvas, prc):
+            wdg.bind("<MouseWheel>", lambda e: self._left_wheel(-1 if e.delta > 0 else 1))
+            wdg.bind("<Button-4>", lambda e: self._left_wheel(-1))
+            wdg.bind("<Button-5>", lambda e: self._left_wheel(1))
         ph = ttk.Frame(prc, style="Inner.TFrame")
         ph.pack(fill="x")
         self.lbl_props = ttk.Label(ph, text="Camera-eigenschappen", style="Head.TLabel")
@@ -6078,124 +6463,17 @@ class App:
                         command=self.apply_props).pack(side="left")
         self.btn_fm = ttk.Button(bf3, text="Uit Follow-Me…", style="Soft.TButton", command=self.show_fm_import)
         self.btn_fm.pack(side="right")
-        # eigenschappen van blokken en gebieden
         self.blocks.build_props(prc)
         self.areas.build_props(prc)
         self.persons.build_props(prc)
-
-
-        # --- midden: plattegrond ---
-        _, mid = self._card(root, row=1, column=1, sticky="nsew", padx=0, pady=0)
-        tb = ttk.Frame(mid, style="Inner.TFrame")
-        tb.pack(fill="x", pady=(0, 6))
-        self.tool_bar = tb
-        tb.bind("<Configure>", lambda e: self._fit_bars())
-        self.var_view = tk.StringVar(value=VIEW_LABEL["top"])
-        self.cmb_view = ttk.Combobox(tb, textvariable=self.var_view, values=[lab for _k, lab in VIEWS],
-                                     state="readonly", width=8)
-        self.cmb_view.pack(side="left")
-        self.cmb_view.bind("<<ComboboxSelected>>", lambda e: self.on_view_change())
-        self.btn_one = ttk.Button(tb, text="1:1", style="Soft.TButton", width=0, command=lambda: self._op_set_one(True))
-        self.var_opdots = tk.BooleanVar(value=False)
-        self.chk_opdots = ttk.Checkbutton(tb, text="Heatmap-punten", variable=self.var_opdots, style="Card.TCheckbutton",
-                                          command=lambda: self._schedule_aux(10))
-        ttk.Button(tb, text="Passend", style="Soft.TButton", width=0, command=self.fit_view).pack(side="right")
-        self.var_heat = tk.StringVar(value=HEAT_LABEL["selected"])
-        self.cmb_heat = ttk.Combobox(tb, textvariable=self.var_heat, values=[HEAT_LABEL["selected"], HEAT_LABEL["off"]],
-                                     state="readonly", width=19)
-        self.cmb_heat.pack(side="right", padx=(0, 8))
-        self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: (self._build_legend(), self.invalidate("heat")))
-        self.var_auto = tk.BooleanVar(value=bool(self.settings.get("auto_occlusion", True)))
-        self.chk_auto = ttk.Checkbutton(tb, text="Automatisch", variable=self.var_auto, style="Card.TCheckbutton",
-                                        command=self.on_auto_toggle)
-        self.chk_auto.pack(side="right", padx=(0, 14))
-        self.btn_calc = ttk.Button(tb, text="Bereken", style="Soft.TButton", width=0, command=self.calc_occlusion)
-        self.btn_calc.pack(side="right", padx=(0, 6))
-        self.canvas = tk.Canvas(mid, background="#FFFFFF", highlightthickness=0, cursor="arrow")
-        self.canvas.pack(fill="both", expand=True)
-        # voor-, zij- en groot camerabeeld (alleen bekijken)
-        self.aux_box = ttk.Frame(mid, style="Inner.TFrame")
-        self.aux_box.rowconfigure(0, weight=1)
-        self.aux_box.columnconfigure(0, weight=1)
-        self.aux = tk.Canvas(self.aux_box, background="#FFFFFF", highlightthickness=0)
-        self.aux.grid(row=0, column=0, sticky="nsew")
-        self.aux_vsb = ttk.Scrollbar(self.aux_box, orient="vertical", command=self.aux.yview)
-        self.aux_hsb = ttk.Scrollbar(self.aux_box, orient="horizontal", command=self.aux.xview)
-        self.aux.configure(xscrollcommand=self.aux_hsb.set, yscrollcommand=self.aux_vsb.set)
-        self.aux.bind("<Configure>", lambda e: self._schedule_aux(150))
-        self.aux.bind("<ButtonPress-1>", lambda e: self.aux.scan_mark(e.x, e.y) if self._op_scroll() else None)
-        self.aux.bind("<B1-Motion>", lambda e: self.aux.scan_dragto(e.x, e.y, gain=1) if self._op_scroll() else None)
-        self.aux.bind("<MouseWheel>", self._aux_wheel)
-        self.aux.bind("<Shift-MouseWheel>", lambda e: self._aux_wheel(e, True))
-        self._aux_key = None
-        self._aux_gen = None
-        self._aux_job = None
-        self._aux_cache = {}
-        self._aux_img = None
-        lbar = ttk.Frame(mid, style="Inner.TFrame")
-        lbar.pack(fill="x", side="bottom", pady=(6, 0))
-        self.legend_bar = lbar
-        self.var_context = tk.BooleanVar(value=True)
-        ttk.Checkbutton(lbar, text="Context (zaal, rig)", variable=self.var_context, style="Card.TCheckbutton",
-                        command=self.on_context).pack(side="right", anchor="n")
-        self.legend = tk.Canvas(lbar, height=20, background=COL_CARD, highlightthickness=0)
-        self.legend.pack(side="left", fill="x", expand=True)
-        self.legend.bind("<Configure>", lambda e: self._build_legend())
-        self._build_legend()
-        cv = self.canvas
-        cv.bind("<Configure>", lambda e: self._on_canvas_resize())
-        cv.bind("<ButtonPress-1>", self.on_press)
-        cv.bind("<B1-Motion>", self.on_drag)
-        cv.bind("<ButtonRelease-1>", self.on_release)
-        cv.bind("<ButtonPress-2>", self.on_pan_start)
-        cv.bind("<B2-Motion>", self.on_pan_move)
-        cv.bind("<ButtonPress-3>", self.on_pan_start)
-        cv.bind("<B3-Motion>", self.on_pan_move)
-        cv.bind("<Motion>", self.on_motion)
-        cv.bind("<Double-Button-1>", lambda e: self._finish_poly())
-        cv.bind("<MouseWheel>", self.on_wheel)
-        cv.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.15))
-        cv.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.15))
-        root.bind("<Escape>", lambda e: self._escape())
-        root.bind("<Return>", lambda e: self._finish_poly() if self.mode == "draw_poly" else None, add="+")
-        # sneltoetsen
-        root.bind("<Control-o>", lambda e: self.open_project())
-        root.bind("<Control-O>", lambda e: self.open_dxf())
-        root.bind("<Control-s>", lambda e: self.save_project())
-        root.bind("<Control-p>", lambda e: self.export_pdf())
-        root.bind("<Control-n>", lambda e: self.add_camera() if self.stage is not None else None)
-        root.bind("<F5>", lambda e: self.fit_view())
-        root.bind("<Control-D>", lambda e: self.toggle_perf())
-        self.tree.bind("<Delete>", lambda e: self.del_camera())
-
-        # --- rechterkolom ---
-        rs = lambda n: int(round(n * (1.0 + RIGHT_GROWTH * (self.ui - 1.0))))   # rechterkolom groeit minder mee
-        right = ttk.Frame(root, style="Bg.TFrame", width=rs(470))
-        right.grid(row=1, column=2, sticky="nse", padx=(6, 10))
-        right.grid_propagate(False)
-        right.columnconfigure(0, weight=1)
-        right.rowconfigure(1, weight=1)
-        _, vw = self._card(right, row=0, column=0, sticky="ew", pady=(0, 6))
-        self.lbl_view = ttk.Label(vw, text="Camerabeeld", style="Head.TLabel")
-        self.lbl_view.pack(anchor="w")
-        self.view_w, self.view_h = rs(440), rs(248)
-        self.view = tk.Canvas(vw, width=self.view_w, height=self.view_h, background=COL_VIEW_BG,
-                              highlightthickness=0)
-        self.view.pack(pady=(6, 0))
-        ttk.Label(vw, text="Punten = speelvlak op doelhoogte, gekleurd naar beeldkwaliteit. "
-                           "Grijs vlak = obstakel, donkere punten = zicht geblokkeerd.",
-                  style="Muted.TLabel", wraplength=rs(440)).pack(anchor="w", pady=(4, 0))
-        _, vals = self._card(right, row=1, column=0, sticky="nsew", pady=(0, 6))
-        self.nb_vals = ttk.Notebook(vals)
-        self.nb_vals.pack(fill="both", expand=True)
+        # ---- Waarden ----
         tv1 = ttk.Frame(self.nb_vals, style="Inner.TFrame", padding=(0, 6, 0, 0))
-        self.nb_vals.add(tv1, text="Camera")
+        self.nb_vals.add(tv1, text="Waarden")
         self.lbl_total = ttk.Label(tv1, text="", style="Warn.TLabel")
         self.lbl_total.pack(anchor="w")
-        # scrollbare lijst met waarden (past altijd, ook met dekking per gebied)
         vf = ttk.Frame(tv1, style="Inner.TFrame")
         vf.pack(fill="both", expand=True, pady=(2, 0))
-        self.val_canvas = tk.Canvas(vf, background=COL_CARD, highlightthickness=0)
+        self.val_canvas = self._themed(tk.Canvas(vf, highlightthickness=0), background="card")
         vsb = ttk.Scrollbar(vf, orient="vertical", command=self.val_canvas.yview)
         self.val_canvas.configure(yscrollcommand=vsb.set)
         vsb.pack(side="right", fill="y")
@@ -6211,18 +6489,93 @@ class App:
             wdg.bind("<Button-5>", lambda e: self.val_canvas.yview_scroll(1, "units"))
         self.mc_frame = ttk.Frame(self.nb_vals, style="Inner.TFrame", padding=(0, 6, 0, 0))
         self.nb_vals.add(self.mc_frame, text="Multicam")
-        self.nb_vals.tab(1, state="hidden")
+        self.nb_vals.tab(TAB_MC, state="hidden")
         self._mc_sig = None
 
-        # --- statusbalk ---
-        sbar = ttk.Frame(root, style="Bg.TFrame")
-        sbar.grid(row=2, column=0, columnspan=3, sticky="ew", padx=12, pady=(2, 8))
+        # --- statusbalk met sneltoetsen ---
+        sbar = ttk.Frame(root, style="Status.TFrame", padding=(S(10), S(3)))
+        sbar.grid(row=2, column=0, columnspan=4, sticky="ew")
+        self.status_bar = sbar
+        self.keys_bar = ttk.Frame(sbar, style="Status.TFrame")
+        self.keys_bar.pack(side="right")
+        for k, (key, what) in enumerate(SHORTCUTS):
+            ttk.Label(self.keys_bar, text=key, style="Key.TLabel").pack(side="left", padx=(S(12) if k else 0, 4))
+            ttk.Label(self.keys_bar, text=what, style="Status.TLabel").pack(side="left")
+        self.lbl_coord = ttk.Label(sbar, text="", style="Status.TLabel")
+        self.lbl_coord.pack(side="right", padx=(0, S(16)))
         self.lbl_status = ttk.Label(sbar, text="Open een DXF om te beginnen.", style="Status.TLabel")
         self.lbl_status.pack(side="left")
         self.progress = ttk.Progressbar(sbar, orient="horizontal", length=220, mode="determinate", maximum=100)
-        self.lbl_coord = ttk.Label(sbar, text="", style="Status.TLabel")
-        self.lbl_coord.pack(side="right")
+        self._paint_icons()
+        self._rail_marks()
         self._set_enabled(False)
+
+    def _paint_icons(self):
+        """Iconen in de kleur van het thema (opnieuw na wisselen)."""
+        self._icons = {}
+        for b in self.menu_btns.values():
+            b.configure(image=self._icon(b._icon_name, 18))
+        for b in self.rail_btns:
+            b.configure(image=self._icon(b._icon_name, 22))
+        self.btn_theme.configure(text=THEME_NAMES["light" if THEME_KEY[0] == "dark" else "dark"])
+        self._logo_img = tk.PhotoImage(master=self.root, data=base64.b64encode(
+            logo_png(self.S(26), COL_TEXT)).decode("ascii"))
+        self.lbl_logo.configure(image=self._logo_img)
+
+    def _rail_marks(self):
+        k = self.nb_left.index("current") if self.nb_left.tabs() else 0
+        for i, b in enumerate(self.rail_btns):
+            b.configure(style="RailOn.TButton" if i == k else "Rail.TButton")
+        self.lbl_section.configure(text=SECTIONS[k][0] if k < len(SECTIONS) else "")
+
+    def show_section(self, k):
+        """Zijbalk: wat staat er in de lijst (0 camera's, 1 obstakels, 2 gebieden, 3 personen, 4 project)."""
+        self.nb_left.select(k)
+        self._rail_marks()
+
+    def toggle_theme(self):
+        self.set_theme("light" if THEME_KEY[0] == "dark" else "dark")
+
+    def set_theme(self, name, save=True):
+        """Donker of licht, direct (zonder herstart). Wordt op deze pc onthouden, niet in het project."""
+        name = apply_theme(name)
+        setup_style(self.root, self.ui)
+
+        def walk(w):
+            yield w
+            for c in w.winfo_children():
+                yield from walk(c)
+        for w in walk(self.root):
+            th = getattr(w, "_th", None)
+            if th:
+                try:
+                    w.configure(**{o: THEME[k] for o, k in th.items()})
+                except tk.TclError:
+                    pass
+            if isinstance(w, ttk.Combobox):
+                try:
+                    pd = w.tk.eval("ttk::combobox::PopdownWindow %s" % w)
+                    w.tk.call(pd + ".f.l", "configure", "-background", THEME["card2"], "-foreground", COL_TEXT,
+                              "-selectbackground", THEME["accent"])
+                except tk.TclError:
+                    pass
+        self._paint_icons()
+        self._rail_marks()
+        self._lines = None
+        self._heat_sig = None
+        self._aux_key = None
+        self._aux_cache = {}
+        self._build_legend()
+        if save:
+            self.settings["theme"] = name
+            save_settings(self.settings)
+        if self.stage is None:
+            self._draw_empty()
+        else:
+            self.invalidate("plan", "heat", "cameras", "obst", "zones", "persons", "view")
+            if self.view_mode() != "top":
+                self._schedule_aux(10)
+        self._update_values() if self.stage is not None else None
 
     def S(self, n):
         """Pixelmaat geschaald met de Windows-schaal."""
@@ -6236,7 +6589,14 @@ class App:
         if sub.winfo_ismapped() and others + sub.winfo_reqwidth() > top.winfo_width():
             sub.pack_forget()
         elif not sub.winfo_ismapped() and others + sub.winfo_reqwidth() <= top.winfo_width() - self.S(20):
-            sub.pack(side="left", pady=(4, 0), after=top.winfo_children()[1])
+            sub.pack(side="left", pady=(2, 0), after=self._sub_after)
+        # statusbalk: sneltoetsen wijken als de melding de ruimte nodig heeft
+        sb, keys = self.status_bar, self.keys_bar
+        rest = sum(c.winfo_reqwidth() for c in sb.winfo_children() if c is not keys and c.winfo_ismapped())
+        if keys.winfo_ismapped() and rest + keys.winfo_reqwidth() + self.S(40) > sb.winfo_width():
+            keys.pack_forget()
+        elif not keys.winfo_ismapped() and rest + keys.winfo_reqwidth() + self.S(60) <= sb.winfo_width():
+            keys.pack(side="right", before=self.lbl_coord)
         tb = self.tool_bar
         op = self.view_mode() == "operator"
         if op and self.cmb_heat.winfo_ismapped():
@@ -6292,7 +6652,7 @@ class App:
         win = tk.Toplevel(self.root)
         self._outline_win = win
         win.title("Omtrek uit DXF – %s" % APP_NAME)
-        win.configure(background=COL_BG)
+        self._themed(win, background="bg")
         win.transient(self.root)
         win.geometry("%dx%d" % (S(620), S(560)))          # meeschalen met Windows (v0.026: viel af bij 125 %)
         set_window_icon(win)
@@ -6379,7 +6739,7 @@ class App:
         cam = self.cameras[self.sel]
         win = tk.Toplevel(self.root)
         win.title("Uit Follow-Me – %s" % APP_NAME)
-        win.configure(background=COL_BG)
+        self._themed(win, background="bg")
         win.resizable(False, False)
         win.transient(self.root)
         set_window_icon(win)
@@ -6519,6 +6879,13 @@ class App:
 
     def status(self, text):
         self.lbl_status.configure(text=text)
+        if not getattr(self, "_fit_pending", False):
+            self._fit_pending = True
+
+            def fit():
+                self._fit_pending = False
+                self._fit_bars()
+            self.root.after_idle(fit)
 
     def _tk_exception(self, exc_type, exc, tb):
         write_crash(exc_type, exc, tb, "tk-callback")
@@ -7185,7 +7552,7 @@ class App:
     def _lines_sig_now(self):
         cv = self.canvas
         return (id(self.stage), round(self.view_s, 6), round(self.view_ox, 2), round(self.view_oy, 2),
-                max(1, cv.winfo_width()), max(1, cv.winfo_height()), bool(self.var_context.get()))
+                max(1, cv.winfo_width()), max(1, cv.winfo_height()), bool(self.var_context.get()), THEME_KEY[0])
 
     def _update_lines(self, render=True):
         """Tekeninglijnen opnieuw rasteren voor het huidige beeld (alleen als zoom/pan/maat/Context veranderd is);
@@ -7282,7 +7649,7 @@ class App:
                            arrow="last", arrowshape=(9, 11, 4), tags="cam")
             rad = 9 if selected else 7
             cv.create_oval(sx - rad, sy - rad, sx + rad, sy + rad, fill=c.color,
-                           outline="#1E2A38" if selected else "#FFFFFF", width=2, tags="cam")
+                           outline=THEME["cam_edge"] if selected else THEME["plan_bg"], width=2, tags="cam")
             cv.create_text(sx + 13, sy + 12, text=c.name, anchor="w", fill=c.color,
                            font=(FONT_FAMILY, 10 if selected else 9, "bold"), tags="cam")
 
@@ -7373,7 +7740,7 @@ class App:
         if len(line) >= 4:
             cv.create_line(*line, fill=COL_ACCENT, width=2, dash=(6, 3), tags="rubber")
         fx, fy = pts[0]
-        cv.create_oval(fx - 6, fy - 6, fx + 6, fy + 6, outline=COL_ACCENT, width=2, fill="#FFFFFF", tags="rubber")
+        cv.create_oval(fx - 6, fy - 6, fx + 6, fy + 6, outline=COL_ACCENT, width=2, fill=THEME["handle"], tags="rubber")
         for x, y in pts[1:]:
             cv.create_oval(x - 3, y - 3, x + 3, y + 3, outline=COL_ACCENT, fill=COL_ACCENT, tags="rubber")
 
@@ -7583,11 +7950,12 @@ class App:
         cv = self.canvas
         (ax, ay), (rx, ry) = self._rot_handle_pos(o)
         cv.create_line(ax, ay, rx, ry, fill=COL_ACCENT, width=2, tags=(tag, "handle"))
-        cv.create_oval(rx - 6, ry - 6, rx + 6, ry + 6, fill="#FFFFFF", outline=COL_ACCENT, width=2, tags=(tag, "handle"))
+        cv.create_oval(rx - 6, ry - 6, rx + 6, ry + 6, fill=THEME["handle"], outline=COL_ACCENT, width=2,
+                       tags=(tag, "handle"))
         hs = HANDLE_PX / 2.0 + 1
         for _sx, _sy, (x, y) in self._visible_handles(o):
             hx, hy = self.w2s(x, y)
-            cv.create_rectangle(hx - hs, hy - hs, hx + hs, hy + hs, fill="#FFFFFF", outline=COL_ACCENT, width=2,
+            cv.create_rectangle(hx - hs, hy - hs, hx + hs, hy + hs, fill=THEME["handle"], outline=COL_ACCENT, width=2,
                                 tags=(tag, "handle"))
 
     def on_pan_start(self, ev):
@@ -7900,7 +8268,7 @@ class App:
         if view == "camera":
             self._aux_img = tk.PhotoImage(master=self.root, data=result, format="PPM")
             ox, oy, w, h = camera_box(max(cv.winfo_width(), 200), max(cv.winfo_height(), 150), an.res)
-            cv.configure(background=COL_TEXT)
+            cv.configure(background=THEME["view_bg"])
             cv.create_image(ox, oy, anchor="nw", image=self._aux_img, tags="camimg")
             cam = an.cameras[self.sel]
             lens = cam.lens_obj()
@@ -7915,7 +8283,7 @@ class App:
             self._draw_person_overlays()
             return
         ppm, scene, to_px = result
-        cv.configure(background="#FFFFFF")
+        cv.configure(background=THEME["plan_bg"])
         self._aux_img = tk.PhotoImage(master=self.root, data=ppm, format="PPM")
         cv.create_image(0, 0, anchor="nw", image=self._aux_img)
         draw_ortho_overlay(cv, scene, to_px, w, h, view)
@@ -7960,7 +8328,7 @@ class App:
     def _operator_show(self, an, imgs, mw, mh):
         """Monitoren naast elkaar (zoals bij de volgspotters): beeld, rand, kop en kruisdraad per camera."""
         cv = self.aux
-        cv.configure(background=COL_TEXT)
+        cv.configure(background=THEME["view_bg"])
         idxs = self._operator_cams()
         n = len(imgs)
         self._aux_imgs = [tk.PhotoImage(master=self.root, data=d, format="PPM") for d in imgs]
@@ -8191,9 +8559,9 @@ class App:
         self.cmb_heat.configure(values=vals)
         if self.var_heat.get() not in vals:
             self.var_heat.set(HEAT_LABEL["selected"])
-        self.nb_vals.tab(1, state="normal" if on else "hidden")
-        if not on and self.nb_vals.index("current") == 1:
-            self.nb_vals.select(0)
+        self.nb_vals.tab(TAB_MC, state="normal" if on else "hidden")
+        if not on and self.nb_vals.index("current") == TAB_MC:
+            self.nb_vals.select(TAB_PROPS)
         self._mc_sig = None
         self._build_legend()
 
@@ -8239,7 +8607,7 @@ class App:
 
     # ------------------------------------------------------------- obstakels
     def _left_tab(self):
-        return ("cam", "obst", "zone", "person")[self.nb_left.index("current")]
+        return ("cam", "obst", "zone", "person", "project")[self.nb_left.index("current")]
 
     def _on_left_tab(self):
         tab = self._left_tab()
@@ -8258,6 +8626,7 @@ class App:
         else:
             self.cam_props.pack(fill="x")
             self.lbl_props.configure(text="Camera-eigenschappen")
+        self._rail_marks()
         self.blocks.draw()
         self.areas.draw()
         self.persons.draw()
@@ -8340,19 +8709,19 @@ class App:
         win = tk.Toplevel(self.root)
         self._layers_win = win
         win.title("DXF-indeling – %s" % APP_NAME)
-        win.configure(background=COL_BG)
+        self._themed(win, background="bg")
         win.transient(self.root)
         win.geometry("1040x740")
         win.minsize(860, 560)
         set_window_icon(win)
-        band = tk.Frame(win, background=COL_TEXT, height=36)
+        band = self._themed(tk.Frame(win, height=36), background="menu")
         band.pack(fill="x")
         band.pack_propagate(False)
-        tk.Label(band, text="DXF-INDELING", background=COL_TEXT, foreground="#FFFFFF",
-                 font=(FONT_FAMILY, 11, "bold")).pack(side="left", padx=14)
+        self._themed(tk.Label(band, text="DXF-INDELING", font=(FONT_FAMILY, 11, "bold")),
+                     background="menu", foreground="text").pack(side="left", padx=14)
         for k, txt in (("obst", "■ Obstakel"), ("floor", "■ Heatmap")):
-            tk.Label(band, text=txt, background=COL_TEXT, foreground=KIND_COLOR[k],
-                     font=(FONT_FAMILY, 10, "bold")).pack(side="right", padx=(0, 14))
+            self._themed(tk.Label(band, text=txt, foreground=KIND_COLOR[k], font=(FONT_FAMILY, 10, "bold")),
+                         background="menu").pack(side="right", padx=(0, 14))
         outer, inner = self._card(win)
         outer.pack(fill="both", expand=True, padx=12, pady=12)
         # --- onderbalk eerst: blijft altijd zichtbaar, de lijst krimpt mee ---
@@ -8382,7 +8751,7 @@ class App:
         pvf.pack(side="right", fill="y", padx=(12, 0))
         lbl_pv = ttk.Label(pvf, text="Voorbeeld", style="Value.TLabel", wraplength=pv_w)
         lbl_pv.pack(anchor="w")
-        pv = tk.Canvas(pvf, width=pv_w, height=pv_h, background="#FFFFFF", highlightthickness=1,
+        pv = tk.Canvas(pvf, width=pv_w, height=pv_h, background=THEME["plan_bg"], highlightthickness=1,
                        highlightbackground=COL_BORDER)
         pv.pack(pady=(4, 0))
         ttk.Label(pvf, text="Groen = Heatmap, oranje = Obstakel, blauw = nog niets gekozen.", style="Muted.TLabel",
@@ -8391,8 +8760,11 @@ class App:
         ps = min((pv_w - 16) / max(bx1 - bx0, 1e-6), (pv_h - 16) / max(by1 - by0, 1e-6))
         pox = (pv_w - (bx1 - bx0) * ps) / 2.0 - bx0 * ps
         poy = (pv_h + (by1 - by0) * ps) / 2.0 + by0 * ps
-        buf = bytearray(b"\xff\xff\xff" * (pv_w * pv_h))
-        for chains, col in ((st.ctx_plan_chains, "#D9DEE5"), (st.plan_chains, "#B8C1CC"), (st.obst_plan_chains, "#E7C3A8")):
+        buf = bytearray(bytes(_rgb(THEME["plan_bg"])) * (pv_w * pv_h))
+        dark = THEME_KEY[0] == "dark"
+        for chains, col in ((st.ctx_plan_chains, "#2E343B" if dark else "#D9DEE5"),
+                            (st.plan_chains, "#59626D" if dark else "#B8C1CC"),
+                            (st.obst_plan_chains, "#6E4A33" if dark else "#E7C3A8")):
             pls = []
             for ch in chains:
                 pl = []
@@ -8559,7 +8931,7 @@ class App:
         win = tk.Toplevel(self.root)
         self._settings_win = win
         win.title("Instellingen – %s" % APP_NAME)
-        win.configure(background=COL_BG)
+        self._themed(win, background="bg")
         win.resizable(False, False)
         win.transient(self.root)
         set_window_icon(win)
@@ -8579,9 +8951,16 @@ class App:
             ttk.Entry(inner, textvariable=v, width=8).grid(row=r, column=1, sticky="e", padx=(16, 0), pady=3)
         win._vars = vars_
         ttk.Label(inner, text="Onder 'Matig' is 'Slecht'. De grenzen zijn nog niet geijkt aan een echte show.",
-                  style="Muted.TLabel", wraplength=330).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+                  style="Muted.TLabel", wraplength=self.S(330)).grid(row=6, column=0, columnspan=2, sticky="w",
+                                                                    pady=(6, 0))
+        var_theme = tk.StringVar(master=win, value=THEME_NAMES[THEME_KEY[0]])
+        win._var_theme = var_theme
+        ttk.Label(inner, text="Thema (alleen op deze pc)", style="Muted.TLabel").grid(row=7, column=0, sticky="w",
+                                                                                     pady=(10, 3))
+        ttk.Combobox(inner, textvariable=var_theme, values=[THEME_NAMES["dark"], THEME_NAMES["light"]],
+                     state="readonly", width=8).grid(row=7, column=1, sticky="e", padx=(16, 0), pady=(10, 3))
         bf = ttk.Frame(inner, style="Inner.TFrame")
-        bf.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        bf.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(12, 0))
 
         def defaults():
             for v, val in zip(vars_, list(DEFAULT_THRESHOLDS) + [DEFAULT_OVERLAP_MIN]):
@@ -8602,6 +8981,9 @@ class App:
             self.settings["overlap_min"] = vals[3]
             save_settings(self.settings)
             win.destroy()
+            want = "light" if var_theme.get() == THEME_NAMES["light"] else "dark"
+            if want != THEME_KEY[0]:
+                self.set_theme(want)
             self._build_legend()
             self._mc_sig = None
             self.invalidate("analysis")
@@ -8674,7 +9056,7 @@ class App:
         col = {"ok": COL_MUTED, "bezig": COL_ACCENT_P, "fout": "#C0392B"}[kind]
         t = cv.create_text(14, 12, anchor="nw", text=text, fill=col, font=(FONT_FAMILY, 9, "bold"), tags="occ")
         x0, y0, x1, y1 = cv.bbox(t)
-        r = cv.create_rectangle(x0 - 6, y0 - 3, x1 + 6, y1 + 3, fill="#FFFFFF", outline=COL_BORDER, tags="occ")
+        r = cv.create_rectangle(x0 - 6, y0 - 3, x1 + 6, y1 + 3, fill=COL_CARD, outline=COL_BORDER, tags="occ")
         cv.tag_lower(r, t)
         cv.tag_raise("occ")
 
@@ -8744,7 +9126,7 @@ class App:
         win = tk.Toplevel(self.root)
         self._updates_win = win
         win.title("Updates – %s" % APP_NAME)
-        win.configure(background=COL_BG)
+        self._themed(win, background="bg")
         win.resizable(False, False)
         win.transient(self.root)
         set_window_icon(win)
@@ -8967,9 +9349,10 @@ def selftest_layout(app):
     bad = []
     style = ttk.Style(root)
     for tab in range(len(app.nb_left.tabs())):
-        app.nb_left.select(tab)
+        app.show_section(tab)
+        app.nb_vals.select(TAB_PROPS)
         root.update()
-        for top in (app.left_inner, app.view.master.master.master):
+        for top in (app.list_panel, app.left_inner, app.view.master.master.master):
             for wdg in walk(top):
                 cls = wdg.winfo_class()
                 if not wdg.winfo_ismapped() or cls not in ("TButton", "TEntry", "TCombobox", "TCheckbutton", "TLabel",
@@ -8987,13 +9370,20 @@ def selftest_layout(app):
                 if need > wdg.winfo_width() + 2:
                     bad.append("afgekapt: '%s'" % str(wdg.cget("text"))[:30])
         if root.winfo_width() >= 1900:          # hele venster: pas vanaf de minimale schermbreedte (1920)
-            bad.extend(clipped_widgets(root, (app.left_inner,)))
-    app.nb_left.select(0)
+            bad.extend(clipped_widgets(root, (app.left_inner, app.values)))
+    app.nb_vals.select(TAB_VALUES)
+    root.update()
+    if root.winfo_width() >= 1900:
+        bad.extend(clipped_widgets(root, (app.left_inner, app.values)))
+    app.nb_vals.select(TAB_PROPS)
+    app.show_section(0)
     root.update()
     out.append(("niets buiten de kolom of afgekapt (ook lijsten en kolomkoppen)", not bad,
                 "; ".join(sorted(set(bad))[:6]) or "ok"))
-    ok, info = notebook_tabs_fit(app.nb_left)
-    out.append(("namen van de %d tabbladen passen" % len(app.nb_left.tabs()), ok, info))
+    tight = [str(b.cget("text")) for b in app.rail_btns if button_text_need(b, style) > b.winfo_width() + 2]
+    out.append(("zijbalk: %d namen passen" % len(app.rail_btns), not tight, ", ".join(tight) or "ok"))
+    ok, info = notebook_tabs_fit(app.nb_vals)
+    out.append(("tabbladen rechts (Eigenschappen | Waarden) passen", ok, info))
     out.append(("plattegrond groot genoeg", app.canvas.winfo_width() >= 300 and app.canvas.winfo_height() >= 250,
                 "%dx%d px" % (app.canvas.winfo_width(), app.canvas.winfo_height())))
     out.append(("waarden-paneel hoog genoeg", app.val_canvas.winfo_height() >= 120, "%d px" % app.val_canvas.winfo_height()))
@@ -9173,6 +9563,7 @@ class SelfTest:
                       ("operator view", self.t_operator), ("PDF", self.t_pdf),
                       ("opslaan en openen", self.t_save_open), ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
+                      ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
                       ("afronden", self.t_finish)]
 
     # ---- hulpmiddelen ----
@@ -9487,8 +9878,11 @@ class SelfTest:
                 w.event_generate("<Button-4>" if delta > 0 else "<Button-5>", x=4, y=4)
             self.root.update()
 
-        combos = [w for w in self._descendants(app.left_inner) if isinstance(w, ttk.Combobox)]
+        combos = [w for w in self._descendants(app.left_inner) + self._descendants(app.list_panel)
+                  if isinstance(w, ttk.Combobox)]
         entries = [app.ent_target] + list(app.num_entries.values())
+        app.show_section(4)                                   # Project: doelhoogte, resolutie en eenheid in beeld
+        self.root.update()
         for w in combos + entries:
             for d in (120, 120, -120, 120):
                 wheel(w, d)
@@ -9505,6 +9899,7 @@ class SelfTest:
         app.var_target.set(t0)
         app.invalidate("analysis")
         self.root.focus_set()
+        app.show_section(0)
         self.check("terug als eerst", self.settle() and app.var_target.get() == before[0])
 
     def _descendants(self, w):
@@ -9513,6 +9908,96 @@ class SelfTest:
             out.append(c)
             out.extend(self._descendants(c))
         return out
+
+    def t_chrome(self):
+        """Indeling C: zijbalk kiest de lijst, logo en iconen, statusbalk met sneltoetsen."""
+        app = self.app
+        keys = ("cam", "obst", "zone", "person", "project")
+        bad = []
+        for k, b in enumerate(app.rail_btns):
+            b.invoke()
+            self.root.update()
+            if app._left_tab() != keys[k] or str(b.cget("style")) != "RailOn.TButton" or \
+                    app.lbl_section.cget("text") != SECTIONS[k][0]:
+                bad.append(SECTIONS[k][0])
+            if any(str(o.cget("style")) == "RailOn.TButton" for o in app.rail_btns if o is not b):
+                bad.append("twee tegelijk aan")
+        self.check("zijbalk: %d knoppen kiezen de lijst (Camera's, Obstakels, Gebieden, Personen, Project)"
+                   % len(app.rail_btns), not bad and len(app.rail_btns) == 5, ", ".join(bad))
+        app.show_section(4)
+        self.root.update()
+        self.check("Project in de zijbalk: projectvelden in beeld", app.ent_target.winfo_ismapped() and
+                   app.cam_props.winfo_ismapped() is not None)
+        app.show_section(0)
+        self.root.update()
+        self.check("menubalk: iconen bij alle knoppen", all(str(b.cget("image")) for b in app.menu_btns.values()) and
+                   all(str(b.cget("image")) for b in app.rail_btns))
+        self.check("logo in de menubalk", bool(str(app.lbl_logo.cget("image"))))
+        ico = logo_ico_bytes()
+        n = struct.unpack("<HHH", ico[:6])[2]
+        self.check("icon.ico uit het logo (7 maten, PNG)", n == 7 and ico[6 + 16 * 7:6 + 16 * 7 + 8] == b"\x89PNG\r\n\x1a\n",
+                   "%d maten, %d bytes" % (n, len(ico)))
+        keep = app.lbl_status.cget("text")
+        app.status("Klaar.")
+        app._fit_bars()
+        self.root.update()
+        self.check("statusbalk: sneltoetsen zichtbaar bij een korte melding", app.keys_bar.winfo_ismapped())
+        app.status("x" * 400)
+        app._fit_bars()
+        self.root.update()
+        self.check("statusbalk: sneltoetsen wijken voor een lange melding", not app.keys_bar.winfo_ismapped())
+        app.status(keep)
+        app._fit_bars()
+        self.shot("zijbalk en statusbalk")
+
+    def t_theme(self):
+        """Licht en donker: alles opnieuw gekleurd, niets afgesneden, niets veranderd aan het project; daarna weer
+        terug naar het thema waarmee de zelftest begon. Slaat de keuze niet op (save=False)."""
+        app = self.app
+        start = THEME_KEY[0]
+        sel0 = (app.sel, app._left_tab())
+        for name in ("light", "dark") if start == "dark" else ("dark", "light"):
+            app.set_theme(name, save=False)
+            app.render_now()
+            self.root.update()
+            label = THEME_NAMES[name].lower()
+            self.check("thema %s: kleuren gezet" % label, THEME_KEY[0] == name and
+                       str(app.canvas.cget("background")).upper() == THEMES[name]["plan_bg"].upper() and
+                       ttk.Style(self.root).lookup("Inner.TFrame", "background").upper() == THEMES[name]["card"].upper()
+                       and str(app.legend.cget("background")).upper() == THEMES[name]["card"].upper())
+            self.check("thema %s: tekeninglijnen en heatmap opnieuw in deze kleur" % label,
+                       app._lines is None or app._lines.sig[-1] == name)
+            self.check("thema %s: knop wisselt naar het andere thema" % label,
+                       app.btn_theme.cget("text") == THEME_NAMES["light" if name == "dark" else "dark"])
+            res = selftest_layout(app)
+            bad = ["%s (%s)" % (n_, i_) for n_, ok_, i_ in res if not ok_]
+            self.check("thema %s: lay-out in orde (alle lijsten, eigenschappen, waarden)" % label, not bad,
+                       "; ".join(bad)[:300])
+            for opener, attr, title in ((app.show_settings, "_settings_win", "Instellingen"),
+                                        (app.show_outline_dialog, "_outline_win", "Omtrek uit DXF")):
+                opener()
+                self.root.update()
+                win = getattr(app, attr, None)
+                if win is not None and win.winfo_exists():
+                    cb = clipped_widgets(win)
+                    self.check("thema %s: venster %s niets afgesneden" % (label, title), not cb, "; ".join(cb[:3]))
+                    self.check("thema %s: venster %s in themakleur" % (label, title),
+                               str(win.cget("background")).upper() == THEMES[name]["bg"].upper())
+                    win.destroy()
+            self.root.update()
+            self.shot("thema %s" % label)
+        self.check("wisselen verandert niets aan het project", self.state() == self.start and
+                   (app.sel, app._left_tab()) == sel0)
+        app.show_settings()
+        self.root.update()
+        win = app._settings_win
+        ok = win is not None and hasattr(win, "_var_theme") and win._var_theme.get() == THEME_NAMES[THEME_KEY[0]]
+        if win is not None:
+            win.destroy()
+        self.check("Instellingen toont het huidige thema", ok)
+        if THEME_KEY[0] != start:
+            app.set_theme(start, save=False)
+            app.render_now()
 
     def t_dialogs(self):
         app = self.app
@@ -10836,7 +11321,7 @@ class SelfTest:
         app.on_context()
         self.root.update()
         app.render_now()
-        self.check("context aan/uit tekent opnieuw", s1[-1] is (not ctx) and app._lines.sig[-1] is ctx)
+        self.check("context aan/uit tekent opnieuw", s1[6] is (not ctx) and app._lines.sig[6] is ctx)
         app.fit_view()
         self.shot("eindbeeld")
 
