@@ -42,7 +42,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.028.2"
+VERSION = "v0.028.3"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -4167,8 +4167,10 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
             c = P(*g["pos"])
             dx, dy = g["dir"]
             pdf.line(c[0], c[1], c[0] + dx * 14, c[1] - dy * 14, g["color"], 1.6)
-            pdf.circle(c[0], c[1], 4.2, fill=g["color"], stroke="#FFFFFF", lw=1.0)
-            pdf.text(c[0] + 7, c[1] - 6, g["name"], 8.0, True, g["color"])
+            pdf.circle(c[0], c[1], 5.4, fill=PDF_TEXT)
+            pdf.circle(c[0], c[1], 4.4, fill="#FFFFFF")
+            pdf.circle(c[0], c[1], 3.2, fill=g["color"])
+            _pdf_tag(pdf, c[0] + 8, c[1] - 9, g["name"], 7.5, g["color"], "#FFFFFF", bold=True, where="right")
     people = []
     for p, infos in getattr(pdf, "persons", ()):
         seen = [infos[i] for i in cam_idx if i in infos and infos[i]["frame"] != "uit"]
@@ -4580,6 +4582,61 @@ def _pdf_fm_sheet(pdf, analysis):
     pdf.text(x, y, "%s: %s" % (tx("hw_prj_res"), analysis.res_label), 8.5, False, PDF_MUTED)
 
 
+PERSON_TAG_BG = "#FFFFFF"     # label van een persoon: wit met donkere tekst (v0.028.3)
+PERSON_TAG_FG = "#1B1F24"
+PERSON_HALO = "#FFFFFF"       # witte omlijning om het poppetje
+
+
+def tag_box(x, y, text, size, bold=True, where="above", shift=0.0):
+    """Plek van een naambordje -> (x0, y0, x1, y1). shift = zoveel punten verder van het punt af (ontwijken)."""
+    tw = text_width(text, size, bold)
+    pad, h = 3.0, size + 4.0
+    if where == "above":
+        x0, y1 = x - tw / 2.0 - pad, y - 4.0 - shift
+        y0 = y1 - h
+    else:
+        x0, y0 = x, y - h / 2.0 + shift
+        y1 = y0 + h
+    return x0, y0, x0 + tw + 2 * pad, y1
+
+
+def place_tags(items, size, where="above", bold=True, gap=1.5):
+    """Naambordjes zo plaatsen dat ze elkaar niet raken: schuif een bordje steeds een regel verder (omhoog bij
+    'above', omlaag bij 'right') tot het vrij staat. items = [(x, y, tekst)] -> [(x, y, tekst, shift)]."""
+    placed, out = [], []
+    for x, y, text in items:
+        shift = 0.0
+        for _k in range(12):
+            b = tag_box(x, y, text, size, bold, where, shift)
+            if not any(b[0] < q[2] + gap and q[0] < b[2] + gap and b[1] < q[3] + gap and q[1] < b[3] + gap
+                       for q in placed):
+                break
+            shift += size + 4.0 + gap
+        placed.append(b)
+        out.append((x, y, text, shift))
+    return out
+
+
+def _pdf_tag(pdf, x, y, text, size, fill, col, bold=True, where="above", edge=None, shift=0.0, part="all"):
+    """Naambordje: afgeronde rechthoek met tekst. where='above': gecentreerd boven (x, y) met een pijltje naar het
+    punt; where='right': rechts naast het punt, verticaal gecentreerd. Verschoven (shift) = met een lijntje naar het
+    punt. -> (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = tag_box(x, y, text, size, bold, where, shift)
+    h = y1 - y0
+    if part in ("all", "line"):                    # eerst alle lijntjes, dan alle bordjes: geen lijn door een bordje
+        if where == "above" and shift:
+            pdf.line(x, y, x, y1, edge or fill, 0.6)
+        elif shift:
+            pdf.line(x - 2.0, y, x0, (y0 + y1) / 2.0, edge or fill, 0.6)
+    if part == "line":
+        return x0, y0, x1, y1
+    if where == "above":
+        pdf.polygon([(x - 3.0, y1 - 0.5), (x + 3.0, y1 - 0.5), (x, y1 + 3.5 if shift else y)], fill=fill)
+    pdf.rrect(x0, y0, x1 - x0, h, min(3.0, h / 2.0), fill=fill, stroke=edge, lw=0.5)
+    pdf.text(x0 + 3.0, y0 + h - 2.0 - size * 0.18, text, size, bold, col)
+    return x0, y0, x1, y1
+
+
 def _pdf_persons_view(pdf, pc, people, vx, vy, vw, vh, small=False):
     """Personen als figuur in een camerabeeld (people = [(persoon, z0, info)]), met naam en lengte in pixels."""
     sx, sy = vw / float(pc.W), vh / float(pc.H)
@@ -4587,36 +4644,49 @@ def _pdf_persons_view(pdf, pc, people, vx, vy, vw, vh, small=False):
     labels = []
     for p, z0, info in people:
         polys = person_polys_camera(p, z0, pc, sx, sy, vx, vy, info)
-        drawn = False
+        vis = []
         for flat, col in polys:
             xs, ys = flat[0::2], flat[1::2]
             if max(xs) < vx or min(xs) > vx + vw or max(ys) < vy or min(ys) > vy + vh:
                 continue
-            pdf.polygon(list(zip(xs, ys)), fill=col, stroke=_shade(col, 0.55), lw=0.25)
-            drawn = True
+            vis.append((list(zip(xs, ys)), col))
+        for pts, _col in vis:                                   # witte omlijning (v0.028.3): springt eruit
+            pdf.polygon(pts, stroke=PERSON_HALO, lw=1.6)
+        for pts, col in vis:
+            pdf.polygon(pts, fill=col, stroke=_shade(col, 0.55), lw=0.25)
         top = pc.project(p.x, p.y, z0 + p.h)
-        if drawn and top is not None:
-            labels.append((vx + top[0] * sx, vy + top[1] * sy - 3, p.name, person_label(info, short=True)))
+        if vis and top is not None:
+            labels.append((vx + top[0] * sx, vy + top[1] * sy - 2, "%s  %s" % (p.name, person_label(info, short=True))))
     size = 5.5 if small else 6.5
-    for x, y, name, lab in labels:
-        for dy, txt in ((-size - 1.5, name), (0.0, lab)):
-            pdf.text(x + 0.5, y + dy + 0.5, txt, size, True, "#000000", "center")
-            pdf.text(x, y + dy, txt, size, True, "#FFFFFF", "center")
+    spots = place_tags(sorted(labels, key=lambda t: -t[1]), size)
+    for part in ("line", "box"):
+        for x, y, txt, shift in spots:
+            _pdf_tag(pdf, x, y, txt, size, PERSON_TAG_BG, PERSON_TAG_FG, bold=True, edge=PERSON_EDGE, shift=shift,
+                     part=part)
     pdf.clip_end()
 
 
 def _pdf_persons_plan(pdf, P, s, people):
     """Personen op een plattegrond: rondje in de kwaliteitskleur, kijkrichting, naam en lengte in pixels.
     people = [(persoon, info of None)]."""
+    tags = []
     for p, info in people:
         c = P(p.x, p.y)
-        r = max(2.6, PERSON_R * s)
+        r = max(3.5, PERSON_R * s)
         col = PERSON_OUT if info is None else (PERSON_HIDDEN if info["state"] == "verborgen" else info["color"])
         _ex, ey = shape_axes(p)
-        pdf.line(c[0], c[1], c[0] + ey[0] * r * 2.0, c[1] - ey[1] * r * 2.0, PERSON_EDGE, 0.9)
-        pdf.circle(c[0], c[1], r, fill=col, stroke=PERSON_EDGE, lw=0.6)
+        tip = (c[0] + ey[0] * r * 2.6, c[1] - ey[1] * r * 2.6)
+        pdf.line(c[0], c[1], tip[0], tip[1], PERSON_HALO, 2.6)
+        pdf.line(c[0], c[1], tip[0], tip[1], PERSON_EDGE, 1.1)
+        pdf.circle(c[0], c[1], r + 1.2, fill=PERSON_HALO)
+        pdf.circle(c[0], c[1], r, fill=col, stroke=PERSON_EDGE, lw=0.8)
         txt = p.name if info is None else "%s  %s" % (p.name, person_label(info, short=True))
-        pdf.text(c[0] + r + 2.5, c[1] + 2.5, txt, 6.5, False, PDF_TEXT)
+        tags.append((c[0] + r + 3.0, c[1], txt))
+    spots = place_tags(sorted(tags, key=lambda t: t[1]), 6.5, "right")
+    for part in ("line", "box"):
+        for x, y, txt, shift in spots:
+            _pdf_tag(pdf, x, y, txt, 6.5, PERSON_TAG_BG, PERSON_TAG_FG, bold=True, where="right", edge=PERSON_EDGE,
+                     shift=shift, part=part)
 
 
 def person_px(pxm):
@@ -5748,6 +5818,7 @@ def draw_ortho_overlay(cv, scene, to_px, w, h, view):
 # ===========================================================================
 PERSON_MIN_H, PERSON_MAX_H = 0.5, 2.5   # m; lengte van een persoon
 PERSON_R = 0.25                         # m; straal van het rondje op de plattegrond
+PERSON_MIN_PX = 7.0                     # px; minimale straal van dat rondje op het scherm (v0.028.3; was 5)
 PERSON_HIT_PX = 9                       # px; klikken binnen zoveel pixels pakt de persoon ook als hij klein is
 PERSON_HIDDEN = "#8A939F"               # kleur van een verborgen deel (achter een obstakel)
 PERSON_OUT = "#B9C1CC"                  # persoon niet in beeld van de camera
@@ -6738,17 +6809,20 @@ class PersonSet(ShapeSet):
     def draw_one(self, cv, p, sel):
         app = self.app
         sx, sy = app.w2s(p.x, p.y)
-        r = max(5.0, PERSON_R * app.view_s)
+        r = max(PERSON_MIN_PX, PERSON_R * app.view_s)
         info = app.person_info(p, app.sel)
         col = PERSON_OUT if info is None else (PERSON_HIDDEN if info["state"] == "verborgen" else info["color"])
         _ex, ey = shape_axes(p)
-        cv.create_line(sx, sy, sx + ey[0] * r * 1.9, sy - ey[1] * r * 1.9, fill=PERSON_EDGE, width=2, arrow="last",
-                       arrowshape=(6, 7, 3), tags="person")
+        tip = (sx + ey[0] * r * 2.4, sy - ey[1] * r * 2.4)
+        cv.create_line(sx, sy, tip[0], tip[1], fill=PERSON_HALO, width=5, tags=("person", "phalo"))
+        cv.create_line(sx, sy, tip[0], tip[1], fill=PERSON_EDGE, width=2, arrow="last",
+                       arrowshape=(7, 8, 3), tags="person")
+        cv.create_oval(sx - r - 2, sy - r - 2, sx + r + 2, sy + r + 2, fill=PERSON_HALO, outline="",
+                       tags=("person", "phalo"))
         cv.create_oval(sx - r, sy - r, sx + r, sy + r, fill=col, outline=COL_ACCENT if sel else PERSON_EDGE,
                        width=3 if sel else 1.5, tags="person")
         txt = p.name if info is None else "%s  %s" % (p.name, person_label(info, short=True))
-        cv.create_text(sx + r + 4, sy + r * 0.6, text=txt, anchor="w", fill=COL_TEXT,
-                       font=(FONT_FAMILY, 8, "bold" if sel else "normal"), tags="person")
+        app._person_tag(cv, sx + r + 4, sy, txt, (FONT_FAMILY, 8, "bold"), where="right", sel=sel)
 
 
 # ===========================================================================
@@ -9322,6 +9396,36 @@ class App:
         self._persons_on(cv, pc, self.sel, 0, 0, self.view_w / float(pc.W), self.view_h / float(pc.H),
                          self.view_w, self.view_h, small=True)
 
+    def _person_tag(self, cv, x, y, text, font, where="above", sel=False):
+        """Wit naambordje met donkere tekst (en een pijltje naar het punt als where='above'), v0.028.3."""
+        anchor = "s" if where == "above" else "w"
+        ty = y - 7 if where == "above" else y
+        tid = cv.create_text(x + (4 if where != "above" else 0), ty, text=text, anchor=anchor, fill=PERSON_TAG_FG,
+                             font=font, justify="center", tags=("person", "ptag"))
+        boxes = [cv.coords(i) for i in cv.find_withtag("ptagbox")]
+        step = 0
+        for _k in range(12):                                     # niet over een ander bordje heen
+            x0, y0, x1, y1 = cv.bbox(tid)
+            if not any(x0 - 3 < b[2] + 1 and b[0] < x1 + 3 + 1 and y0 - 1 < b[3] + 1 and b[1] < y1 + 1 + 1
+                       for b in boxes):
+                break
+            d = (y1 - y0) + 4
+            cv.move(tid, 0, -d if where == "above" else d)
+            step += d
+        x0, y0, x1, y1 = cv.bbox(tid)
+        rid = cv.create_rectangle(x0 - 3, y0 - 1, x1 + 3, y1 + 1, fill=PERSON_TAG_BG,
+                                  outline=COL_ACCENT if sel else PERSON_EDGE, width=2 if sel else 1,
+                                  tags=("person", "ptag", "ptagbox"))
+        cv.tag_lower(rid, tid)
+        if step:
+            lx = x if where == "above" else x0 - 3
+            line = cv.create_line(x, y, lx, y1 + 1 if where == "above" else (y0 + y1) / 2.0, fill=PERSON_EDGE,
+                                  tags=("person", "ptag"))
+            cv.tag_lower(line, "ptagbox")                       # onder alle bordjes: geen lijn door een naam
+        elif where == "above":
+            cv.create_polygon(x - 4, y1 + 1, x + 4, y1 + 1, x, y - 1, fill=PERSON_TAG_BG, outline=PERSON_EDGE,
+                              tags=("person", "ptag"))
+
     def _persons_on(self, cv, pc, ci, ox, oy, sx, sy, w, h, small=False):
         """Alle personen als 3D-figuur in een camerabeeld op een canvas (beeld op ox, oy, w x h)."""
         sel = self.persons.current() if self._left_tab() == "person" else None
@@ -9331,29 +9435,29 @@ class App:
                 continue
             z0, _on = self.person_floor(p)
             polys = person_polys_camera(p, z0, pc, sx, sy, ox, oy, info)
-            drawn = False
+            vis = []
             for flat, col in polys:
                 xs, ys = flat[0::2], flat[1::2]
                 if max(xs) < ox or min(xs) > ox + w or max(ys) < oy or min(ys) > oy + h:
                     continue
-                cv.create_polygon(*flat, fill=col, outline=_shade(col, 0.55), width=1, tags="person")
-                drawn = True
-            if not drawn:
+                vis.append((flat, col))
+            if not vis:
                 continue
+            for flat, _col in vis:                              # witte omlijning (v0.028.3)
+                cv.create_polygon(*flat, fill="", outline=PERSON_HALO, width=3, tags=("person", "phalo"))
+            for flat, col in vis:
+                cv.create_polygon(*flat, fill=col, outline=_shade(col, 0.55), width=1, tags="person")
             top = pc.project(p.x, p.y, z0 + p.h)
             if top is None:
                 continue
-            tx, ty = ox + top[0] * sx, oy + top[1] * sy - 4
+            tx, ty = ox + top[0] * sx, oy + top[1] * sy - 2
             if small:
                 txt = person_label(info, short=True)
-                font = (FONT_FAMILY, 7)
+                font = (FONT_FAMILY, 7, "bold")
             else:
                 txt = "%s\n%s" % (p.name, person_label(info))
-                font = (FONT_FAMILY, 9, "bold" if p is sel else "normal")
-            cv.create_text(tx + 1, ty + 1, text=txt, anchor="s", fill="#000000", font=font, justify="center",
-                           tags="person")
-            cv.create_text(tx, ty, text=txt, anchor="s", fill="#FFD54A" if p is sel else "#FFFFFF", font=font,
-                           justify="center", tags="person")
+                font = (FONT_FAMILY, 9, "bold")
+            self._person_tag(cv, tx, ty, txt, font, sel=p is sel)
 
     def _draw_person_overlays(self):
         """Personen opnieuw over het kleine camerabeeld en over het aanzicht (zonder de beelden opnieuw te maken)."""
@@ -9374,10 +9478,13 @@ class App:
             z0, _on = self.person_floor(p)
             info = self.person_info(p, self.sel)
             col = PERSON_OUT if info is None else info["color"]
-            for flat, fc in person_polys_ortho(p, z0, view, to_px, col):
+            polys = person_polys_ortho(p, z0, view, to_px, col)
+            for flat, _fc in polys:
+                cv.create_polygon(*flat, fill="", outline=PERSON_HALO, width=3, tags=("person", "phalo"))
+            for flat, fc in polys:
                 cv.create_polygon(*flat, fill=fc, outline=_shade(fc, 0.55), width=1, tags="person")
             hx, hy = to_px(p.x if view == "front" else p.y, z0 + p.h)
-            cv.create_text(hx, hy - 4, text=p.name, anchor="s", fill=COL_TEXT, font=(FONT_FAMILY, 8), tags="person")
+            self._person_tag(cv, hx, hy - 2, p.name, (FONT_FAMILY, 8, "bold"))
 
     # ------------------------------------------------------------- waarden
     def _update_values(self):
@@ -12033,6 +12140,14 @@ class SelfTest:
         self.check("tekening: persoon getekend", bool(app.canvas.find_withtag("person")))
         self.check("camerabeeld rechtsboven: persoon getekend", bool(app.view.find_withtag("person")) or
                    info["frame"] == "uit")
+        ovals = [app.canvas.coords(i) for i in app.canvas.find_withtag("person") if app.canvas.type(i) == "oval"
+                 and not {"phalo", "handle"} & set(app.canvas.gettags(i))]
+        self.check("tekening: rondje persoon groot genoeg (straal >= %d px), witte rand en wit naambordje"
+                   % PERSON_MIN_PX, ovals and all((c[2] - c[0]) / 2.0 >= PERSON_MIN_PX - 0.01 for c in ovals) and
+                   bool(app.canvas.find_withtag("phalo")) and bool(app.canvas.find_withtag("ptag")),
+                   "straal %s px" % ", ".join(fmt((c[2] - c[0]) / 2.0, 1) for c in ovals))
+        self.check("camerabeeld rechtsboven: witte omlijning en naambordje", info["frame"] == "uit" or (
+            bool(app.view.find_withtag("phalo")) and bool(app.view.find_withtag("ptag"))))
         self.shot("personen")
         # ---- slepen en draaien: geen herberekening ----
         an_id = id(app.analysis)
@@ -12090,7 +12205,7 @@ class SelfTest:
             app.render_now()
             app._draw_person_view()
             cols = {app.view.itemcget(i, "fill") for i in app.view.find_withtag("person")
-                    if app.view.type(i) == "polygon"}
+                    if app.view.type(i) == "polygon" and not {"phalo", "ptag"} & set(app.view.gettags(i))}
             grey = {person_face_color("#000000", n, True).upper() for _f, n, _fr in per.mesh(z0)}
             self.check("verborgen persoon wordt grijs getekend", cols and all(c.upper() in grey for c in cols),
                        "%d kleuren" % len(cols))
@@ -12116,6 +12231,8 @@ class SelfTest:
             self.wait(lambda: app._aux_gen is None and app._aux_job is None, 120)
             self.root.update()
             self.check("aanzicht %s: persoon getekend" % VIEW_LABEL[key], bool(app.aux.find_withtag("person")))
+            self.check("aanzicht %s: witte omlijning en naambordje" % VIEW_LABEL[key],
+                       bool(app.aux.find_withtag("phalo")) and bool(app.aux.find_withtag("ptag")))
             if key == "camera":
                 self.shot("persoon in camera-aanzicht")
         app.var_view.set(VIEW_LABEL["top"])
@@ -12490,6 +12607,12 @@ class SelfTest:
                    % round(PLAN_FP_GROW * 100), not cut, ", ".join(sorted(set(cut))))
         monitors = len(re.findall(rb"\(Monitor \d+ ", txt))
         self.check("operator view: één monitor per camera", monitors == n, "%d monitoren" % monitors)
+        miss = [c.name for c in app.cameras if not re.search(rb"1\.000 1\.000 1\.000 rg\s+BT /F2 7\.50 Tf [-0-9. ]+Td "
+                                                                 + re.escape(_pdf_str(c.name)) + rb" Tj", txt)]
+        self.check("PDF-plattegronden: cameranaam als bordje (witte tekst op de camerakleur)", not miss, ", ".join(miss))
+        self.check("PDF: persoon met witte omlijning en wit naambordje",
+                   re.search(rb"1\.000 1\.000 1\.000 RG\s+1\.60 w", txt) and re.search(
+                       rb"0\.106 0\.122 0\.141 rg\s+BT /F2 6\.50 Tf [-0-9. ]+Td \(Zelftest-Persoon  ", txt))
         self.check("personen: naam en tabel in de PDF", b"(Zelftest-Persoon" in txt and _pdf_str(tx("ps_title")) in txt
                    and _pdf_key_bytes("ps_px") in txt)
         # ---- lege velden weg ----
