@@ -47,7 +47,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.030.1"
+VERSION = "v0.030.2"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -8358,6 +8358,15 @@ class App:
 
     def _fit_bars_now(self):
         top, sub = self.top_bar, self.lbl_sub
+        # v0.030.2: niets veranderd aan maten en teksten -> niets doen (dit meten kost op Windows veel tijd en liep
+        # bij elke statusmelding, ook tijdens Toepassen)
+        key = (top.winfo_width(), self.status_bar.winfo_width(), self.tool_bar.winfo_width(),
+               getattr(self, "_status_full", ""), self._loading, self.view_mode(), THEME_KEY[0],
+               str(self.btn_ta.cget("text")), self.btn_ta.winfo_ismapped(), str(self.lbl_occ.cget("text")),
+               str(sub.cget("text")), self.btn_calc.winfo_ismapped())
+        if key == getattr(self, "_fit_key", None):
+            return
+        self._fit_key = key
         others = sum(c.winfo_reqwidth() for c in top.winfo_children() if c is not sub) + self.S(80)
         if sub.winfo_ismapped() and others + sub.winfo_reqwidth() > top.winfo_width():
             sub.pack_forget()
@@ -8905,7 +8914,10 @@ class App:
             def fit():
                 self._fit_pending = False
                 self._fit_bars()
-            self.root.after_idle(fit)
+            if self._loading:                    # v0.030.2: laadbalk-meldingen: hooguit één keer per seconde passen
+                self.root.after(1000, fit)
+            else:
+                self.root.after_idle(fit)
 
     def _tk_exception(self, exc_type, exc, tb):
         write_crash(exc_type, exc, tb, "tk-callback")
@@ -11060,6 +11072,16 @@ class App:
         tv = self.world_tree
         st = self.stage
         sel = set(self.world_sel)
+        lay = self.world_layout()
+        fkey = (id(st), lay.key(), self.layout().key(), self.var_world_filter.get().strip().lower(), THEME_KEY[0])
+        if fkey == getattr(self, "_world_fill_key", None) and tv.get_children():
+            ids = [i for i in ("%s:%s" % t for t in sel) if tv.exists(i)]   # alleen de selectie bijwerken
+            if set(tv.selection()) != set(ids):
+                self._world_tree_quiet = True
+                tv.selection_set(ids)
+                self._world_tree_quiet = False
+            return                              # v0.030.2: lijst ongewijzigd (Bokkenrijders: duizenden blokken)
+        self._world_fill_key = fkey
         top = tv.yview()[0] if tv.get_children() else 0.0
         tv.delete(*tv.get_children())
         if st is None:
@@ -14542,12 +14564,16 @@ class SelfTest:
         app.fit_view()
         self.shot("eindbeeld")
 
-    def _timed(self, fn):
-        """Tijd van een actie tot alles getekend is (zoals de klikmeter het ziet)."""
+    def _timed(self, fn, why=None):
+        """Tijd van een actie tot alles getekend is (zoals de klikmeter het ziet). why = lijst: krijgt het profiel
+        (top 15) als de actie langer dan 0,3 s duurde, inclusief het tekenen door Tk (v0.030.2)."""
         t0 = time.perf_counter()
-        fn()
-        self.app.render_now()
-        self.root.update()
+        if why is None:
+            fn()
+            self.app.render_now()
+            self.root.update()
+        else:
+            why.append(self._profile(lambda: (fn(), self.app.render_now(), self.root.update()), 0.3))
         return time.perf_counter() - t0
 
     def _profile(self, fn, limit=0.5):
@@ -14604,8 +14630,7 @@ class SelfTest:
         other = "4 mm" if lens0 != "4 mm" else "6 mm"
         app.select(0)
         prof_l = []
-        t_l1 = self._timed(lambda: prof_l.append(self._profile(
-            lambda: (app.var_lens.set(other), app.apply_props(), app.render_now()), 0.3)))
+        t_l1 = self._timed(lambda: (app.var_lens.set(other), app.apply_props()), prof_l)
         t_l2 = self._timed(lambda: (app.var_lens.set(lens0), app.apply_props()))
         self.check("lens wisselen < 300 ms (terug: uit het geheugen)", t_l1 < 0.3 and t_l2 < 0.3,
                    "%.0f / %.0f ms%s" % (t_l1 * 1000, t_l2 * 1000, prof_l[0] if prof_l else ""))
@@ -14664,6 +14689,13 @@ class SelfTest:
         self.check("geen wachtcursor bij snel werk (geen geflikker)", cur2 != "watch", cur2)
         self.check("klikmeter hangt aan het hoofdvenster (geen bind_all)", "_on_click" in str(
             self.root.bind("<ButtonRelease-1>")) or bool(self.root.bind("<ButtonRelease-1>")))
+        app._fit_bars()
+        t0 = time.perf_counter()
+        for _ in range(10):
+            app._fit_bars()
+        t_fit = time.perf_counter() - t0
+        self.check("werkbalk/statusbalk passend maken zonder wijziging kost niets (v0.030.2)", t_fit < 0.02,
+                   "10x %.1f ms" % (t_fit * 1000))
         e1 = occlusion_update(None, 4, [0], [True])
         Sightline().reset()
         e2 = occlusion_update(None, 4, [0], [True])
@@ -14759,10 +14791,11 @@ class SelfTest:
         lens0 = app.cameras[0].lens
         other = "4 mm" if lens0 != "4 mm" else "6 mm"
         app.select(0)
-        t_l = self._timed(lambda: (app.var_lens.set(other), app.apply_props()))
+        prof_s = []
+        t_l = self._timed(lambda: (app.var_lens.set(other), app.apply_props()), prof_s)
         self._timed(lambda: (app.var_lens.set(lens0), app.apply_props()))
         self.check("lens wisselen met een gekozen blok in beeld < 300 ms (v0.030.1)", t_l < 0.3,
-                   "%.0f ms" % (t_l * 1000))
+                   "%.0f ms%s" % (t_l * 1000, prof_s[0] if prof_s else ""))
         g = sc.pick(pt[0], pt[1], 0.01)
         lay_t = sc.target(g, "layer")
         inner = sc.target(g, "inner")
