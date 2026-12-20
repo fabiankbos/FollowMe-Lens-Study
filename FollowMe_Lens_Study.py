@@ -41,7 +41,7 @@ except ImportError:          # pragma: no cover
 CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook in de PDF-voettekst vanaf v0.028)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.027.1"
+VERSION = "v0.027.2"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -4642,8 +4642,8 @@ def setup_style(root, scale=1.0):
         style.configure(st_name, background=bg, foreground=COL_TEXT if bg == COL_CARD else COL_MUTED, padding=(0, 2),
                         font=base if bg == COL_CARD else (FONT_FAMILY, 9))
         style.map(st_name, background=[("active", bg)], foreground=[("disabled", COL_DISABLED)])
-    style.configure("Horizontal.TProgressbar", troughcolor=COL_SOFT, background=t["accent"],
-                    bordercolor=t["menu"], lightcolor=t["accent"], darkcolor=t["accent"])
+    style.configure("Horizontal.TProgressbar", troughcolor=COL_SOFT, background=t["prim"],
+                    bordercolor=t["menu"], lightcolor=t["prim"], darkcolor=t["prim"])
     for orient in ("Vertical", "Horizontal"):
         style.configure("%s.TScrollbar" % orient, background=COL_SOFT, troughcolor=COL_CARD, bordercolor=COL_CARD,
                         lightcolor=COL_SOFT, darkcolor=COL_SOFT, arrowcolor=COL_MUTED, gripcount=0)
@@ -6227,8 +6227,7 @@ class App:
             b.pack(side=side, padx=padx)
             self.menu_btns[key] = b
             return b
-        mbtn("updates", "Updates", "updates", self.show_updates)
-        mbtn("settings", "Instellingen", "settings", self.show_settings)
+        mbtn("settings", "Instellingen", "settings", self.show_settings)     # Updates zit in Instellingen (v0.027.2)
         self.btn_pdf = mbtn("pdf", "PDF exporteren", "pdf", self.export_pdf, padx=(2, S(24)))
         self.btn_save = mbtn("save", "Project opslaan", "save", self.save_project)
         self.btn_openp = mbtn("openp", "Project openen", "open", self.open_project)
@@ -6596,6 +6595,7 @@ class App:
         self.chk_auto.pack(side="left")
         self.lbl_status = ttk.Label(sbar, text="Open een DXF om te beginnen.", style="Status.TLabel")
         self.lbl_status.pack(side="left")
+        self._lbl_measure = ttk.Label(sbar, text="", style="Status.TLabel")      # nooit getoond: alleen meten
         self.progress = ttk.Progressbar(sbar, orient="horizontal", length=220, mode="determinate", maximum=100)
         self._paint_icons()
         self._rail_marks()
@@ -6709,29 +6709,39 @@ class App:
         # dan wordt hij ingekort met '…' (de hele tekst blijft in _status_full)
         sb, keys, lbl = self.status_bar, self.keys_bar, self.lbl_status
         full = getattr(self, "_status_full", str(lbl.cget("text")))
+        meas = self._lbl_measure                       # onzichtbaar meetlabel: het echte label knippert niet
 
         def need_for(text):
-            lbl.configure(text=text)
-            lbl.update_idletasks()
-            return lbl.winfo_reqwidth()
+            meas.configure(text=text)
+            meas.update_idletasks()
+            return meas.winfo_reqwidth()
 
-        def room():
-            sb.update_idletasks()
-            xs = [c.winfo_x() for c in sb.winfo_children() if c is not lbl and c.winfo_ismapped()]
-            return (min(xs) if xs else sb.winfo_width()) - lbl.winfo_x() - self.S(16)
+        def padx(w):
+            v = [int(float(x)) for x in re.findall(r"-?\d+(?:\.\d+)?", str(w.pack_info().get("padx", 0)))]
+            return sum(v) if len(v) > 1 else 2 * (v[0] if v else 0)
+        sb.update_idletasks()
+        inner = sb.winfo_width() - 2 * self.S(10)
+        right = sum(c.winfo_reqwidth() + padx(c) for c in sb.winfo_children()
+                    if c not in (keys, lbl) and c.winfo_ismapped() and c.pack_info().get("side") == "right")
+        left = sum(c.winfo_reqwidth() + padx(c) for c in sb.winfo_children()
+                   if c is not lbl and c.winfo_ismapped() and c.pack_info().get("side") == "left")
+        room_nokeys = inner - right - left - self.S(16)
+        room_keys = room_nokeys - keys.winfo_reqwidth() - self.S(12)
         need = need_for(full)
-        if keys.winfo_ismapped() and need > room():
-            keys.pack_forget()
-        elif not keys.winfo_ismapped():
+        show_keys = need <= room_keys and not self._loading     # tijdens laden: geen sneltoetsen (rustig beeld)
+        if show_keys and not keys.winfo_ismapped():
             keys.pack(side="right", before=self.lbl_coord)
-            if need > room():
-                keys.pack_forget()
-        r = room()
+        elif not show_keys and keys.winfo_ismapped():
+            keys.pack_forget()
+        r = room_keys if show_keys else room_nokeys
+        txt = full
         if need > r > 40:
             n = max(1, int(len(full) * r / float(need)))
             while n > 1 and need_for(full[:n].rstrip() + "…") > r:
                 n -= max(1, n // 20)
-            lbl.configure(text=full[:n].rstrip() + "…")
+            txt = full[:n].rstrip() + "…"
+        if str(lbl.cget("text")) != txt:
+            lbl.configure(text=txt)
         tb = self.tool_bar
         op = self.view_mode() == "operator"
         if op and self.cmb_heat.winfo_ismapped():
@@ -7061,7 +7071,7 @@ class App:
         self._set_enabled(False)
         self.btn_dxf.state(["disabled"])
         self.btn_openp.state(["disabled"])
-        self.progress.pack(side="left", padx=10)
+        self.progress.pack(side="left", padx=(0, 12), before=self.lbl_status)   # vaste plek: links in de statusbalk
         self.progress["value"] = 0
         self.status("DXF laden: %s" % os.path.basename(path))
 
@@ -7079,6 +7089,7 @@ class App:
     def _load_done(self, path, result, err):
         self._loading = False
         self.progress.pack_forget()
+        self.root.after_idle(self._fit_bars)
         self.btn_dxf.state(["!disabled"])
         self.btn_openp.state(["!disabled"])
         if err is not None:
@@ -9096,6 +9107,9 @@ class App:
         ttk.Label(about, text="%s %s" % (APP_NAME, VERSION), style="Card.TLabel").pack(anchor="w")
         ttk.Label(about, text=CREDIT, style="Card.TLabel").pack(anchor="w")
         ttk.Label(about, text="github.com/%s/%s" % (GITHUB_USER, GITHUB_REPO), style="Muted.TLabel").pack(anchor="w")
+        win._btn_updates = ttk.Button(about, text="Updates…", style="Soft.TButton", compound="left",
+                                      image=self._icon("updates", 16), command=self.show_updates)
+        win._btn_updates.pack(anchor="w", pady=(8, 0))
         win._about = about
         bf = ttk.Frame(inner, style="Inner.TFrame")
         bf.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(12, 0))
@@ -9246,7 +9260,8 @@ class App:
             if not latest or version_tuple(latest) <= version_tuple(VERSION):
                 return
             if not getattr(sys, "frozen", False):
-                self.status("Nieuwe versie beschikbaar: %s (auto-update werkt alleen in de exe)." % latest)
+                self.status("Nieuwe versie beschikbaar: %s (Instellingen > Updates; auto-update werkt alleen in de exe)."
+                            % latest)
                 return
             if messagebox.askyesno(APP_NAME, "Er is een nieuwe versie beschikbaar: %s\n(nu: %s)\n\n"
                                              "Nu downloaden en installeren?" % (latest, VERSION)):
@@ -9320,7 +9335,7 @@ class App:
 
     def _download_update(self):
         target = os.path.join(tempfile.gettempdir(), "%s-Setup.exe" % APP_ID)
-        self.progress.pack(side="left", padx=10)
+        self.progress.pack(side="left", padx=(0, 12), before=self.lbl_status)
 
         def progress(frac):
             self.progress["value"] = frac * 100
@@ -10104,6 +10119,15 @@ class SelfTest:
         texts = [str(w.cget("text")) for w in self._descendants(win._about)] if win is not None else []
         self.check("Instellingen: blok Over met '%s'" % CREDIT, CREDIT in texts and any(VERSION in t for t in texts),
                    "; ".join(texts))
+        self.check("Updates zit in Instellingen (niet meer in de menubalk)", "updates" not in app.menu_btns and
+                   win is not None and str(win._btn_updates.cget("text")).startswith("Updates"))
+        if win is not None:
+            win._btn_updates.invoke()
+            self.root.update()
+            uw = app._updates_win
+            self.check("Instellingen > Updates… opent het venster Updates", uw is not None and uw.winfo_exists())
+            if uw is not None and uw.winfo_exists():
+                uw.destroy()
         if win is not None:
             win.destroy()
         style = ttk.Style(self.root)
@@ -10116,6 +10140,26 @@ class SelfTest:
             self.check("Windows: Bahnschrift SemiBold gebruikt (als die er is)", FONT_HEAD.lower().startswith(
                 "bahnschrift") or not any(f.startswith("bahnschrift") for f in fams), FONT_HEAD)
             self.check("Windows: titelbalk donker/licht gezet", set_titlebar(self.root))
+        # laadbalk (v0.027.1-bug): tijdens laden staan balk en tekst stil, niets springt of knippert
+        keep_loading = app._loading
+        app._loading = True
+        app.progress.pack(side="left", padx=(0, 12), before=app.lbl_status)
+        pos, texts, bad = set(), set(), []
+        for k in range(0, 101, 4):
+            app.progress["value"] = k
+            app.status("DXF laden – %s… %d%%" % ("lagen lezen" if k < 50 else "heatmapraster maken", k))
+            self.root.update()
+            app._fit_bars()
+            self.root.update()
+            pos.add((app.progress.winfo_x(), app.lbl_status.winfo_x()))
+            texts.add(app.keys_bar.winfo_ismapped())
+            if app.lbl_status.winfo_reqwidth() > app.lbl_status.winfo_width() + 2:
+                bad.append(k)
+        app.progress.pack_forget()
+        app._loading = keep_loading
+        self.check("laadbalk: balk en tekst blijven op hun plek tijdens laden", len(pos) == 1, "%d posities" % len(pos))
+        self.check("laadbalk: sneltoetsen weg tijdens laden (geen springen)", texts == {False})
+        self.check("laadbalk: melding nooit afgekapt", not bad, str(bad[:5]))
         keep = app.lbl_status.cget("text")
         app.status("Klaar.")
         app._fit_bars()

@@ -2,12 +2,12 @@
 ;  FollowMe Lens Study - installer (NSIS)
 ;  Bouw met build.bat: die geeft /DAPPVERSION=... en /DOUTDIR=... mee,
 ;  uitgelezen uit de VERSION-regel in FollowMe_Lens_Study.py.
-;  Los draaien kan ook: makensis /DAPPVERSION=v0.027.1 installer.nsi
+;  Los draaien kan ook: makensis /DAPPVERSION=v0.027.2 installer.nsi
 ; ==========================================================================
 Unicode true
 
 !ifndef APPVERSION
-  !define APPVERSION "v0.027.1"
+  !define APPVERSION "v0.027.2"
 !endif
 !ifndef OUTDIR
   !define OUTDIR "."
