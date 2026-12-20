@@ -24,6 +24,9 @@ import gc
 import zlib
 import array
 import hashlib
+import cProfile
+import pstats
+import io
 import base64
 import struct
 import tempfile
@@ -44,7 +47,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.030"
+VERSION = "v0.030.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -5925,6 +5928,8 @@ CACHE_VERSION = 1          # ophogen als de inhoud van de snelle kopie verandert
 CACHE_EXT = ".fmcache"
 CACHE_MAGIC = b"FMLS-CACHE\n"
 PICK_BUCKET = 1.0          # m; vakgrootte van de zoekindex voor Aanwijzen
+HL_MAX_SEGS = 600          # markering (Aanwijzen/Wereld): hooguit zoveel lijnen, de langste
+WORLD_ROWS = 8             # lijst Laag / blok in Wereld: minstens zoveel regels hoog
 PICK_TOL_PX = 6            # px; zo dicht bij een lijn telt een klik in Aanwijzen
 PICK_HOVER = "#FFD400"     # geel: object onder de muis
 PICK_SEL = "#38B6FF"       # gekozen in Wereld / met Aanwijzen
@@ -7533,6 +7538,7 @@ class PersonSet(ShapeSet):
 #  HOOFDVENSTER
 # ===========================================================================
 
+LOAD_PAUSE_MS = 150        # zichtlijn en camerabeeld wachten zo lang per keer zolang er geladen/toegepast wordt
 CLICK_SLOW = 0.15          # klik/actie die langer duurt komt in perf.log (v0.030)
 CLICK_BUSY = 0.30          # zo lang of langer verwacht: wachtcursor (draaiend bolletje) tijdens het werk
 
@@ -7691,6 +7697,8 @@ class App:
         self.world_sel = []              # gekozen lagen/blokken [("L"/"B", naam)] (Wereld / Aanwijzen)
         self._pick_hover = None          # doel onder de muis in Aanwijzen
         self._pick_level = "outer"       # wat een klik kiest: outer (buitenste blok), inner, layer
+        self._sel_key = None             # wat de blauwe markering nu toont (niet opnieuw tekenen als gelijk)
+        self._hover_key = None
         # zichtlijn (achtergrondberekening in kleine stukjes in de interface-thread)
         self.sightline = Sightline()
         self._occ_job = None
@@ -8332,6 +8340,11 @@ class App:
         return int(round(n * self.ui))
 
     def _fit_bars(self):
+        if not hasattr(self, "status_bar"):           # nog aan het opbouwen
+            return
+        self._fit_bars_guarded()
+
+    def _fit_bars_guarded(self):
         """Bovenbalk en werkbalk passend houden bij grote Windows-schaal (150 %): eerst valt de ondertitel weg,
         de heatmap-keuzelijst wordt smaller (tot 12 tekens). Operator view: geen heatmap-keuze (zie Heatmap-punten).
         Niet opnieuw beginnen terwijl hij bezig is (een knop die van tekst naar icoon gaat, verandert de werkbalk)."""
@@ -10248,6 +10261,9 @@ class App:
         self._view_job = None
         if self._view_gen is None:
             return
+        if self._loading:                    # v0.030.1: niet meevechten met Toepassen/laden (zelfde processor)
+            self._view_job = self.root.after(LOAD_PAUSE_MS, self._view_tick)
+            return
         key, lens, gen = self._view_gen
         if key != self._view_key:
             self._view_gen = None
@@ -10371,6 +10387,9 @@ class App:
     def _aux_tick(self):
         self._aux_job = None
         if self._aux_gen is None:
+            return
+        if self._loading:                    # v0.030.1: pauze tijdens laden/Toepassen
+            self._aux_job = self.root.after(LOAD_PAUSE_MS, self._aux_tick)
             return
         key, view, an, w, h, gen = self._aux_gen
         if key != self._aux_key:
@@ -10846,15 +10865,23 @@ class App:
         """Onderdeel Wereld: alles uit de DXF op één plek (bestand, indeling, hoogte & omtrek, verborgen, context)."""
         S = self.S
         # balk Toepassen / Ongedaan: onderaan, alleen zichtbaar als er iets gewijzigd is
+        # v0.030.1: de balk houdt altijd zijn plek (leeg zonder wijzigingen), zodat de lijst niet krimpt en je
+        # regel niet uit beeld schuift; tekst en knoppen op twee regels, zodat Ongedaan nooit wegvalt
         self.world_bar = ttk.Frame(tw, style="Inner.TFrame")
-        self.lbl_world_pending = ttk.Label(self.world_bar, text="", style="Warn.TLabel")
-        self.lbl_world_pending.pack(side="left")
-        self.btn_world_apply = ttk.Button(self.world_bar, text="Toepassen", style="Accent.TButton", width=0,
+        self.world_bar.pack(side="bottom", fill="x", pady=(8, 0))
+        bar_in = ttk.Frame(self.world_bar, style="Inner.TFrame")
+        self.world_bar_in = bar_in
+        self.lbl_world_pending = ttk.Label(bar_in, text="", style="Warn.TLabel")
+        self.lbl_world_pending.pack(side="top", anchor="w")
+        brow2 = ttk.Frame(bar_in, style="Inner.TFrame")
+        brow2.pack(side="top", fill="x", pady=(4, 0))
+        self.btn_world_apply = ttk.Button(brow2, text="Toepassen", style="Accent.TButton", width=0,
                                           command=self.world_apply)
         self.btn_world_apply.pack(side="right")
-        self.btn_world_undo = ttk.Button(self.world_bar, text="Ongedaan", style="Soft.TButton", width=0,
+        self.btn_world_undo = ttk.Button(brow2, text="Ongedaan", style="Soft.TButton", width=0,
                                          command=self.world_undo)
         self.btn_world_undo.pack(side="right", padx=(0, 6))
+        self.root.after_idle(self._size_world_bar)
         # onderste delen eerst (vaste hoogte); de lijst krijgt de ruimte die overblijft
         low = ttk.Frame(tw, style="Inner.TFrame")
         low.pack(side="bottom", fill="x")
@@ -10884,9 +10911,10 @@ class App:
         self.ent_world_filter = ttk.Entry(frow, textvariable=self.var_world_filter)
         self.ent_world_filter.pack(side="left", fill="x", expand=True, padx=(8, 0))
         self.var_world_filter.trace_add("write", lambda *_a: self.world_fill())
-        tf = ttk.Frame(tw, style="Inner.TFrame")
+        tf = ttk.Frame(tw, style="Inner.TFrame", height=int(round(26 * self.ui)) * (WORLD_ROWS + 1) + 4)
         tf.pack(fill="both", expand=True, pady=(4, 0))
-        tv = ttk.Treeview(tf, columns=("role", "n"), show="tree headings", selectmode="extended", height=4)
+        tf.pack_propagate(False)                     # minstens WORLD_ROWS regels; is er meer ruimte, dan groeit hij mee
+        tv = ttk.Treeview(tf, columns=("role", "n"), show="tree headings", selectmode="extended", height=WORLD_ROWS)
         tv.heading("#0", text="Laag / blok")
         tv.heading("role", text="Rol")
         tv.heading("n", text="Vlakken")
@@ -10943,6 +10971,18 @@ class App:
                                            command=self.on_context)
         self.chk_context.pack(anchor="w", pady=(10, 0))
         self.world_refresh()
+
+    def _size_world_bar(self):
+        """Hoogte van de balk Toepassen / Ongedaan vastzetten (na het opbouwen, als de maten bekend zijn)."""
+        bar_in = self.world_bar_in
+        shown = bar_in.winfo_ismapped()
+        if not shown:
+            bar_in.pack(fill="x")
+        self.world_bar.update_idletasks()
+        self.world_bar.configure(height=max(1, bar_in.winfo_reqheight()))
+        self.world_bar.pack_propagate(False)
+        if not shown and not self.world_changes():
+            bar_in.pack_forget()
 
     def world_layout(self):
         """De indeling zoals in Wereld te zien: met de nog niet toegepaste wijzigingen."""
@@ -11004,10 +11044,10 @@ class App:
         if n:
             self.lbl_world_pending.configure(text="%d %s nog niet toegepast" % (n, "wijziging" if n == 1 else
                                                                                 "wijzigingen"))
-            if not self.world_bar.winfo_ismapped():
-                self.world_bar.pack(side="bottom", fill="x", pady=(8, 0), before=self.world_low)
+            if not self.world_bar_in.winfo_ismapped():
+                self.world_bar_in.pack(fill="x")
         else:
-            self.world_bar.pack_forget()
+            self.world_bar_in.pack_forget()
         on = ["!disabled"] if st is not None else ["disabled"]
         for b in (self.btn_world_info, self.btn_world_hide, self.btn_world_outline, self.btn_world_show,
                   self.cmb_unit):
@@ -11015,10 +11055,12 @@ class App:
         self._draw_world_sel()
 
     def world_fill(self):
-        """Lijst Laag / blok opnieuw vullen (zoekterm, rol, aantal vlakken)."""
+        """Lijst Laag / blok opnieuw vullen (zoekterm, rol, aantal vlakken). De lijst blijft op dezelfde plek staan
+        (v0.030.1: na een rolwissel sprong hij naar boven en was je regel weg)."""
         tv = self.world_tree
         st = self.stage
         sel = set(self.world_sel)
+        top = tv.yview()[0] if tv.get_children() else 0.0
         tv.delete(*tv.get_children())
         if st is None:
             return
@@ -11043,6 +11085,10 @@ class App:
             self._world_tree_quiet = True
             tv.selection_set(keep)
             self._world_tree_quiet = False
+        tv.update_idletasks()
+        tv.yview_moveto(top)
+        if keep and not tv.bbox(keep[-1]):
+            tv.see(keep[-1])
 
     def _world_target(self, iid):
         if not iid or ":" not in iid:
@@ -11329,32 +11375,60 @@ class App:
 
     def _draw_pick_hover(self):
         cv = self.canvas
-        cv.delete("pickhover")
         t = self._pick_hover
-        if t is None or self.stage is None or self.mode != "pick":
-            return
-        self._draw_target_lines(t, PICK_HOVER, 3, "pickhover")
+        key = None if (t is None or self.stage is None or self.mode != "pick") else \
+            (t, id(self.stage), round(self.view_s, 6), round(self.view_ox, 2), round(self.view_oy, 2))
+        if key is not None and key == self._hover_key and cv.find_withtag("pickhover"):
+            cv.tag_raise("pickhover")
+            return                                    # staat er al zo (v0.030.1: niet elke ronde opnieuw tekenen)
+        cv.delete("pickhover")
+        self._hover_key = key
+        if key is not None:
+            self._draw_target_lines(t, PICK_HOVER, 3, "pickhover")
 
     def _draw_world_sel(self):
         cv = getattr(self, "canvas", None)
         if cv is None:
             return
+        show = (self.stage is not None and self.world_sel and self.view_mode() == "top" and
+                (self._left_tab() == "world" or self.mode == "pick"))
+        key = None if not show else (tuple(self.world_sel), id(self.stage), round(self.view_s, 6),
+                                     round(self.view_ox, 2), round(self.view_oy, 2))
+        if key is not None and key == self._sel_key and cv.find_withtag("picksel"):
+            cv.tag_raise("picksel")
+            cv.tag_raise("pickhover")
+            return                                    # zelfde selectie en beeld: niets doen (v0.030.1)
         cv.delete("picksel")
-        if self.stage is None or not self.world_sel or self.view_mode() != "top":
-            return
-        if self._left_tab() != "world" and self.mode != "pick":
+        self._sel_key = key
+        if key is None:
             return
         for t in self.world_sel:
             self._draw_target_lines(t, PICK_SEL, 2, "picksel")
         cv.tag_raise("pickhover")
 
+    def _target_chains(self, t):
+        """Markering van een laag/blok: de langste HL_MAX_SEGS lijnen van het voorbeeld, aan elkaar gekoppeld tot
+        polylijnen (v0.030.1: 2.500 losse canvaslijnen per markering maakten Windows traag). Eén keer per stage."""
+        cache = self.stage.__dict__.setdefault("_hl_chains", {})
+        ch = cache.get(t)
+        if ch is None:
+            segs = self.stage.preview.get(t, [])
+            if len(segs) > HL_MAX_SEGS:
+                segs = sorted(segs, key=lambda sg: -(abs(sg[0] - sg[2]) + abs(sg[1] - sg[3])))[:HL_MAX_SEGS]
+            ch = cache[t] = chain_segments([((ax, ay, 0.0), (bx, by, 0.0)) for ax, ay, bx, by in segs], 2)
+        return ch
+
     def _draw_target_lines(self, t, col, width, tag):
-        """Lijnen van een laag/blok (het voorbeeld: de langste lijnen) over de plattegrond."""
-        segs = self.stage.preview.get(t, [])
+        """Markering van een laag/blok over de plattegrond, als zo weinig mogelijk canvas-items."""
         cv = self.canvas
         s, ox, oy = self.view_s, self.view_ox, self.view_oy
-        for ax, ay, bx, by in segs:
-            cv.create_line(ox + ax * s, oy - ay * s, ox + bx * s, oy - by * s, fill=col, width=width, tags=tag)
+        for chain in self._target_chains(t):
+            pts = []
+            for p in chain:
+                pts.append(ox + p[0] * s)
+                pts.append(oy - p[1] * s)
+            if len(pts) >= 4:
+                cv.create_line(*pts, fill=col, width=width, tags=tag)
         cv.tag_raise(tag)
 
     def _canvas_tip(self, ev, text):
@@ -11494,6 +11568,9 @@ class App:
         self._occ_job = None
         an = self.analysis
         if an is None or self.stage is None or self.drag is not None:
+            return
+        if self._loading:                    # v0.030.1: pauze tijdens laden/Toepassen (daarna nieuwe analyse)
+            self._occ_job = self.root.after(LOAD_PAUSE_MS, self._occ_tick)
             return
         res = self.sightline.step(an, prefer=self.sel)
         if res == "klaar":
@@ -11967,9 +12044,12 @@ def process_memory_mb():
                             ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
             pmc = PMC()
             pmc.cb = ctypes.sizeof(PMC)
-            h = ctypes.windll.kernel32.GetCurrentProcess()
-            if ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
-                return pmc.WorkingSetSize / 1e6
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(PMC), ctypes.c_ulong]
+            k32.K32GetProcessMemoryInfo.restype = ctypes.c_int
+            if k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+                return pmc.WorkingSetSize / 1e6        # v0.030.1: eerder psapi zonder argtypes -> altijd "?"
             return None
         with open("/proc/self/statm") as fh:
             return int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1e6
@@ -14470,6 +14550,24 @@ class SelfTest:
         self.root.update()
         return time.perf_counter() - t0
 
+    def _profile(self, fn, limit=0.5):
+        """Doet fn() met cProfile; duurde het langer dan limit seconden, dan de 15 zwaarste functies als tekst
+        (zo is op de laptop te zien waar de tijd zit, v0.030.1)."""
+        pr = cProfile.Profile()
+        t0 = time.perf_counter()
+        pr.enable()
+        try:
+            fn()
+        finally:
+            pr.disable()
+        if time.perf_counter() - t0 < limit:
+            return ""
+        out = io.StringIO()
+        st = pstats.Stats(pr, stream=out)
+        st.sort_stats("cumulative").print_stats(15)
+        lines = [ln.strip() for ln in out.getvalue().splitlines() if "{" in ln or ".py:" in ln]
+        return "  | profiel: " + " | ".join(re.sub(r"\s+", " ", ln)[:150] for ln in lines[:15])
+
     def t_speed(self):
         """v0.030: klikken in menu's mag niet wachten. Doelen (laptop): menuklik < 150 ms, camera-eigenschap
         < 300 ms, multicam < 300 ms. Plus klikmeter (perf.log) en wachtcursor."""
@@ -14505,10 +14603,14 @@ class SelfTest:
         lens0 = app.cameras[0].lens
         other = "4 mm" if lens0 != "4 mm" else "6 mm"
         app.select(0)
-        t_l1 = self._timed(lambda: (app.var_lens.set(other), app.apply_props()))
+        prof_l = []
+        t_l1 = self._timed(lambda: prof_l.append(self._profile(
+            lambda: (app.var_lens.set(other), app.apply_props(), app.render_now()), 0.3)))
         t_l2 = self._timed(lambda: (app.var_lens.set(lens0), app.apply_props()))
         self.check("lens wisselen < 300 ms (terug: uit het geheugen)", t_l1 < 0.3 and t_l2 < 0.3,
-                   "%.0f / %.0f ms" % (t_l1 * 1000, t_l2 * 1000))
+                   "%.0f / %.0f ms%s" % (t_l1 * 1000, t_l2 * 1000, prof_l[0] if prof_l else ""))
+        mb = process_memory_mb()
+        self.check("info: geheugen nu", True, "%s MB" % ("?" if mb is None else int(mb)))
         mc0 = app.var_multicam.get()
         t_m1 = self._timed(lambda: (app.var_multicam.set(not mc0), app.on_multicam()))
         t_m2 = self._timed(lambda: (app.var_multicam.set(mc0), app.on_multicam()))
@@ -14646,6 +14748,21 @@ class SelfTest:
                    (hit[0] == "B" or not sc.geo.groups[sc.pick(pt[0], pt[1], 0.01)][1]), app.world_sel)
         self.check("klik: lijst springt mee (gesynchroniseerd)", tv.selection() == ("%s:%s" % hit,))
         self.check("gekozen blok blauw op de plattegrond", bool(app.canvas.find_withtag("picksel")))
+        ids1 = app.canvas.find_withtag("picksel")
+        app._draw_cameras()
+        app.invalidate("cameras", "heat")
+        app.render_now()
+        self.root.update()
+        ids2 = app.canvas.find_withtag("picksel")
+        self.check("markering: hooguit %d lijnen, niet opnieuw getekend bij elke ronde (v0.030.1)" % HL_MAX_SEGS,
+                   0 < len(ids1) <= HL_MAX_SEGS and ids1 == ids2, "%d canvas-items" % len(ids1))
+        lens0 = app.cameras[0].lens
+        other = "4 mm" if lens0 != "4 mm" else "6 mm"
+        app.select(0)
+        t_l = self._timed(lambda: (app.var_lens.set(other), app.apply_props()))
+        self._timed(lambda: (app.var_lens.set(lens0), app.apply_props()))
+        self.check("lens wisselen met een gekozen blok in beeld < 300 ms (v0.030.1)", t_l < 0.3,
+                   "%.0f ms" % (t_l * 1000))
         g = sc.pick(pt[0], pt[1], 0.01)
         lay_t = sc.target(g, "layer")
         inner = sc.target(g, "inner")
@@ -14671,32 +14788,82 @@ class SelfTest:
         tv.selection_set("%s:%s" % hit)
         self.root.update()
         self.check("kiezen in de lijst = gekozen op de plattegrond", app.world_sel == [hit])
+        # v0.030.1 (filmpje Fabian): rol kiezen onderaan de lijst -> lijst mag niet krimpen, regel blijft zichtbaar
+        rows_b = tv.get_children("B")
+        if rows_b:
+            last = rows_b[-1]
+            tv.see(last)
+            tv.selection_set(last)
+            self.root.update()
+            h0 = tv.winfo_height()
+            vis0 = bool(tv.bbox(last))
+            lt = app._world_target(last)
+            r0 = app.world_layout().role(*lt)
+            app.world_set_role([lt], "heat" if r0 != "heat" else None)
+            self.root.update()
+            app.render_now()
+            self.root.update()
+            self.check("rol kiezen onderaan de lijst: lijst even hoog, regel en nieuwe rol blijven in beeld",
+                       vis0 and tv.winfo_height() == h0 and bool(tv.bbox(last)) and
+                       tv.item(last, "values")[0] == ROLE_LABEL[app.world_layout().role(*lt)],
+                       "hoogte %d -> %d, zichtbaar %s" % (h0, tv.winfo_height(), bool(tv.bbox(last))))
+            app.world_undo()
+            app.world_select([hit])
+            self.root.update()
         # rol wijzigen -> in afwachting -> ongedaan
         lay0 = app.layout().key()
         role0 = app.layout().role(*hit)
         new = "obst" if role0 != "obst" else None
         app.world_set_role([hit], new)
         self.root.update()
-        self.check("rol wijzigen: balk 'Toepassen / Ongedaan' met aantal", app.world_bar.winfo_ismapped() and
+        self.check("rol wijzigen: balk 'Toepassen / Ongedaan' met aantal", app.world_bar_in.winfo_ismapped() and
                    app.world_changes() == 1 and "1 wijziging" in app.lbl_world_pending.cget("text"))
         self.check("rol wijzigen: nog niets doorgerekend", app.layout().key() == lay0)
+        self.root.update()
+        bu, bar = app.btn_world_undo, app.world_bar
+        self.check("balk: Ongedaan en Toepassen allebei helemaal in beeld (v0.030.1)",
+                   bu.winfo_ismapped() and app.btn_world_apply.winfo_ismapped() and
+                   bu.winfo_width() >= bu.winfo_reqwidth() and bu.winfo_rootx() >= bar.winfo_rootx() - 1,
+                   "Ongedaan %d van %d px" % (bu.winfo_width(), bu.winfo_reqwidth()))
         app.world_undo()
         self.root.update()
-        self.check("Ongedaan: terug, balk weg", app.world_pending is None and not app.world_bar.winfo_ismapped())
+        self.check("Ongedaan: terug, balk weg", app.world_pending is None and not app.world_bar_in.winfo_ismapped())
         # toepassen zonder de DXF opnieuw te lezen
         app.world_set_role([hit], new)
         scene0 = app.scene
+        busy = [0]
+        step0 = app.sightline.step
+
+        def spy(*a, **k):
+            if app._loading:
+                busy[0] += 1
+            return step0(*a, **k)
+        app.sightline.step = spy
+        app.sightline.reset()                         # zichtlijn onvolledig: zou anders meerekenen
+        app.invalidate("analysis")
+        app.render_now()
         t0 = time.perf_counter()
         app.world_apply()
         self.wait(lambda: not app._loading, 120)
         app.render_now()
         t_apply = time.perf_counter() - t0
+        t_work = getattr(app, "last_load_s", 0.0)
+        app.sightline.step = step0
+        self.check("Toepassen: zichtlijn rekent niet mee tijdens het rekenwerk (v0.030.1)", busy[0] == 0,
+                   "%d stappen" % busy[0])
         self.check("Toepassen: zelfde DXF in het geheugen (niet opnieuw gelezen)", app.scene is scene0)
         self.check("Toepassen < 2 s", t_apply < 2.0, "%.1f s" % t_apply)
         self.check("Toepassen: rol doorgerekend", app.layout().role(*hit) == new and app.world_pending is None)
         app.world_set_role([hit], role0)
-        app.world_apply()
-        self.wait(lambda: not app._loading, 120)
+        prof = ""
+        if t_apply >= 2.0:          # te traag: terugzetten met profiel, zodat het rapport laat zien waar de tijd zit
+            prof = self._profile(lambda: (app.world_apply(), self.wait(lambda: not app._loading, 120),
+                                          app.render_now()), 0.0) + "  (met profiel trager dan zonder)"
+        else:
+            app.world_apply()
+            self.wait(lambda: not app._loading, 120)
+        self.check("info: Toepassen opgesplitst", True, "rekenen (achtergrond) %.1f s, de rest %.1f s%s" % (
+            t_work, max(0.0, t_apply - t_work), prof))
         self.check("terugzetten: indeling als eerst", app.layout().key() == lay0)
         # verbergen
         n_plan = len(app.stage.plan_chains) + len(app.stage.ctx_plan_chains) + len(app.stage.obst_plan_chains)
