@@ -41,7 +41,7 @@ except ImportError:          # pragma: no cover
 CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook in de PDF-voettekst vanaf v0.028)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.027.2"
+VERSION = "v0.027.3"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -6273,14 +6273,15 @@ class App:
         self.tree.heading("mc", text="MC")
         self.tree.heading("lens", text="Lens")
         self.tree.heading("cov", text="Dekking")
-        self.tree.column("#0", width=110)
-        self.tree.column("mc", width=36, anchor="center", stretch=False)
-        self.tree.column("lens", width=60, anchor="center")
-        self.tree.column("cov", width=66, anchor="e")
+        self.tree.column("#0", width=110, stretch=False, minwidth=20)
+        self.tree.column("mc", width=36, anchor="center", stretch=False, minwidth=20)
+        self.tree.column("lens", width=60, anchor="center", stretch=False, minwidth=20)
+        self.tree.column("cov", width=66, anchor="e", stretch=False, minwidth=20)
         sb = ttk.Scrollbar(tv_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")                     # eerst de schuifbalk: die wordt nooit weggedrukt
         self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+        self.tree.bind("<Configure>", lambda e: self._fit_tree_cols(), add="+")
         self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
         self.tree.bind("<Button-1>", self.on_tree_click, add="+")
         self.btn_add = ttk.Button(bf, text="+ Camera", style="Accent.TButton", command=self.add_camera)
@@ -7302,6 +7303,30 @@ class App:
         self.refresh_tree()
         self.select(min(self.sel, len(self.cameras) - 1) if self.cameras else None)
         self.invalidate("analysis")
+
+    def _fit_tree_cols(self):
+        """Kolommen van de cameralijst precies passend op de breedte (v0.027.2): Lens, Dekking en MC
+        zo breed als kop/inhoud nodig hebben, Naam krijgt de rest. Nooit opzij scrollen."""
+        t = self.tree
+        w = t.winfo_width()
+        if w < 40:
+            return
+        st = ttk.Style(t)
+        fb = tkfont.Font(root=t, font=st.lookup("Treeview", "font") or "TkDefaultFont")
+        fh = tkfont.Font(root=t, font=st.lookup("Treeview.Heading", "font") or st.lookup("Heading", "font")
+                         or "TkDefaultFont")
+        pad = int(round(16 * self.ui))
+
+        def need(head, samples):
+            return max([fh.measure(head)] + [fb.measure(x) for x in samples]) + pad
+        shown = list(t.cget("displaycolumns"))
+        cols = {"mc": need("MC", ["✓"]), "lens": need("Lens", ["12.5 mm", "100 mm"]),
+                "cov": need("Dekking", ["100 %"])}
+        rest = w - sum(v for k, v in cols.items() if k in shown) - 2
+        widths = dict(cols, **{"#0": max(int(round(40 * self.ui)), rest)})
+        for c, v in widths.items():
+            if int(t.column(c, "width")) != v:
+                t.column(c, width=v)
 
     def refresh_tree(self):
         kids = self.tree.get_children()
@@ -8697,6 +8722,7 @@ class App:
     def _sync_multicam_ui(self):
         on = self.var_multicam.get()
         self.tree.configure(displaycolumns=("mc", "lens", "cov") if on else ("lens", "cov"))
+        self._fit_tree_cols()
         vals = [lab for key, lab in HEAT_MODES if on or key not in HEAT_MULTICAM]
         self.cmb_heat.configure(values=vals)
         if self.var_heat.get() not in vals:
@@ -10119,6 +10145,23 @@ class SelfTest:
         texts = [str(w.cget("text")) for w in self._descendants(win._about)] if win is not None else []
         self.check("Instellingen: blok Over met '%s'" % CREDIT, CREDIT in texts and any(VERSION in t for t in texts),
                    "; ".join(texts))
+        t = app.tree
+        mc0, heat0, tab0 = app.var_multicam.get(), app.var_heat.get(), app.nb_vals.index("current")
+        for on in (False, True):
+            app.var_multicam.set(on)
+            app._sync_multicam_ui()                     # alleen de weergave; analyse en heatmap blijven gelijk
+            self.root.update()
+            shown = ["#0"] + list(t.cget("displaycolumns"))
+            need = sum(int(t.column(c, "width")) for c in shown)
+            self.check("Cameralijst past zonder opzij scrollen (multicam %s)" % ("aan" if on else "uit"),
+                       need <= t.winfo_width() + 1 and t.winfo_rootx() + t.winfo_width()
+                       <= app.list_panel.winfo_rootx() + app.list_panel.winfo_width() + 1,
+                       "kolommen %d px, lijst %d px" % (need, t.winfo_width()))
+        app.var_multicam.set(mc0)
+        app._sync_multicam_ui()
+        app.var_heat.set(heat0)
+        app.nb_vals.select(tab0)
+        self.root.update()
         self.check("Updates zit in Instellingen (niet meer in de menubalk)", "updates" not in app.menu_btns and
                    win is not None and str(win._btn_updates.cget("text")).startswith("Updates"))
         if win is not None:
