@@ -39,9 +39,10 @@ except ImportError:          # pragma: no cover
     ctypes = None
 
 CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook in de PDF-voettekst vanaf v0.028)
+DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.027.3"
+VERSION = "v0.028"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -136,8 +137,90 @@ TEXTS = {
     # --- kop en voet ---
     "page_of": ("Pagina %d / %d", None),
     "subtitle_model": ("Follow-Me trackingcamera's  •  %s", None),
+    # --- PDF-pakket: voorblad, kop en voet (v0.028) ---
+    "pdf_doc": ("Lensstudie", None),
+    "cv_venue": ("Venue", None),
+    "cv_client": ("Klant", None),
+    "cv_date": ("Showdatum", None),
+    "cv_author": ("Auteur", None),
+    "cv_rev": ("Revisie", None),
+    "cv_export": ("Geëxporteerd", None),
+    "cv_note": ("Opmerking", None),
+    "cv_cams": ("Camera's", None),
+    "cv_made": ("Gemaakt met %s %s", None),
+    "ft_export": ("Geëxporteerd %s", None),
+    "rev": ("v%d", None),
+    "on": ("aan", None),
+    "off": ("uit", None),
+    # --- hoe lees je dit ---
+    "hw_title": ("Hoe lees je dit", None),
+    "hw_sub": ("Uitleg bij de begrippen, kleuren en tekeningen in deze lensstudie", None),
+    "hw_pxm_h": ("Pixels per meter (px/m)", None),
+    "hw_pxm1": ("Hoeveel pixels van het Follow-Me-beeld één meter beslaat, gemeten op de doelhoogte.", None),
+    "hw_pxm2": ("Hoe meer pixels, hoe beter Follow-Me iemand kan volgen.", None),
+    "hw_pxm_ex": ("Voorbeeld: een persoon van 1,80 m op een plek met %s px/m is 1,80 x %s = %s px hoog in beeld.",
+                  None),
+    "hw_col_h": ("Kleuren (grenzen bij deze export)", None),
+    "hw_blk_h": ("Geblokkeerd", None),
+    "hw_blk1": ("Er staat iets tussen de camera en de plek, zoals truss, decor of een LED-wall. De camera ziet daar "
+                "niemand, hoe goed de lens ook is.", None),
+    "hw_gap_h": ("Gat (gearceerd)", None),
+    "hw_gap1": ("Plek waar geen enkele camera van de multicam-groep bruikbaar is (zicht vrij en >= %d px/m).", None),
+    "hw_mc_h": ("Gedeeld en Overlap (multicam)", None),
+    "hw_mc1": ("Gedeeld: per plek de beste camera van de groep.", None),
+    "hw_mc2": ("Overlap: hoeveel camera's een plek bruikbaar zien. Bij 2 of meer kan een andere camera overnemen.",
+               None),
+    "hw_cam_h": ("Het camerabeeld lezen", None),
+    "hw_cam1": ("Wat de camera ziet, met de echte lensvervorming uit het Follow-Me-lensprofiel.", None),
+    "hw_cam2": ("Gekleurde punten zijn de heatmap op doelhoogte, donkere punten zijn geblokkeerd.", None),
+    "hw_cam3": ("Grijze vlakken zijn obstakels. Het kruis is het beeldmidden.", None),
+    "hw_cam4": ("Personen staan erin als figuur, met hun lengte in pixels.", None),
+    "hw_fm_h": ("Follow-Me-instellingen", None),
+    "hw_fm1": ("Per camera de waarden zoals je ze in Follow-Me invult: Calculated Camera Position en Mirror/Flip.",
+               None),
+    "hw_prj_h": ("Dit project", None),
+    "hw_prj_target": ("Doelhoogte", None),
+    "hw_prj_target_v": ("%s boven het podium", None),
+    "hw_prj_res": ("Beeldresolutie", None),
+    "hw_prj_model": ("Camera", None),
+    "hw_prj_overlap": ("Overlapgrens multicam", None),
+    "hw_prj_grid": ("Rastermaat heatmap", None),
+    # --- Follow-Me-instellingen ---
+    "fm_title": ("Follow-Me-instellingen", None),
+    "fm_sub": ("Per camera de waarden voor Follow-Me  •  Calculated Camera Position en Controls", None),
+    "fm_xp": ("X Position", None),
+    "fm_yp": ("Y Position", None),
+    "fm_zp": ("Z Position", None),
+    "fm_xr": ("X Rotation", None),
+    "fm_yr": ("Y Rotation", None),
+    "fm_zr": ("Z Rotation", None),
+    "fm_hfov": ("hFov", None),
+    "fm_vfov": ("vFov", None),
+    "fm_mirror": ("Mirror", None),
+    "fm_flip": ("Flip", None),
+    "fm_note1": ("Posities in meters (de coördinaten van de tekening), rotaties en beeldhoeken in graden.", None),
+    "fm_note2": ("hFov en vFov zonder lensvervorming, zoals Follow-Me ze toont. Mirror + Flip aan = camera "
+                 "ondersteboven.", None),
+    "v_fm_pos": ("Follow-Me Position X / Y / Z", None),
+    "v_fm_rot": ("Follow-Me Rotation X / Y / Z", None),
+    "v_fm_fov": ("Follow-Me hFov / vFov", None),
+    "v_fm_mf": ("Follow-Me Mirror / Flip", None),
+    # --- personen ---
+    "ps_title": ("Personen", None),
+    "ps_name": ("Persoon", None),
+    "ps_len": ("Lengte", None),
+    "ps_px": ("In beeld", None),
+    "ps_state": ("Zicht", None),
+    "ps_more": ("+ %d meer", None),
+    # --- operator view ---
+    "op_title": ("Operator view", None),
+    "op_sub": ("Monitoren naast elkaar, zoals de volgspotters ze zien  •  %s", None),
+    "op_group": ("Multicam-groep", None),
+    "op_rest": ("Camera's buiten de multicam-groep", None),
+    "op_all": ("Alle camera's", None),
+    "op_mon": ("Monitor %d – %s  •  %s", None),
     # --- overzicht ---
-    "ov_title": ("Lens study – overzicht", None),
+    "ov_title": ("Overzicht", None),
     "ov_setup": ("Opstelling", None),
     "ov_setup1": ("Posities en beeldkaders van alle camera's.", None),
     "ov_setup2": ("De heatmap per camera staat op de camerapagina's.", None),
@@ -2573,7 +2656,7 @@ class StageGrid:
     cells: [(i, j, x, y, vloer_z)] in vaste volgorde; alle cel-lijsten (analyse, kleuren, heatmap) volgen
     deze volgorde. areas: [(naam, [celindex])] voor de dekking per gebied. sig: identiteit van het raster."""
 
-    def __init__(self, stage, zones=(), dxf_name="Speelvlak (DXF)", res=GRID_RES):
+    def __init__(self, stage, zones=(), dxf_name="Speelvlak", res=GRID_RES):
         x0, y0, x1, y1 = stage.bbox
         found = {}
         cells = []
@@ -3061,11 +3144,11 @@ def _tri_angle(pc, tri):
     return emax / max(dmin, 1e-6)
 
 
-def camera_view_geometry(stage, analysis, cam_index, w, h, context=True):
+def camera_view_geometry(stage, analysis, cam_index, w, h, context=True, dots=True):
     """Wat de camera ziet, in pixels van een w x h viewport (echte lensvervorming), in één keer.
     -> (dots [(x, y, kleur)], polylijnen speelvlak, polylijnen obstakels, obstakelvlakken [(x0,y0,x1,y1,x2,y2)],
         polylijnen context)"""
-    return run_steps(camera_view_steps(stage, analysis, cam_index, w, h, context))
+    return run_steps(camera_view_steps(stage, analysis, cam_index, w, h, context, dots=dots))
 
 
 def run_steps(gen):
@@ -3739,23 +3822,74 @@ def _pdf_str(s):
     return b"(" + b + b")"
 
 
+PDF_TEXT = "#1B1F24"         # tekst (wit papier, Graphite-accenten)
+PDF_MUTED = "#677180"        # bijschriften
+PDF_ACCENT = "#3A4048"       # accent: grijs (lijn onder de kop, kopregels van tabellen)
+PDF_FILL = "#E6E9ED"         # kopregel van een tabel
+PDF_ROW = "#F4F5F7"          # om-en-om regels
+PDF_LINE = "#D8DCE1"         # randen
+PDF_DARK = "#0E1012"         # donker vlak (operator view: monitorwand)
+PDF_MARGIN = 28.0
+PDF_FOOT_Y = 586.0           # basislijn van de voettekst (A4 liggend, 595 hoog)
+PDF_CONTENT_BOTTOM = 572.0   # inhoud blijft hierboven (lijn van de voet op 576)
+
+# Breedtes van Helvetica en Helvetica-Bold (Adobe AFM, 1/1000 em) voor tekens 32..126
+_HELV = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278] + [556] * 10 + [
+    278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556,
+    278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334,
+    260, 334, 584]
+_HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278] + [556] * 10 + [
+    333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556,
+    333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389,
+    280, 389, 584]
+_HELV_EXTRA = {"°": 400, "–": 556, "—": 1000, "•": 350, "×": 584, "…": 1000, "²": 333, "³": 333}
+_HELV_ACCENT = str.maketrans("áàäâéèëêíìïîóòöôúùüûçñÁÀÄÂÉÈËÊÍÌÏÎÓÒÖÔÚÙÜÛÇÑ", "aaaaeeeeiiiioooouuuucnAAAAEEEEIIIIOOOOUUUUCN")
+
+
+def _pdf_info_str(s):
+    """Tekst voor de documentgegevens (titel, auteur): UTF-16 met BOM, zodat ook '–' en 'ë' goed staan."""
+    return b"<FEFF" + str(s).encode("utf-16-be").hex().upper().encode("ascii") + b">"
+
+
 def text_width(s, size, bold=False):
-    """Benadering Helvetica-breedte (voldoende voor uitlijnen)."""
-    w = 0.0
-    for ch in str(s):
-        if ch in "il.,:;|'!":
-            w += 0.26
-        elif ch in "fjtrI() -":
-            w += 0.34
-        elif ch in "mwMW":
-            w += 0.85
-        elif ch.isupper() or ch.isdigit() is False and ch in "%&@":
-            w += 0.68
-        elif ch.isdigit():
-            w += 0.556
-        else:
-            w += 0.52
-    return w * size * (1.05 if bold else 1.0)
+    """Breedte van een tekst in Helvetica (of -Bold) in punten."""
+    s = str(s)
+    for k, v in _PDF_SUBST.items():
+        s = s.replace(k, v)
+    tab = _HELV_B if bold else _HELV
+    w = 0
+    for ch in s.translate(_HELV_ACCENT):
+        o = ord(ch)
+        w += tab[o - 32] if 32 <= o <= 126 else _HELV_EXTRA.get(ch, 556)
+    return w * size / 1000.0
+
+
+def pdf_fit(s, size, maxw, bold=False):
+    """Tekst inkorten met '…' tot hij in maxw punten past."""
+    s = str(s)
+    if text_width(s, size, bold) <= maxw:
+        return s
+    while s and text_width(s + "…", size, bold) > maxw:
+        s = s[:-1]
+    return s.rstrip() + "…"
+
+
+def pdf_wrap(s, size, maxw, bold=False):
+    """Tekst over regels verdelen (op woorden; harde regeleinden blijven) -> [regels]."""
+    out = []
+    for para in str(s).split("\n"):
+        line = ""
+        for word in para.split():
+            test = (line + " " + word).strip()
+            if line and text_width(test, size, bold) > maxw:
+                out.append(line)
+                line = word
+            else:
+                line = test
+        out.append(line)
+    return out
 
 
 class PdfWriter:
@@ -3853,7 +3987,26 @@ class PdfWriter:
                     cx + k, y - r, cx + r, y - k, cx + r, y,
                     "B" if (fill and stroke) else ("f" if fill else "S")))
 
-    def text(self, x, y, s, size=9.0, bold=False, col="#1E2A38", align="left"):
+    def rrect(self, x, y, w, h, r, fill=None, stroke=None, lw=0.8):
+        """Rechthoek met afgeronde hoeken (straal r)."""
+        r = max(0.0, min(r, w / 2.0, h / 2.0))
+        k = 0.5523 * r
+        if fill:
+            self.fill_color(fill)
+        if stroke:
+            self.stroke_color(stroke)
+            self._o("%.2f w 1 j" % lw)
+        Y = self._Y
+        x1, y1 = x + w, y + h
+        self._o("%.2f %.2f m %.2f %.2f l %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f l %.2f %.2f %.2f %.2f %.2f %.2f c "
+                "%.2f %.2f l %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f l %.2f %.2f %.2f %.2f %.2f %.2f c h %s" % (
+                    x + r, Y(y), x1 - r, Y(y), x1 - r + k, Y(y), x1, Y(y + r - k), x1, Y(y + r),
+                    x1, Y(y1 - r), x1, Y(y1 - r + k), x1 - r + k, Y(y1), x1 - r, Y(y1),
+                    x + r, Y(y1), x + r - k, Y(y1), x, Y(y1 - r + k), x, Y(y1 - r),
+                    x, Y(y + r), x, Y(y + r - k), x + r - k, Y(y), x + r, Y(y),
+                    "B" if (fill and stroke) else ("f" if fill else "S")))
+
+    def text(self, x, y, s, size=9.0, bold=False, col=PDF_TEXT, align="left"):
         if align != "left":
             tw = text_width(s, size, bold)
             x = x - tw if align == "right" else x - tw / 2.0
@@ -3867,7 +4020,7 @@ class PdfWriter:
     def clip_end(self):
         self._o("Q")
 
-    def save(self, path):
+    def save(self, path, title="", author=""):
         objs = []
 
         def add(b):
@@ -3890,7 +4043,12 @@ class PdfWriter:
         objs[cat_id - 1] = ("<< /Type /Catalog /Pages %d 0 R >>" % pages_id).encode("ascii")
         objs[pages_id - 1] = ("<< /Type /Pages /Kids [%s] /Count %d >>"
                               % (" ".join("%d 0 R" % p for p in page_ids), len(page_ids))).encode("ascii")
-        info_id = add(b"<< /Producer " + _pdf_str(APP_NAME + " " + VERSION) + b" >>")
+        meta = b"<< /Producer " + _pdf_info_str(APP_NAME + " " + VERSION) + b" /Creator " + _pdf_info_str(CREDIT)
+        if title:
+            meta += b" /Title " + _pdf_info_str(title)
+        if author:
+            meta += b" /Author " + _pdf_info_str(author)
+        info_id = add(meta + b" >>")
         out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
         offsets = []
         for i, b in enumerate(objs):
@@ -3928,7 +4086,7 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
     def P(x, y):
         return ox + (x - x0) * s, oy + (y1 - y) * s
 
-    pdf.rect(bx, by, bw, bh, fill="#FFFFFF", stroke="#DDE3EA", lw=0.6)
+    pdf.rect(bx, by, bw, bh, fill="#FFFFFF", stroke=PDF_LINE, lw=0.6)
     pdf.clip_begin(bx, by, bw, bh)
     for rx0, ry0, rx1, ry1, col in heat_runs(analysis.grid, analysis.colors(mode, sel)):
         a = P(rx0, ry1)
@@ -3956,7 +4114,7 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
     for o in analysis.obstacles:
         pdf.polygon([P(x, y) for x, y in o.corners()], fill=OBST_FILL, stroke=OBST_LINE, lw=0.8)
         c = P(o.x, o.y)
-        pdf.text(c[0], c[1] + 3, o.name, 6.5, False, "#1E2A38", "center")
+        pdf.text(c[0], c[1] + 3, o.name, 6.5, False, PDF_TEXT, "center")
     if mode == "shared":
         gaps = analysis.gaps()
         for rx0, ry0, rx1, ry1, col in heat_runs(analysis.grid, ["g" if gp else "-" for gp in gaps]):
@@ -3974,13 +4132,20 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
             pdf.line(c[0], c[1], c[0] + dx * 14, c[1] - dy * 14, g["color"], 1.6)
             pdf.circle(c[0], c[1], 4.2, fill=g["color"], stroke="#FFFFFF", lw=1.0)
             pdf.text(c[0] + 7, c[1] - 6, g["name"], 8.0, True, g["color"])
+    people = []
+    for p, infos in getattr(pdf, "persons", ()):
+        seen = [infos[i] for i in cam_idx if i in infos and infos[i]["frame"] != "uit"]
+        best = max(seen, key=lambda inf: inf["px"] or 0.0) if seen else (infos.get(cam_idx[0]) if cam_idx else None)
+        people.append((p, best))
+    if people:
+        _pdf_persons_plan(pdf, P, s, people)
     pdf.clip_end()
     # schaalbalk
     m = 5.0 if (x1 - x0) > 20 else 2.0
     sx0, sy0 = bx + 10, by + bh - 12
-    pdf.line(sx0, sy0, sx0 + m * s, sy0, "#1E2A38", 1.2)
-    pdf.line(sx0, sy0 - 3, sx0, sy0 + 3, "#1E2A38", 1.0)
-    pdf.line(sx0 + m * s, sy0 - 3, sx0 + m * s, sy0 + 3, "#1E2A38", 1.0)
+    pdf.line(sx0, sy0, sx0 + m * s, sy0, PDF_TEXT, 1.2)
+    pdf.line(sx0, sy0 - 3, sx0, sy0 + 3, PDF_TEXT, 1.0)
+    pdf.line(sx0 + m * s, sy0 - 3, sx0 + m * s, sy0 + 3, PDF_TEXT, 1.0)
     pdf.text(sx0 + m * s + 5, sy0 + 3, tx("scale_m", m), 7.5)
 
 
@@ -3995,7 +4160,7 @@ def _pdf_ortho(pdf, box, stage, analysis, view, cam_index=None):
         return bx + x, by + y
 
     mp = scene["map"]
-    pdf.rect(bx, by, bw, bh, fill="#FFFFFF", stroke="#DDE3EA", lw=0.6)
+    pdf.rect(bx, by, bw, bh, fill="#FFFFFF", stroke=PDF_LINE, lw=0.6)
     pdf.clip_begin(bx, by, bw, bh)
     ctx = stage.ctx_view_chains if getattr(pdf, "context", True) else []
     for chains, col, lw in ((ctx, PLAN_CTX_LINE, 0.2), (stage.view_chains, ORTHO_LINE, 0.25),
@@ -4013,7 +4178,7 @@ def _pdf_ortho(pdf, box, stage, analysis, view, cam_index=None):
             if len(pl) >= 4:
                 polys.append(pl)
         pdf.polylines(polys, col, lw)
-    for z, col, txt in ((scene["floor"], "#6B7A90", tx("ortho_floor", fmt(scene["floor"], 2))),
+    for z, col, txt in ((scene["floor"], PDF_MUTED, tx("ortho_floor", fmt(scene["floor"], 2))),
                         (scene["target"], ORTHO_TARGET, tx("ortho_target", fmt(scene["target"], 2)))):
         _x, y = P(0.0, z)
         pdf.line(bx, y, bx + bw, y, col, 0.6)
@@ -4056,33 +4221,319 @@ def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True)
         pdf.text(x + 18, y, text, 8.5)
         y += 13
     if mode == "shared":
-        pdf.rect(x, y - 8, 12, 9, fill="#FFFFFF", stroke="#DDE3EA", lw=0.4)
+        pdf.rect(x, y - 8, 12, 9, fill="#FFFFFF", stroke=PDF_LINE, lw=0.4)
         _pdf_hatch(pdf, x, y - 8, 12, 9, GAP_COLOR, 2.5)
         pdf.text(x + 18, y, tx("lg_gap", round(OVERLAP_MIN[0])), 8.5)
         y += 13
     if mode == "overlap":
-        pdf.text(x, y, tx("lg_usable", round(OVERLAP_MIN[0])), 7.5, False, "#6B7A90")
+        pdf.text(x, y, tx("lg_usable", round(OVERLAP_MIN[0])), 7.5, False, PDF_MUTED)
         y += 10
     if not footnote:
         return y
     y += 4
-    pdf.text(x, y, tx("lg_note1", fmt(target_h, 2, "m")), 7.5, False, "#6B7A90")
-    pdf.text(x, y + 10, tx("lg_note2", res_label), 7.5, False, "#6B7A90")
-    pdf.text(x, y + 20, tx("lg_note3"), 7.5, False, "#6B7A90")
+    pdf.text(x, y, tx("lg_note1", fmt(target_h, 2, "m")), 7.5, False, PDF_MUTED)
+    pdf.text(x, y + 10, tx("lg_note2", res_label), 7.5, False, PDF_MUTED)
+    pdf.text(x, y + 20, tx("lg_note3"), 7.5, False, PDF_MUTED)
     return y + 30
 
 
-def _pdf_header(pdf, title, subtitle, project, page_no, page_total):
+PDF_PARTS = [("howto", "Hoe lees je dit"), ("setup", "Opstelling"), ("multicam", "Multicam"),
+             ("cameras", "Camerapagina's"), ("fm", "Follow-Me-instellingen"), ("operator", "Operator view"),
+             ("persons", "Personen")]
+PDF_PART_KEYS = [k for k, _lab in PDF_PARTS]
+INFO_KEYS = ("venue", "client", "showdate", "note")
+
+
+def project_info(d=None):
+    """Projectgegevens voor het voorblad en de kop (Show = de projectnaam staat apart) -> nette dict.
+    revision = getal >= 1 (in de PDF als 'v3'); de rest is vrije tekst."""
+    d = d if isinstance(d, dict) else {}
+    out = {k: str(d.get(k, "") or "") for k in INFO_KEYS}
+    try:
+        out["revision"] = max(1, int(d.get("revision", 1)))
+    except (TypeError, ValueError):
+        out["revision"] = 1
+    return out
+
+
+def pdf_parts(d=None):
+    """Welke onderdelen in de PDF komen -> {sleutel: bool}; ontbrekend = aan."""
+    d = d if isinstance(d, dict) else {}
+    return {k: bool(d.get(k, True)) for k in PDF_PART_KEYS}
+
+
+def pdf_file_name(show, revision):
+    """Voorgestelde bestandsnaam: '<Show> - Lensstudie v<N>.pdf' (tekens die Windows niet wil eruit)."""
+    show = re.sub(r'[<>:"/\\|?*]', "", (show or "").strip()) or tx("pdf_doc")
+    return "%s - %s %s.pdf" % (show, tx("pdf_doc"), tx("rev", revision))
+
+
+def pdf_head_line(info):
+    """Tweede regel van de kop: Venue · Klant · vN (lege velden weg)."""
+    return "  •  ".join(v for v in (info.get("venue", "").strip(), info.get("client", "").strip(),
+                                    tx("rev", info.get("revision", 1))) if v)
+
+
+def _pdf_logo(pdf, x, y, size, line=PDF_TEXT, tile=None):
+    """Het logo als vectortekening (camera met 3 x 3 punten), linksboven op (x, y), size x size punten."""
+    k = size / 24.0
+    lw = 1.9 * k
+    for col, prim in logo_prims(line, tile):
+        kind = prim[0]
+        if kind == "rf":
+            pdf.rrect(x + prim[1] * k, y + prim[2] * k, prim[3] * k, prim[4] * k, prim[5] * k, fill=col)
+        elif kind == "r":
+            pdf.rrect(x + prim[1] * k, y + prim[2] * k, prim[3] * k, prim[4] * k, prim[5] * k, stroke=col, lw=lw)
+        elif kind == "pl":
+            pts = [(x + px * k, y + py * k) for px, py in prim[1]]
+            pdf._o("1 J 1 j")
+            pdf.polygon(pts, stroke=col, lw=lw, close=False)
+        elif kind == "d":
+            pdf.circle(x + prim[1] * k, y + prim[2] * k, prim[3] * k, fill=col)
+
+
+def _pdf_header(pdf, title, subtitle, show, info):
+    """Kop van elke pagina behalve het voorblad: logo, titel + ondertitel links; Show en Venue · Klant · vN rechts."""
     w = pdf.cur["w"]
-    pdf.rect(0, 0, w, 46, fill="#1E2A38")
-    pdf.rect(0, 46, w, 3, fill="#1F7AE0")
-    pdf.text(28, 22, title, 15, True, "#FFFFFF")
-    pdf.text(28, 37, subtitle, 8.5, False, "#B9C4D3")
-    pdf.text(w - 28, 22, project, 10, True, "#FFFFFF", "right")
-    pdf.text(w - 28, 37, "%s  •  %s %s" % (datetime.date.today().strftime("%d-%m-%Y"), APP_NAME, VERSION),
-             8.0, False, "#B9C4D3", "right")
-    h = pdf.cur["h"]
-    pdf.text(w - 28, h - 14, tx("page_of", page_no, page_total), 7.5, False, "#6B7A90", "right")
+    _pdf_logo(pdf, PDF_MARGIN, 15, 24)
+    right_w = 300.0
+    pdf.text(PDF_MARGIN + 32, 30, pdf_fit(title, 15, w - 2 * PDF_MARGIN - 32 - right_w - 10, True), 15, True)
+    pdf.text(PDF_MARGIN + 32, 44, pdf_fit(subtitle, 8.5, w - 2 * PDF_MARGIN - 32 - right_w - 10), 8.5, False,
+             PDF_MUTED)
+    pdf.text(w - PDF_MARGIN, 30, pdf_fit(show, 11, right_w, True), 11, True, PDF_TEXT, "right")
+    pdf.text(w - PDF_MARGIN, 44, pdf_fit(pdf_head_line(info), 8.5, right_w), 8.5, False, PDF_MUTED, "right")
+    pdf.line(PDF_MARGIN, 53, w - PDF_MARGIN, 53, PDF_ACCENT, 1.2)
+
+
+def _pdf_footer(pdf, page_no, page_total, export_date):
+    """Voet: maker · exportdatum · pagina x / y en programmaversie."""
+    w = pdf.cur["w"]
+    pdf.line(PDF_MARGIN, 576, w - PDF_MARGIN, 576, PDF_LINE, 0.6)
+    pdf.text(PDF_MARGIN, PDF_FOOT_Y, CREDIT, 7.5, False, PDF_MUTED)
+    pdf.text(w / 2.0, PDF_FOOT_Y, tx("ft_export", export_date), 7.5, False, PDF_MUTED, "center")
+    pdf.text(w - PDF_MARGIN, PDF_FOOT_Y, "%s  •  %s %s" % (tx("page_of", page_no, page_total), APP_NAME, VERSION),
+             7.5, False, PDF_MUTED, "right")
+
+
+def _pdf_section(pdf, x, y, title, maxw):
+    """Tussenkop met een korte grijze streep ervoor -> y onder de kop."""
+    pdf.rect(x, y - 9, 3, 11, fill=PDF_ACCENT)
+    pdf.text(x + 9, y, pdf_fit(title, 11, maxw - 9, True), 11, True)
+    return y + 16
+
+
+def _pdf_para(pdf, x, y, text, maxw, size=9.0, col=PDF_TEXT, bold=False):
+    """Tekst over regels verdeeld -> y onder de laatste regel."""
+    for line in pdf_wrap(text, size, maxw, bold):
+        pdf.text(x, y, line, size, bold, col)
+        y += size * 1.38
+    return y
+
+
+def _pdf_cover(pdf, show, info, author, export_date, analysis):
+    """Voorblad: logo, 'Lensstudie', Show, de ingevulde projectgegevens, opmerking en wie het programma maakte."""
+    w = pdf.cur["w"]
+    x0 = 56.0
+    pdf.rect(0, 0, w, 6, fill=PDF_ACCENT)
+    _pdf_logo(pdf, x0, 60, 64)
+    pdf.text(x0, 160, tx("pdf_doc").upper(), 12, True, PDF_MUTED)
+    y = 196
+    lines = pdf_wrap(show, 30, w - 2 * x0, True)[:2]
+    for line in lines:
+        pdf.text(x0, y, pdf_fit(line, 30, w - 2 * x0, True), 30, True)
+        y += 36
+    pdf.text(x0, y - 8, tx("subtitle_model", CAMERA_MODEL), 11, False, PDF_MUTED)
+    y += 18
+    pdf.line(x0, y, w - x0, y, PDF_LINE, 0.8)
+    y += 26
+    lenses = []
+    for c in analysis.cameras:
+        if c.lens not in lenses:
+            lenses.append(c.lens)
+    fields = [(tx("cv_venue"), info.get("venue", "")), (tx("cv_client"), info.get("client", "")),
+              (tx("cv_date"), info.get("showdate", "")), (tx("cv_author"), author),
+              (tx("cv_rev"), tx("rev", info.get("revision", 1))), (tx("cv_export"), export_date),
+              (tx("cv_cams"), "%d  (%s)" % (len(analysis.cameras), ", ".join(lenses)) if analysis.cameras else "")]
+    fields = [(k, str(v).strip()) for k, v in fields if str(v).strip()]
+    colw = (w - 2 * x0) / 3.0
+    for i, (lab, val) in enumerate(fields):
+        cx = x0 + (i % 3) * colw
+        cy = y + (i // 3) * 44
+        pdf.text(cx, cy, lab, 8.5, False, PDF_MUTED)
+        pdf.text(cx, cy + 16, pdf_fit(val, 12.5, colw - 14, True), 12.5, True)
+    y += ((len(fields) + 2) // 3) * 44 + 6
+    note = info.get("note", "").strip()
+    if note:
+        lines = pdf_wrap(note, 10, w - 2 * x0 - 28)
+        lines = lines[:max(1, int((520 - y - 34) // 14))]
+        bh = 30 + 14 * len(lines)
+        pdf.rrect(x0, y, w - 2 * x0, bh, 6, fill=PDF_ROW)
+        pdf.text(x0 + 14, y + 17, tx("cv_note"), 8.5, False, PDF_MUTED)
+        yy = y + 32
+        for line in lines:
+            pdf.text(x0 + 14, yy, line, 10)
+            yy += 14
+    pdf.line(x0, 548, w - x0, 548, PDF_LINE, 0.8)
+    pdf.text(x0, 566, "%s  •  %s" % (tx("cv_made", APP_NAME, VERSION), CREDIT), 9, False, PDF_MUTED)
+
+
+def _pdf_howto(pdf, analysis, multi, with_fm):
+    """Pagina 'Hoe lees je dit': px/m, kleuren met de grenzen van deze export, geblokkeerd, gat, multicam,
+    camerabeeld, Follow-Me-instellingen en de vaste waarden van dit project."""
+    lx, rx, cw = PDF_MARGIN, 440.0, 374.0
+    y = _pdf_section(pdf, lx, 80, tx("hw_pxm_h"), cw)
+    y = _pdf_para(pdf, lx, y, tx("hw_pxm1"), cw)
+    y = _pdf_para(pdf, lx, y, tx("hw_pxm2"), cw)
+    good = quality_thresholds()[1]
+    ex = tx("hw_pxm_ex", fmt(good, 0), fmt(good, 0), fmt(good * PERSON_HEIGHT, 0))
+    lines = pdf_wrap(ex, 9, cw - 20)
+    pdf.rrect(lx, y - 2, cw, 10 + 12.4 * len(lines), 5, fill=PDF_ROW)
+    yy = y + 10
+    for line in lines:
+        pdf.text(lx + 10, yy, line, 9, False, PDF_TEXT)
+        yy += 12.4
+    y = yy + 16
+    y = _pdf_section(pdf, lx, y, tx("hw_col_h"), cw)
+    for col, text in legend_items("selected"):
+        pdf.rect(lx, y - 8, 14, 10, fill=col)
+        pdf.text(lx + 22, y, pdf_fit(text, 8.8, cw - 22), 8.8)
+        y += 14
+    y += 12
+    y = _pdf_section(pdf, lx, y, tx("hw_blk_h"), cw)
+    pdf.rect(lx, y - 8, 14, 10, fill=COLOR_BLOCKED)
+    y = _pdf_para(pdf, lx + 22, y, tx("hw_blk1"), cw - 22)
+    # rechterkolom
+    y = _pdf_section(pdf, rx, 80, tx("hw_cam_h"), cw)
+    for k in ("hw_cam1", "hw_cam2", "hw_cam3", "hw_cam4"):
+        y = _pdf_para(pdf, rx, y, tx(k), cw)
+    y += 12
+    if multi:
+        y = _pdf_section(pdf, rx, y, tx("hw_mc_h"), cw)
+        y = _pdf_para(pdf, rx, y, tx("hw_mc1"), cw)
+        y = _pdf_para(pdf, rx, y, tx("hw_mc2"), cw)
+        y += 6
+        pdf.rect(rx, y - 8, 14, 10, fill="#FFFFFF", stroke=PDF_LINE, lw=0.4)
+        _pdf_hatch(pdf, rx, y - 8, 14, 10, GAP_COLOR, 2.5)
+        pdf.text(rx + 22, y, tx("hw_gap_h"), 9, True)
+        y = _pdf_para(pdf, rx + 22, y + 13, tx("hw_gap1", round(OVERLAP_MIN[0])), cw - 22)
+        y += 12
+    if with_fm:
+        y = _pdf_section(pdf, rx, y, tx("hw_fm_h"), cw)
+        y = _pdf_para(pdf, rx, y, tx("hw_fm1"), cw)
+        y += 12
+    y = _pdf_section(pdf, rx, y, tx("hw_prj_h"), cw)
+    rows = [(tx("hw_prj_model"), CAMERA_MODEL),
+            (tx("hw_prj_target"), tx("hw_prj_target_v", fmt(analysis.target_h, 2, "m"))),
+            (tx("hw_prj_res"), analysis.res_label),
+            (tx("hw_prj_grid"), fmt(analysis.grid.res if analysis.grid is not None else GRID_RES, 2, "m"))]
+    if multi:
+        rows.append((tx("hw_prj_overlap"), "%s px/m" % fmt(analysis.overlap_min, 0)))
+    for i, (k, v) in enumerate(rows):
+        if i % 2 == 0:
+            pdf.rect(rx - 4, y - 10, cw + 4, 14, fill=PDF_ROW)
+        pdf.text(rx, y, k, 8.5, False, PDF_MUTED)
+        pdf.text(rx + 150, y, pdf_fit(v, 8.5, cw - 150, True), 8.5, True)
+        y += 14
+
+
+def fm_values(cam):
+    """De waarden voor Follow-Me van één camera -> dict (positie, rotatie, beeldhoek zonder vervorming, Mirror/Flip)."""
+    rx, ry, rz = pose_to_fm(cam)
+    hf, vf = fm_fov(cam.lens_obj())
+    return {"x": cam.x, "y": cam.y, "z": cam.z, "rx": rx, "ry": ry, "rz": rz, "hfov": hf, "vfov": vf,
+            "mirror": bool(cam.flip), "flip": bool(cam.flip), "lens": cam.lens}
+
+
+def fm_rows(cam):
+    """Follow-Me-blok voor de waardenlijst van een camerapagina -> [(label, waarde)]."""
+    v = fm_values(cam)
+    onoff = lambda b: tx("on") if b else tx("off")
+    return [(tx("v_fm_pos"), "%s / %s / %s" % (fmt(v["x"], 2), fmt(v["y"], 2), fmt(v["z"], 2))),
+            (tx("v_fm_rot"), "%s / %s / %s" % (fmt(v["rx"], 2), fmt(v["ry"], 2), fmt(v["rz"], 2))),
+            (tx("v_fm_fov"), "%s / %s" % (fmt(v["hfov"], 2, "°"), fmt(v["vfov"], 2, "°"))),
+            (tx("v_fm_mf"), "%s / %s" % (onoff(v["mirror"]), onoff(v["flip"])))]
+
+
+def _pdf_fm_sheet(pdf, analysis):
+    """Eén tabel met de Follow-Me-waarden van alle camera's."""
+    onoff = lambda b: tx("on") if b else tx("off")
+    cols = [(tx("col_camera"), 128, "l"), (tx("col_lens"), 52, "l"), (tx("fm_xp"), 62, "r"), (tx("fm_yp"), 62, "r"),
+            (tx("fm_zp"), 62, "r"), (tx("fm_xr"), 62, "r"), (tx("fm_yr"), 62, "r"), (tx("fm_zr"), 62, "r"),
+            (tx("fm_hfov"), 56, "r"), (tx("fm_vfov"), 56, "r"), (tx("fm_mirror"), 60, "c"), (tx("fm_flip"), 60, "c")]
+    x = PDF_MARGIN
+    ty = 84
+    total_w = sum(c[1] for c in cols)
+    pdf.rect(x, ty - 13, total_w, 19, fill=PDF_ACCENT)
+    cx = x
+    for lab, cw, al in cols:
+        ax = cx + 6 if al == "l" else (cx + cw - 6 if al == "r" else cx + cw / 2.0)
+        pdf.text(ax, ty, lab, 8.5, True, "#FFFFFF", {"l": "left", "r": "right", "c": "center"}[al])
+        cx += cw
+    y = ty + 20
+    for i, cam in enumerate(analysis.cameras):
+        if y > PDF_CONTENT_BOTTOM - 60:
+            break
+        v = fm_values(cam)
+        if i % 2 == 0:
+            pdf.rect(x, y - 12, total_w, 18, fill=PDF_ROW)
+        vals = [cam.name, cam.lens, fmt(v["x"], 2), fmt(v["y"], 2), fmt(v["z"], 2), fmt(v["rx"], 2),
+                fmt(v["ry"], 2), fmt(v["rz"], 2), fmt(v["hfov"], 2, "°"), fmt(v["vfov"], 2, "°"),
+                onoff(v["mirror"]), onoff(v["flip"])]
+        cx = x
+        for k, ((_lab, cw, al), val) in enumerate(zip(cols, vals)):
+            if k == 0:
+                pdf.circle(cx + 9, y - 3, 3.2, fill=cam.color)
+                pdf.text(cx + 17, y, pdf_fit(val, 9, cw - 20, True), 9, True)
+            else:
+                ax = cx + 6 if al == "l" else (cx + cw - 6 if al == "r" else cx + cw / 2.0)
+                pdf.text(ax, y, val, 9, k >= 2, PDF_TEXT, {"l": "left", "r": "right", "c": "center"}[al])
+            cx += cw
+        y += 18
+    pdf.line(x, y - 6, x + total_w, y - 6, PDF_LINE, 0.6)
+    y += 14
+    for k in ("fm_note1", "fm_note2"):
+        pdf.text(x, y, tx(k), 8.5, False, PDF_MUTED)
+        y += 13
+    pdf.text(x, y, "%s: %s" % (tx("hw_prj_res"), analysis.res_label), 8.5, False, PDF_MUTED)
+
+
+def _pdf_persons_view(pdf, pc, people, vx, vy, vw, vh, small=False):
+    """Personen als figuur in een camerabeeld (people = [(persoon, z0, info)]), met naam en lengte in pixels."""
+    sx, sy = vw / float(pc.W), vh / float(pc.H)
+    pdf.clip_begin(vx, vy, vw, vh)
+    labels = []
+    for p, z0, info in people:
+        polys = person_polys_camera(p, z0, pc, sx, sy, vx, vy, info)
+        drawn = False
+        for flat, col in polys:
+            xs, ys = flat[0::2], flat[1::2]
+            if max(xs) < vx or min(xs) > vx + vw or max(ys) < vy or min(ys) > vy + vh:
+                continue
+            pdf.polygon(list(zip(xs, ys)), fill=col, stroke=_shade(col, 0.55), lw=0.25)
+            drawn = True
+        top = pc.project(p.x, p.y, z0 + p.h)
+        if drawn and top is not None:
+            labels.append((vx + top[0] * sx, vy + top[1] * sy - 3, p.name, person_label(info, short=True)))
+    size = 5.5 if small else 6.5
+    for x, y, name, lab in labels:
+        for dy, txt in ((-size - 1.5, name), (0.0, lab)):
+            pdf.text(x + 0.5, y + dy + 0.5, txt, size, True, "#000000", "center")
+            pdf.text(x, y + dy, txt, size, True, "#FFFFFF", "center")
+    pdf.clip_end()
+
+
+def _pdf_persons_plan(pdf, P, s, people):
+    """Personen op een plattegrond: rondje in de kwaliteitskleur, kijkrichting, naam en lengte in pixels.
+    people = [(persoon, info of None)]."""
+    for p, info in people:
+        c = P(p.x, p.y)
+        r = max(2.6, PERSON_R * s)
+        col = PERSON_OUT if info is None else (PERSON_HIDDEN if info["state"] == "verborgen" else info["color"])
+        _ex, ey = shape_axes(p)
+        pdf.line(c[0], c[1], c[0] + ey[0] * r * 2.0, c[1] - ey[1] * r * 2.0, PERSON_EDGE, 0.9)
+        pdf.circle(c[0], c[1], r, fill=col, stroke=PERSON_EDGE, lw=0.6)
+        txt = p.name if info is None else "%s  %s" % (p.name, person_label(info, short=True))
+        pdf.text(c[0] + r + 2.5, c[1] + 2.5, txt, 6.5, False, PDF_TEXT)
 
 
 def person_px(pxm):
@@ -4181,154 +4632,277 @@ def overview_mode(analysis):
     return "off"
 
 
-def _pdf_camera_view(pdf, stage, analysis, ci, vx, vy, vw, vh):
+def _pdf_camera_view(pdf, stage, analysis, ci, vx, vy, vw, vh, dots=True, people=None):
+    """Camerabeeld (donker, met lensvervorming) in rechthoek vx, vy, vw, vh. dots=False: zonder heatmap-punten
+    (operator view). people = [(persoon, z0, info)]: personen als figuur erin."""
     pdf.rect(vx, vy, vw, vh, fill="#101820")
-    dots, polys, opolys, fills, cpolys = camera_view_geometry(stage, analysis, ci, vw, vh, getattr(pdf, "context", True))
+    dts, polys, opolys, fills, cpolys = camera_view_geometry(stage, analysis, ci, vw, vh,
+                                                              getattr(pdf, "context", True), dots=dots)
     pdf.clip_begin(vx, vy, vw, vh)
     for t in fills:
         pdf.polygon([(vx + t[0], vy + t[1]), (vx + t[2], vy + t[3]), (vx + t[4], vy + t[5])], fill=VIEW_OBST_FILL)
-    for px, py, col in dots:
+    for px, py, col in dts:
         pdf.rect(vx + px - 1.4, vy + py - 1.4, 2.8, 2.8, fill=col)
     shift = lambda pls: [[vx + v if k % 2 == 0 else vy + v for k, v in enumerate(pl)] for pl in pls]
     pdf.polylines(shift(cpolys), VIEW_CTX_LINE, 0.25)
     pdf.polylines(shift(polys), "#E8EDF3", 0.35)
     pdf.polylines(shift(opolys), "#A9B4C2", 0.45)
     pdf.clip_end()
-    pdf.line(vx + vw / 2 - 6, vy + vh / 2, vx + vw / 2 + 6, vy + vh / 2, "#FFFFFF", 0.6)
-    pdf.line(vx + vw / 2, vy + vh / 2 - 6, vx + vw / 2, vy + vh / 2 + 6, "#FFFFFF", 0.6)
+    if people:
+        _pdf_persons_view(pdf, PosedCamera(analysis.cameras[ci], analysis.res), people, vx, vy, vw, vh,
+                          small=vw < 300)
+    arm = max(4.0, min(8.0, vh / 40.0))
+    pdf.line(vx + vw / 2 - arm, vy + vh / 2, vx + vw / 2 + arm, vy + vh / 2, "#FFFFFF", 0.6)
+    pdf.line(vx + vw / 2, vy + vh / 2 - arm, vx + vw / 2, vy + vh / 2 + arm, "#FFFFFF", 0.6)
 
 
-def export_pdf(path, project, stage, analysis, context=True, zones=()):
-    """Overzicht, opstelling, (multicam-pagina), daarna één pagina per camera. De analyse moet compleet zijn.
-    context: zaal en rig meetekenen (zoals het vinkje Context). zones: gebieden die met omtrek (en naam als
-    pdf_name) op de plattegronden komen; leeg = geen gebieden tonen."""
+def _pdf_operator(pdf, stage, analysis, idxs, people_by_cam):
+    """Operator view: de monitoren van idxs naast elkaar op een donkere wand (Passend, zonder heatmap-punten)."""
+    x0, y0, w, h = PDF_MARGIN, 64.0, 842.0 - 2 * PDF_MARGIN, PDF_CONTENT_BOTTOM - 64.0
+    pdf.rrect(x0, y0, w, h, 6, fill=PDF_DARK)
+    n = max(1, len(idxs))
+    pad, gap, head = 16.0, 12.0, 16.0
+    rw, rh = analysis.res
+    best = None
+    for cols in ([n] if n <= 3 else range(2, n + 1)):          # tot 3 monitoren altijd naast elkaar
+        rows = (n + cols - 1) // cols
+        mw = min((w - 2 * pad - gap * (cols - 1)) / cols,
+                 ((h - 2 * pad - (rows - 1) * gap) / rows - head) * rw / float(rh))
+        if best is None or mw > best[0]:
+            best = (mw, cols, rows)
+    mw, cols, rows = best
+    mh = mw * rh / float(rw)
+    tot_w = cols * mw + (cols - 1) * gap
+    tot_h = rows * (mh + head) + (rows - 1) * gap
+    bx = x0 + (w - tot_w) / 2.0
+    by = y0 + (h - tot_h) / 2.0
+    for k, ci in enumerate(idxs):
+        cam = analysis.cameras[ci]
+        vx = bx + (k % cols) * (mw + gap)
+        vy = by + (k // cols) * (mh + head + gap) + head
+        pdf.text(vx, vy - 5, pdf_fit(tx("op_mon", k + 1, cam.name, cam.lens), 8.5, mw, True), 8.5, True, "#FFFFFF")
+        _pdf_camera_view(pdf, stage, analysis, ci, vx, vy, mw, mh, dots=False, people=people_by_cam.get(ci))
+        pdf.rect(vx, vy, mw, mh, stroke="#3A4656", lw=0.6)
+
+
+def _pdf_value_table(pdf, x, y, rows, width, step, label_w=132):
+    """Waardenlijst (label grijs, waarde vet) met om-en-om regels -> y onder de lijst."""
+    size = 8.0 if step >= 13 else 7.2
+    for i, (k, v) in enumerate(rows):
+        if k is None:
+            y += step * 0.5
+            continue
+        if i % 2 == 0:
+            pdf.rect(x - 4, y - step + 5, width, step, fill=PDF_ROW)
+        pdf.text(x, y, pdf_fit(k, size, label_w - 4), size, False, PDF_MUTED)
+        pdf.text(x + label_w, y, pdf_fit(v, size, width - label_w - 6, True), size, True)
+        y += step
+    return y
+
+
+def _pdf_person_table(pdf, x, y, people, width, max_rows):
+    """Tabel personen op een camerapagina: naam, lengte, px in beeld, zicht -> y onder de tabel."""
+    cols = [(tx("ps_name"), 0.0), (tx("ps_len"), 0.36), (tx("ps_px"), 0.52), (tx("ps_state"), 0.68)]
+    pdf.rect(x - 4, y - 10, width, 14, fill=PDF_FILL)
+    for lab, f in cols:
+        pdf.text(x + f * width, y, lab, 7.5, True)
+    y += 13
+    shown = people[:max_rows]
+    for i, (p, _z0, info) in enumerate(shown):
+        if i % 2 == 1:
+            pdf.rect(x - 4, y - 9, width, 12, fill=PDF_ROW)
+        px = "–" if info["px"] is None or info["frame"] == "uit" else "%d px" % round(info["px"])
+        vals = [p.name, fmt(p.h, 2, "m"), px, info["state"]]
+        pdf.circle(x - 0.5, y - 2.6, 2.2, fill=PERSON_HIDDEN if info["state"] == "verborgen" else info["color"])
+        for k, ((_lab, f), v) in enumerate(zip(cols, vals)):
+            nxt = cols[k + 1][1] if k + 1 < len(cols) else 1.0
+            pdf.text(x + f * width + (4 if k == 0 else 0), y, pdf_fit(v, 7.2, (nxt - f) * width - 6, k == 2), 7.2,
+                     k == 2)
+        y += 12
+    if len(people) > len(shown):
+        pdf.text(x, y, tx("ps_more", len(people) - len(shown)), 7.2, False, PDF_MUTED)
+        y += 12
+    return y
+
+
+def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None, parts=None, persons=(),
+               author="", occ=None, export_date=None):
+    """Het PDF-pakket: voorblad, (hoe lees je dit), overzicht, (opstelling), (multicam), (per camera),
+    (Follow-Me-instellingen), (operator view). De analyse moet compleet zijn.
+    project = Show (projectnaam); info = projectgegevens (project_info); parts = onderdelen aan/uit (pdf_parts);
+    persons = [(persoon, z0)] (staan op de vloer z0); occ = OccIndex voor hun zichtlijn (None = zelf maken).
+    context: zaal en rig meetekenen. zones: gebieden met omtrek (en naam als pdf_name) op de plattegronden.
+    -> lijst met paginatitels (in volgorde)."""
+    info = project_info(info)
+    parts = pdf_parts(parts)
+    show = (project or "").strip() or tx("pdf_doc")
+    export_date = export_date or datetime.date.today().strftime("%d-%m-%Y")
     pdf = PdfWriter()
     pdf.context = context
     pdf.zones = list(zones)
-    n_cam = len(analysis.cameras)
     multi = analysis.multicam and len(analysis.group) > 0
-    total = 2 + (1 if multi else 0) + n_cam
-    page = 1
-    # ---------------- overzicht ----------------
-    pdf.new_page()
-    _pdf_header(pdf, tx("ov_title"), tx("subtitle_model", CAMERA_MODEL),
-                project, page, total)
-    om = overview_mode(analysis)
-    _pdf_plan(pdf, (28, 64, 520, 440), stage, analysis, om, 0 if om == "selected" else None)
-    x = 566
-    if om == "off":
-        pdf.text(x, 74, tx("ov_setup"), 9.5, True)
-        pdf.text(x, 88, tx("ov_setup1"), 8.0, False, "#6B7A90")
-        pdf.text(x, 98, tx("ov_setup2"), 8.0, False, "#6B7A90")
-        y = 116
-    else:
-        y = _pdf_legend(pdf, x, 74, om, analysis.res_label, analysis.target_h)
-    if analysis.obstacles or stage.obst_tris:
-        nb = len(analysis.obstacles)
-        pdf.text(x, y + 4, tx("ov_obst", tx("n_block" if nb == 1 else "n_blocks", nb),
-                              len(stage.obst_layers) + len(stage.obst_blocks)), 8.0)
-        y += 14
-    if multi:
-        gs = analysis.group_stats
-        pdf.text(x, y + 6, tx("ov_shared", fmt(gs["shared"], 1, "%")), 9.5, True)
-    # samenvattingstabel
-    ty = 520
-    cols = [(28, tx("col_camera")), (150, tx("col_lens")), (215, tx("col_hv")), (300, tx("col_pos")),
-            (445, tx("col_pantilt")), (530, tx("col_cover")), (600, tx("col_pxm")), (700, tx("col_person"))]
-    pdf.rect(28, ty - 12, 786, 16, fill="#EEF2F7")
-    for cx, lab in cols:
-        pdf.text(cx + 4, ty, lab, 8.0, True)
-    yy = ty + 14
-    for ci, cam in enumerate(analysis.cameras):
-        if yy > 580:
-            break
-        st = analysis.stats[ci]
-        lens = cam.lens_obj()
-        vals = [cam.name, lens.name,
-                "%s x %s" % (fmt(lens.hfov, 0, "°"), fmt(lens.vfov, 0, "°")),
-                "%s / %s / %s" % (fmt(cam.x, 1), fmt(cam.y, 1), fmt(cam.z, 1)),
-                "%s / %s" % (fmt(cam.pan, 0, "°"), fmt(cam.tilt, 0, "°")),
-                fmt(st["coverage"], 0, "%"),
-                "%s – %s" % (fmt(st.get("pxm_min"), 0), fmt(st.get("pxm_max"), 0)),
-                tx("range_px", fmt(person_px(st.get("pxm_min")), 0), fmt(person_px(st.get("pxm_max")), 0))]
-        pdf.circle(31, yy - 3, 3, fill=cam.color)
-        for (cx, _), v in zip(cols, vals):
-            pdf.text(cx + (10 if cx == 28 else 4), yy, v, 8.0, cx == 28)
-        yy += 12
-    # ---------------- opstelling: aanzichten ----------------
-    page += 1
-    pdf.new_page()
-    _pdf_header(pdf, tx("st_title"), tx("st_sub"),
-                project, page, total)
-    pdf.text(28, 70, tx("st_front"), 9.5, True)
-    _pdf_ortho(pdf, (28, 76, 386, 230), stage, analysis, "front")
-    pdf.text(428, 70, tx("st_side"), 9.5, True)
-    _pdf_ortho(pdf, (428, 76, 386, 230), stage, analysis, "side")
-    pdf.text(28, 330, tx("st_top"), 9.5, True)
-    _pdf_plan(pdf, (28, 336, 786, 232), stage, analysis, "off", None)
-    # ---------------- multicam ----------------
-    if multi:
-        page += 1
-        pdf.new_page()
-        _pdf_header(pdf, tx("mc_title"), tx("mc_sub", len(analysis.group)),
-                    project, page, total)
+    n_cam = len(analysis.cameras)
+    # personen: per camera hoe ze in beeld komen
+    persons = list(persons) if parts["persons"] else []
+    if persons and occ is None and obstacle_signature(stage, analysis.obstacles) is not None:
+        occ = OccIndex(occluder_triangles(stage, analysis.obstacles))
+    pinfo = {}
+    for pi, (p, z0) in enumerate(persons):
+        for ci, cam in enumerate(analysis.cameras):
+            pinfo[(pi, ci)] = person_in_camera(p, z0, cam, analysis.res, occ)
+    people_by_cam = {ci: [(p, z0, pinfo[(pi, ci)]) for pi, (p, z0) in enumerate(persons)] for ci in range(n_cam)}
+    pdf.persons = [(p, {ci: pinfo[(pi, ci)] for ci in range(n_cam)}) for pi, (p, _z0) in enumerate(persons)]
+
+    def page_overview():
+        om = overview_mode(analysis)
+        _pdf_plan(pdf, (28, 64, 520, 440), stage, analysis, om, 0 if om == "selected" else None)
+        x = 566
+        if om == "off":
+            pdf.text(x, 74, tx("ov_setup"), 9.5, True)
+            pdf.text(x, 88, tx("ov_setup1"), 8.0, False, PDF_MUTED)
+            pdf.text(x, 98, tx("ov_setup2"), 8.0, False, PDF_MUTED)
+            y = 116
+        else:
+            y = _pdf_legend(pdf, x, 74, om, analysis.res_label, analysis.target_h)
+        if analysis.obstacles or stage.obst_tris:
+            nb = len(analysis.obstacles)
+            pdf.text(x, y + 4, tx("ov_obst", tx("n_block" if nb == 1 else "n_blocks", nb),
+                                  len(stage.obst_layers) + len(stage.obst_blocks)), 8.0)
+            y += 14
+        if multi:
+            gs = analysis.group_stats
+            pdf.text(x, y + 6, tx("ov_shared", fmt(gs["shared"], 1, "%")), 9.5, True)
+        ty = 520
+        cols = [(28, tx("col_camera")), (150, tx("col_lens")), (215, tx("col_hv")), (300, tx("col_pos")),
+                (445, tx("col_pantilt")), (530, tx("col_cover")), (600, tx("col_pxm")), (700, tx("col_person"))]
+        pdf.rect(28, ty - 12, 786, 16, fill=PDF_FILL)
+        for cx, lab in cols:
+            pdf.text(cx + 4, ty, lab, 8.0, True)
+        yy = ty + 14
+        for ci, cam in enumerate(analysis.cameras):
+            if yy > PDF_CONTENT_BOTTOM - 2:
+                break
+            st = analysis.stats[ci]
+            lens = cam.lens_obj()
+            vals = [cam.name, lens.name,
+                    "%s x %s" % (fmt(lens.hfov, 0, "°"), fmt(lens.vfov, 0, "°")),
+                    "%s / %s / %s" % (fmt(cam.x, 1), fmt(cam.y, 1), fmt(cam.z, 1)),
+                    "%s / %s" % (fmt(cam.pan, 0, "°"), fmt(cam.tilt, 0, "°")),
+                    fmt(st["coverage"], 0, "%"),
+                    "%s – %s" % (fmt(st.get("pxm_min"), 0), fmt(st.get("pxm_max"), 0)),
+                    tx("range_px", fmt(person_px(st.get("pxm_min")), 0), fmt(person_px(st.get("pxm_max")), 0))]
+            pdf.circle(31, yy - 3, 3, fill=cam.color)
+            for (cx, _), v in zip(cols, vals):
+                pdf.text(cx + (10 if cx == 28 else 4), yy, pdf_fit(v, 8.0, 110, cx == 28) if cx == 28 else v, 8.0,
+                         cx == 28)
+            yy += 12
+
+    def page_setup():
+        pdf.text(28, 70, tx("st_front"), 9.5, True)
+        _pdf_ortho(pdf, (28, 76, 386, 230), stage, analysis, "front")
+        pdf.text(428, 70, tx("st_side"), 9.5, True)
+        _pdf_ortho(pdf, (428, 76, 386, 230), stage, analysis, "side")
+        pdf.text(28, 330, tx("st_top"), 9.5, True)
+        _pdf_plan(pdf, (28, 336, 786, 232), stage, analysis, "off", None)
+
+    def page_multicam():
         pdf.text(28, 70, tx("mc_shared"), 9.5, True)
         _pdf_plan(pdf, (28, 76, 380, 250), stage, analysis, "shared", None)
         pdf.text(434, 70, tx("mc_overlap"), 9.5, True)
         _pdf_plan(pdf, (434, 76, 380, 250), stage, analysis, "overlap", None)
         heads, rows, totals = multicam_table(analysis)
         ty = 352
-        colw = min(130.0, 560.0 / max(1, len(heads)))
-        pdf.rect(28, ty - 12, 560, 16, fill="#EEF2F7")
+        colw = min(130.0, 440.0 / max(1, len(heads)))
+        pdf.rect(28, ty - 12, 560, 16, fill=PDF_FILL)
         pdf.text(32, ty, tx("col_camera"), 8.0, True)
         for k, (hname, i) in enumerate(zip(heads, analysis.group)):
             pdf.circle(150 + k * colw, ty - 3, 3, fill=analysis.cameras[i].color)
-            pdf.text(156 + k * colw, ty, hname, 8.0, True)
+            pdf.text(156 + k * colw, ty, pdf_fit(hname, 8.0, colw - 10, True), 8.0, True)
         ty += 15
         for r, (label, vals) in enumerate(rows):
             if r % 2 == 0:
-                pdf.rect(28, ty - 10, 560, 14, fill="#F3F6FA")
-            pdf.text(32, ty, label, 8.0, False, "#6B7A90")
+                pdf.rect(28, ty - 10, 560, 14, fill=PDF_ROW)
+            pdf.text(32, ty, label, 8.0, False, PDF_MUTED)
             for k, v in enumerate(vals):
-                pdf.text(150 + k * colw, ty, v, 8.0, True)
+                pdf.text(150 + k * colw, ty, pdf_fit(v, 8.0, colw - 4, True), 8.0, True)
             ty += 14
         ty += 10
         pdf.text(28, ty, tx("mc_group"), 9.5, True)
         ty += 14
         for label, v in totals:
-            pdf.text(32, ty, label, 8.0, False, "#6B7A90")
+            if ty > PDF_CONTENT_BOTTOM - 2:
+                break
+            pdf.text(32, ty, pdf_fit(label, 8.0, 222), 8.0, False, PDF_MUTED)
             pdf.text(260, ty, v, 8.0, True)
             ty += 14
         y = _pdf_legend(pdf, 620, 344, "shared", analysis.res_label, analysis.target_h, tx("lg_shared"),
                         footnote=False)
         _pdf_legend(pdf, 620, y + 6, "overlap", analysis.res_label, analysis.target_h, tx("lg_overlap"))
-    # ---------------- pagina per camera ----------------
-    for ci, cam in enumerate(analysis.cameras):
-        page += 1
-        pdf.new_page()
-        lens = cam.lens_obj()
-        _pdf_header(pdf, cam.name, tx("cp_sub", CAMERA_MODEL, lens.name), project, page, total)
+
+    def page_camera(ci):
+        cam = analysis.cameras[ci]
         vw, vh = 480.0, 270.0
         vx, vy = 28.0, 76.0
         pdf.text(vx, vy - 6, tx("cp_view"), 9.5, True)
-        _pdf_camera_view(pdf, stage, analysis, ci, vx, vy, vw, vh)
+        _pdf_camera_view(pdf, stage, analysis, ci, vx, vy, vw, vh, people=people_by_cam.get(ci))
         pdf.text(vx, 366, tx("cp_plan"), 9.5, True)
         _pdf_plan(pdf, (vx, 372, 236, 200), stage, analysis, "selected", ci, ci)
         pdf.text(vx + 244, 366, tx("cp_side"), 9.5, True)
         _pdf_ortho(pdf, (vx + 244, 372, 236, 200), stage, analysis, "camside", ci)
-        tx_ = 530
-        pdf.text(tx_, 70, tx("cp_values"), 11, True)
-        ty = 90
-        rows = camera_value_rows(cam, analysis.stats[ci], analysis)
-        step = 15.0 if len(rows) <= 22 else max(11.0, 330.0 / len(rows))
-        for i, (k, v) in enumerate(rows):
-            if i % 2 == 0:
-                pdf.rect(tx_ - 4, ty - step + 5, 288, step, fill="#F3F6FA")
-            pdf.text(tx_, ty, k[:34], 8.0 if step >= 13 else 7.2, False, "#6B7A90")
-            pdf.text(tx_ + 132, ty, v, 8.0 if step >= 13 else 7.2, True)
-            ty += step
-        _pdf_legend(pdf, tx_, ty + 14, "selected", analysis.res_label, analysis.target_h, footnote=len(rows) <= 22)
-    pdf.save(path)
+        x = 530
+        pdf.text(x, 70, tx("cp_values"), 11, True)
+        rows = camera_value_rows(cam, analysis.stats[ci], analysis) + [(None, None)] + fm_rows(cam)
+        people = people_by_cam.get(ci) or []
+        legend_h = 22 + 13 * len(legend_items("selected"))
+        ppl_rows = min(len(people), 8)
+        ppl_h = (34 + 12 * ppl_rows + (12 if len(people) > ppl_rows else 0)) if people else 0
+        avail = PDF_CONTENT_BOTTOM - 90 - legend_h - ppl_h
+        step = max(10.0, min(15.0, avail / max(1, len(rows) - 0.5)))
+        y = _pdf_value_table(pdf, x, 90, rows, 288, step)
+        if people:
+            pdf.text(x, y + 8, tx("ps_title"), 9.5, True)
+            y = _pdf_person_table(pdf, x, y + 24, people, 288, ppl_rows)
+        _pdf_legend(pdf, x, y + 12, "selected", analysis.res_label, analysis.target_h, footnote=False)
+
+    pages = [("cover", None, None, None)]
+    if parts["howto"]:
+        pages.append((tx("hw_title"), tx("hw_sub"), lambda: _pdf_howto(pdf, analysis, multi, parts["fm"]), "howto"))
+    pages.append((tx("ov_title"), tx("subtitle_model", CAMERA_MODEL), page_overview, "overview"))
+    if parts["setup"]:
+        pages.append((tx("st_title"), tx("st_sub"), page_setup, "setup"))
+    if multi and parts["multicam"]:
+        pages.append((tx("mc_title"), tx("mc_sub", len(analysis.group)), page_multicam, "multicam"))
+    if parts["cameras"]:
+        for ci, cam in enumerate(analysis.cameras):
+            pages.append((cam.name, tx("cp_sub", CAMERA_MODEL, cam.lens_obj().name),
+                          (lambda ci=ci: page_camera(ci)), "camera"))
+    if parts["fm"]:
+        pages.append((tx("fm_title"), tx("fm_sub"), lambda: _pdf_fm_sheet(pdf, analysis), "fm"))
+    if parts["operator"] and n_cam:
+        if multi:
+            groups = [(tx("op_group"), list(analysis.group))]
+            rest = [i for i in range(n_cam) if i not in analysis.group]
+            if rest:
+                groups.append((tx("op_rest"), rest))
+        else:
+            groups = [(tx("op_all"), list(range(n_cam)))]
+        for label, idxs in groups:
+            pages.append((tx("op_title"), tx("op_sub", label),
+                          (lambda idxs=idxs: _pdf_operator(pdf, stage, analysis, idxs, people_by_cam)), "operator"))
+    total = len(pages)
+    titles = []
+    for no, (title, sub, fn, kind) in enumerate(pages, start=1):
+        pdf.new_page()
+        if title == "cover":
+            _pdf_cover(pdf, show, info, author, export_date, analysis)
+            titles.append(("cover", tx("pdf_doc")))
+            continue
+        _pdf_header(pdf, title, sub, show, info)
+        fn()
+        _pdf_footer(pdf, no, total, export_date)
+        titles.append((kind, title))
+    pdf.save(path, title="%s – %s %s" % (show, tx("pdf_doc"), tx("rev", info["revision"])), author=author)
+    return titles
 
 
 # ===========================================================================
@@ -4892,7 +5466,7 @@ def load_stage(path, unit=None, progress=None, obst_layers=(), obst_blocks=(), f
 
 def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, obstacles=(),
                     obst_layers=(), obst_blocks=(), multicam=False, floor_layers=(), floor_blocks=(), zones=(),
-                    context=True, floor_max=None, zones_pdf=True, persons=()):
+                    context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None):
     return {
         "app": APP_NAME,
         "version": VERSION,
@@ -4914,6 +5488,8 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "floor_max": floor_max,
         "zones_pdf": bool(zones_pdf),
         "persons": [p.to_dict() for p in persons],
+        "info": project_info(info),
+        "pdf_parts": pdf_parts(parts),
     }
 
 
@@ -4955,6 +5531,8 @@ def project_from_dict(data):
         "floor_max": _num_or_none(data.get("floor_max")),
         "zones_pdf": bool(data.get("zones_pdf", True)),
         "persons": [Person.from_dict(p) for p in data.get("persons", []) if isinstance(p, dict)],
+        "info": project_info(data.get("info")),              # v0.028; oud bestand: revisie 1, rest leeg
+        "pdf_parts": pdf_parts(data.get("pdf_parts")),       # v0.028; oud bestand: alles aan
     }
 
 
@@ -6128,6 +6706,8 @@ class App:
         self.sightline = Sightline()
         self._occ_job = None
         self._settings_win = None
+        self._export_win = None
+        self._pdf_pages = []
         self._layers_win = None
         self._keep_view = False
         self.dxf_path = ""
@@ -6347,24 +6927,63 @@ class App:
         self.btn_floor = ttk.Button(unit_row, text="DXF-indeling…", style="Compact.TButton",
                                     command=self.show_layers)
         self.btn_floor.pack(side="left", fill="x", expand=True, padx=(8, 0))
-        rows = [("Projectnaam", ttk.Entry(st, textvariable=self.var_project, width=22)),
-                ("DXF-eenheid  •  DXF-indeling", unit_row),
+        # projectgegevens (voorblad en kop van de PDF, v0.028)
+        self.var_venue = tk.StringVar(value="")
+        self.var_client = tk.StringVar(value="")
+        self.var_showdate = tk.StringVar(value="")
+        self.var_rev = tk.StringVar(value="1")
+        self.pdf_parts = pdf_parts()
+        info = ttk.Frame(st, style="Inner.TFrame")
+        info.grid(row=0, column=0, sticky="ew")
+        info.columnconfigure(0, weight=3)
+        info.columnconfigure(1, weight=1)
+        self.lbl_info_head = ttk.Label(info, text="Projectgegevens", style="Value.TLabel")
+        self.lbl_info_head.grid(row=0, column=0, columnspan=2, sticky="w")
+        self.ent_show = ttk.Entry(info, textvariable=self.var_project, width=22)
+        self.ent_venue = ttk.Entry(info, textvariable=self.var_venue, width=22)
+        self.ent_client = ttk.Entry(info, textvariable=self.var_client, width=22)
+        self.ent_showdate = ttk.Entry(info, textvariable=self.var_showdate, width=14)
+        self.ent_rev = ttk.Entry(info, textvariable=self.var_rev, width=5)
+        r = 1
+        for lab, w in (("Show", self.ent_show), ("Venue", self.ent_venue), ("Klant", self.ent_client)):
+            ttk.Label(info, text=lab, style="Muted.TLabel").grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            w.grid(row=r + 1, column=0, columnspan=2, sticky="ew")
+            r += 2
+        ttk.Label(info, text="Showdatum", style="Muted.TLabel").grid(row=r, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(info, text="Revisie (v)", style="Muted.TLabel").grid(row=r, column=1, sticky="w", padx=(8, 0),
+                                                                      pady=(4, 0))
+        self.ent_showdate.grid(row=r + 1, column=0, sticky="ew")
+        self.ent_rev.grid(row=r + 1, column=1, sticky="ew", padx=(8, 0))
+        self._bind_nudge(self.ent_rev, self._nudge_rev)
+        ttk.Label(info, text="Opmerking (op het voorblad)", style="Muted.TLabel").grid(row=r + 2, column=0, columnspan=2,
+                                                                                      sticky="w", pady=(4, 0))
+        self.txt_note = self._themed(tk.Text(info, height=3, width=22, wrap="word", relief="flat", borderwidth=0,
+                                             highlightthickness=1, padx=4, pady=3, font=(FONT_FAMILY, 9),
+                                             undo=True),
+                                     background="field", foreground="text", insertbackground="text",
+                                     highlightbackground="border", highlightcolor="focus",
+                                     selectbackground="sel", selectforeground="text")
+        self.txt_note.grid(row=r + 3, column=0, columnspan=2, sticky="ew")
+        self.lbl_calc_head = ttk.Label(st, text="Berekening", style="Value.TLabel")
+        self.lbl_calc_head.grid(row=1, column=0, sticky="w", pady=(12, 0))
+        rows = [("DXF-eenheid  •  DXF-indeling", unit_row),
                 ("Doelhoogte boven podium (m)", ttk.Entry(st, textvariable=self.var_target, width=22)),
                 ("Beeldresolutie Follow-Me", ttk.Combobox(st, textvariable=self.var_res,
                                                           values=list(RESOLUTIONS.keys()),
                                                           state="readonly", width=20))]
         for r, (lab, w) in enumerate(rows, start=1):
-            ttk.Label(st, text=lab, style="Muted.TLabel").grid(row=r * 2 - 1, column=0, sticky="w", pady=(6, 0))
-            w.grid(row=r * 2, column=0, sticky="ew")
+            ttk.Label(st, text=lab, style="Muted.TLabel").grid(row=r * 2, column=0, sticky="w", pady=(4, 0))
+            w.grid(row=r * 2 + 1, column=0, sticky="ew")
         st.columnconfigure(0, weight=1)
-        self.ent_target = rows[2][1]
+        self.ent_target = rows[1][1]
+        self.cmb_res = rows[2][1]
         self.ent_target.bind("<Return>", lambda e: self._target_changed())
         self.ent_target.bind("<FocusOut>", lambda e: self._target_changed())
         self._bind_nudge(self.ent_target, self._nudge_target)
         self.ent_target.bind("<KeyRelease>", lambda e: self._target_changed(500) if e.keysym not in NAV_KEYS else None,
                              add="+")
         cmb_unit.bind("<<ComboboxSelected>>", lambda e: self.on_unit_change())
-        rows[3][1].bind("<<ComboboxSelected>>", lambda e: self.invalidate("analysis"))
+        rows[2][1].bind("<<ComboboxSelected>>", lambda e: self.invalidate("analysis"))
         self.nb_left.bind("<<NotebookTabChanged>>", lambda e: self._on_left_tab())
 
         # --- midden: plattegrond ---
@@ -7063,6 +7682,7 @@ class App:
         self.areas.refresh()
         self.persons.refresh()
         self.var_project.set(os.path.splitext(os.path.basename(path))[0])
+        self.set_project_info(None)                      # nieuw project: revisie 1, rest leeg, alle onderdelen aan
         self.project_path = ""
         self.load_dxf(path, None, None)
 
@@ -7177,7 +7797,8 @@ class App:
                                self.var_res.get(), self.heat_mode(), self.cameras, self.obstacles,
                                self.obst_layers, self.obst_blocks, self.var_multicam.get(),
                                self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
-                               self.floor_max, self.var_zones_pdf.get(), self.persons.items)
+                               self.floor_max, self.var_zones_pdf.get(), self.persons.items,
+                               self.project_info(), self.pdf_parts)
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, indent=2, ensure_ascii=False)
@@ -7214,6 +7835,7 @@ class App:
         self.settings["last_dir"] = os.path.dirname(path)
         save_settings(self.settings)
         self.var_project.set(proj["project"])
+        self.set_project_info(proj["info"], proj["pdf_parts"])
         self.var_target.set(fmt(proj["target_h"], 2))
         self.var_res.set(proj["resolution"])
         self.var_multicam.set(proj["multicam"])
@@ -7473,6 +8095,34 @@ class App:
         if self.analysis is None or abs(self.target_h() - self.analysis.target_h) > 1e-9:
             self.invalidate("analysis", delay=delay)
 
+    # ------------------------------------------------------------- projectgegevens (v0.028)
+    def revision(self):
+        """Revisienummer uit het veld (getal >= 1; ongeldig = 1)."""
+        try:
+            return max(1, int(round(parse_num(self.var_rev.get()))))
+        except ValueError:
+            return 1
+
+    def _nudge_rev(self, direction, big):
+        self.var_rev.set(str(max(1, self.revision() + direction * (10 if big else 1))))
+
+    def project_info(self):
+        """Projectgegevens zoals ze in het bestand en de PDF komen (Show = var_project, apart)."""
+        return project_info({"venue": self.var_venue.get().strip(), "client": self.var_client.get().strip(),
+                             "showdate": self.var_showdate.get().strip(), "revision": self.revision(),
+                             "note": self.txt_note.get("1.0", "end-1c").strip()})
+
+    def set_project_info(self, info, parts=None):
+        info = project_info(info)
+        self.var_venue.set(info["venue"])
+        self.var_client.set(info["client"])
+        self.var_showdate.set(info["showdate"])
+        self.var_rev.set(str(info["revision"]))
+        self.txt_note.delete("1.0", "end")
+        self.txt_note.insert("1.0", info["note"])
+        self.txt_note.edit_reset()
+        self.pdf_parts = pdf_parts(parts)
+
     def _nudge_target(self, direction, big):
         v = max(0.0, min(5.0, self.target_h() + direction * (0.5 if big else 0.1)))
         self.var_target.set(fmt(v, 2))
@@ -7491,12 +8141,9 @@ class App:
         self.apply_props(reload=False)
 
     def dxf_heat_name(self):
-        st = self.stage
-        names = (st.floor_layers + st.floor_blocks) if st is not None else []
-        if not names:
-            return "Speelvlak (DXF)"
-        first = names[0] if len(names[0]) <= 18 else names[0][:17] + "…"
-        return first + (" +%d" % (len(names) - 1) if len(names) > 1 else "")
+        """Naam van het speelvlak uit de DXF in de dekkingslijsten (v0.028: altijd 'Speelvlak', niet meer de eerste
+        laag + '+n')."""
+        return "Speelvlak"
 
     def current_grid(self, coarse=False):
         """Heatmap-raster: DXF-heatmap + getekende gebieden (opnieuw gemaakt als die veranderen).
@@ -9127,8 +9774,14 @@ class App:
                                                                                      pady=(10, 3))
         ttk.Combobox(inner, textvariable=var_theme, values=[THEME_NAMES["dark"], THEME_NAMES["light"]],
                      state="readonly", width=8).grid(row=7, column=1, sticky="e", padx=(16, 0), pady=(10, 3))
+        var_author = tk.StringVar(master=win, value=self.author())
+        win._var_author = var_author
+        ttk.Label(inner, text="Auteur (voorblad van de PDF)", style="Muted.TLabel").grid(row=8, column=0, sticky="w",
+                                                                                       pady=3)
+        win._ent_author = ttk.Entry(inner, textvariable=var_author, width=18)
+        win._ent_author.grid(row=8, column=1, sticky="e", padx=(16, 0), pady=3)
         about = ttk.Frame(inner, style="Inner.TFrame")
-        about.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        about.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(14, 0))
         ttk.Label(about, text="Over", style="Head.TLabel").pack(anchor="w")
         ttk.Label(about, text="%s %s" % (APP_NAME, VERSION), style="Card.TLabel").pack(anchor="w")
         ttk.Label(about, text=CREDIT, style="Card.TLabel").pack(anchor="w")
@@ -9138,7 +9791,7 @@ class App:
         win._btn_updates.pack(anchor="w", pady=(8, 0))
         win._about = about
         bf = ttk.Frame(inner, style="Inner.TFrame")
-        bf.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        bf.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(12, 0))
 
         def defaults():
             for v, val in zip(vars_, list(DEFAULT_THRESHOLDS) + [DEFAULT_OVERLAP_MIN]):
@@ -9157,6 +9810,7 @@ class App:
             self.settings["quality"] = list(set_quality_thresholds(vals[:3]))
             OVERLAP_MIN[0] = vals[3]
             self.settings["overlap_min"] = vals[3]
+            self.settings["author"] = var_author.get().strip()
             save_settings(self.settings)
             win.destroy()
             want = "light" if var_theme.get() == THEME_NAMES["light"] else "dark"
@@ -9235,7 +9889,76 @@ class App:
         self.lbl_occ.configure(text=text.replace("Zichtlijn met obstakels: ", "Zichtlijn: "), foreground=col)
 
     # ------------------------------------------------------------- PDF
+    def author(self):
+        """Auteur op het voorblad (Instellingen; standaard de maker van het programma)."""
+        a = self.settings.get("author")
+        return DEFAULT_AUTHOR if a is None else str(a)
+
     def export_pdf(self):
+        """Venster 'PDF exporteren': samenvatting van de projectgegevens + vinkjes per onderdeel (per project
+        onthouden). Exporteren vraagt daarna de bestandsnaam (run_export_pdf)."""
+        if self.stage is None or self.analysis is None:
+            return
+        if not self.cameras:
+            messagebox.showinfo(APP_NAME, "Voeg eerst minimaal één camera toe.")
+            return
+        if self._export_win is not None and self._export_win.winfo_exists():
+            self._export_win.lift()
+            return
+        win = tk.Toplevel(self.root)
+        self._export_win = win
+        win.title("PDF exporteren – %s" % APP_NAME)
+        self._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(self.root)
+        set_window_icon(win)
+        outer, inner = self._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        ttk.Label(inner, text="PDF exporteren", style="Head.TLabel").pack(anchor="w")
+        info = self.project_info()
+        show = self.var_project.get().strip() or tx("pdf_doc")
+        win._lbl_sum = ttk.Label(inner, text="%s  •  %s" % (show, pdf_head_line(info)), style="Value.TLabel",
+                                 wraplength=self.S(560))
+        win._lbl_sum.pack(anchor="w", pady=(6, 0))
+        row = ttk.Frame(inner, style="Inner.TFrame")
+        row.pack(fill="x", pady=(2, 8))
+        ttk.Label(row, text="Show, venue, klant, revisie en opmerking: aanpassen in Project.",
+                  style="Muted.TLabel").pack(side="left")
+        win._btn_project = ttk.Button(row, text="Project", style="Compact.TButton", width=0,
+                                      command=lambda: (win.destroy(), self.show_section(4)))
+        win._btn_project.pack(side="right", padx=(8, 0))
+        ttk.Label(inner, text="Altijd: voorblad en overzicht. Verder:", style="Muted.TLabel").pack(anchor="w")
+        win._vars = {}
+        win._chks = {}
+        has = {"multicam": bool(self.var_multicam.get()) and len(self.analysis.group) > 0,
+               "persons": bool(self.persons.items)}
+        for key, lab in PDF_PARTS:
+            v = tk.BooleanVar(master=win, value=self.pdf_parts.get(key, True))
+            win._vars[key] = v
+            note = {"multicam": "  (multicam staat uit)", "persons": "  (geen personen)"}.get(key, "") \
+                if not has.get(key, True) else ""
+            c = ttk.Checkbutton(inner, text=lab + note, variable=v, style="Card.TCheckbutton")
+            c.pack(anchor="w", pady=1)
+            if not has.get(key, True):
+                c.state(["disabled"])
+            win._chks[key] = c
+        bf = ttk.Frame(inner, style="Inner.TFrame")
+        bf.pack(fill="x", pady=(12, 0))
+
+        def go():
+            self.pdf_parts = pdf_parts({k: v.get() for k, v in win._vars.items()})
+            win.destroy()
+            self.run_export_pdf()
+
+        win._btn_go = ttk.Button(bf, text="Exporteren…", style="Accent.TButton", command=go)
+        win._btn_go.pack(side="right")
+        ttk.Button(bf, text="Annuleren", style="Soft.TButton", command=win.destroy).pack(side="right", padx=(0, 8))
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.bind("<Return>", lambda e: go())
+        win._go = go
+
+    def run_export_pdf(self):
+        """Bestandsnaam vragen en het PDF-pakket maken (met de onderdelen uit self.pdf_parts)."""
         if self.stage is None or self.analysis is None:
             return
         self.apply_props()
@@ -9246,10 +9969,11 @@ class App:
             messagebox.showinfo(APP_NAME, "Voeg eerst minimaal één camera toe.")
             return
         self.finish_occlusion()
-        project = self.var_project.get().strip() or "Lens study"
+        project = self.var_project.get().strip()
+        info = self.project_info()
         path = filedialog.asksaveasfilename(title="PDF exporteren", defaultextension=".pdf",
                                             initialdir=self.settings.get("last_dir", ""),
-                                            initialfile="%s - Lens study.pdf" % project,
+                                            initialfile=pdf_file_name(project, info["revision"]),
                                             filetypes=[("PDF", "*.pdf")])
         if not path:
             return
@@ -9258,8 +9982,12 @@ class App:
         self.root.update_idletasks()
         try:
             self.areas.apply()
-            export_pdf(path, project, self.stage, self.analysis, self.var_context.get(),
-                       self.zones if self.var_zones_pdf.get() else ())
+            self.persons.apply()
+            persons = [(p, self.person_floor(p)[0]) for p in self.persons.items]
+            occ = self._person_occ() if persons else None
+            self._pdf_pages = export_pdf(path, project, self.stage, self.analysis, self.var_context.get(),
+                                         self.zones if self.var_zones_pdf.get() else (), info, self.pdf_parts,
+                                         persons, self.author(), occ)
         except OSError as exc:
             self.root.configure(cursor="")
             messagebox.showerror(APP_NAME, "PDF opslaan mislukt:\n%s\n\nIs het bestand nog open in een PDF-lezer?"
@@ -9669,6 +10397,17 @@ PDF_KEYS_BASE = ["subtitle_model", "ov_title", "ov_setup", "ov_setup1", "ov_setu
                  "v_profile", "v_fov", "v_res", "v_flip", "v_pos", "v_ptr", "v_height", "v_aim", "v_aim_dist",
                  "v_aim_img", "v_aim_pxm", "v_cover_area", "v_cover_total", "v_blocked", "v_near", "v_far",
                  "v_near_img", "v_far_img", "v_pxm", "v_person", "v_worst"]
+# Teksten van het PDF-pakket (v0.028) die in een PDF met alle onderdelen, een persoon en multicam staan
+PDF_KEYS_PKG = ["cv_venue", "cv_client", "cv_date", "cv_author", "cv_rev", "cv_export", "cv_note",
+                "cv_cams", "cv_made", "ft_export", "hw_title", "hw_sub", "hw_pxm_h", "hw_pxm1", "hw_pxm2", "hw_pxm_ex",
+                "hw_col_h", "hw_blk_h", "hw_blk1", "hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_cam_h",
+                "hw_cam1", "hw_cam2", "hw_cam3", "hw_cam4", "hw_fm_h", "hw_fm1", "hw_prj_h", "hw_prj_target",
+                "hw_prj_target_v", "hw_prj_res", "hw_prj_model", "hw_prj_overlap", "hw_prj_grid", "fm_title", "fm_sub",
+                "fm_xp", "fm_yp", "fm_zp", "fm_xr", "fm_yr", "fm_zr", "fm_hfov", "fm_vfov", "fm_mirror", "fm_flip",
+                "fm_note1", "fm_note2", "v_fm_pos", "v_fm_rot", "v_fm_fov", "v_fm_mf", "ps_title", "ps_name", "ps_len",
+                "ps_px", "ps_state", "op_title", "op_sub", "op_mon"]
+# Alleen met multicam aan (hoe lees je dit: gat, gedeeld/overlap, overlapgrens; operator: groep)
+PDF_KEYS_PKG_MC = ["hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_prj_overlap"]
 # Alleen in het overzicht als er 2 of meer camera's zijn (met 1 camera staat daar de heatmap)
 PDF_KEYS_MULTI_CAM = ["ov_setup", "ov_setup1", "ov_setup2"]
 # Extra teksten in een PDF met multicam aan
@@ -9688,6 +10427,12 @@ def load_expectations(fmls):
         return data if isinstance(data, dict) else {"fout": "geen object"}
     except (OSError, ValueError) as exc:
         return {"fout": str(exc)}
+
+
+def pdf_plain(txt):
+    """Alle teksten uit de (uitgepakte) PDF-streams achter elkaar, met een spatie ertussen: een tekst die over
+    regels is verdeeld staat er dan weer in één stuk in (zoals _pdf_key_bytes hem zoekt)."""
+    return b" ".join(re.findall(rb"\(((?:\\.|[^\\)])*)\) Tj", txt))
 
 
 def _pdf_key_bytes(key):
@@ -9735,7 +10480,8 @@ class SelfTest:
                       ("zichtlijn-geheugen per camera", self.t_bins),
                       ("gebieden", self.t_areas), ("vrije vorm en omtrek uit DXF", self.t_polygon),
                       ("blokken", self.t_blocks), ("personen (meetpoppen)", self.t_persons),
-                      ("operator view", self.t_operator), ("PDF", self.t_pdf),
+                      ("operator view", self.t_operator), ("projectgegevens", self.t_project_info),
+                      ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg),
                       ("opslaan en openen", self.t_save_open), ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
@@ -9898,6 +10644,12 @@ class SelfTest:
                        dpos < 0.01 and dang < 0.05 and c.lens == res["lens"] and c.flip == res["flip"],
                        "positie %s m, hoek %s°, lens %s/%s, ondersteboven %s/%s" % (
                            fmt(dpos, 3), fmt(dang, 2), c.lens, res["lens"], c.flip, res["flip"]))
+            fv = fm_values(c)
+            dfm = max(abs(fv[k] - float(v[k])) for k in ("x", "y", "z", "rx", "ry", "rz"))
+            self.check("%s: Follow-Me-sheet in de PDF = waarden uit Follow-Me" % cname,
+                       dfm < 0.011 and abs(fv["hfov"] - float(v["hfov"])) < 0.6 and fv["mirror"] == bool(fm.get("mirror"))
+                       and fv["flip"] == bool(fm.get("flip")) and fv["lens"] == fm.get("lens"),
+                       "grootste afwijking %s, hFov %s / %s" % (fmt(dfm, 3), fmt(fv["hfov"], 2), fmt(v["hfov"], 2)))
             targets = fm.get("targets") or []
             if targets:
                 sw, sh, ox, oy = fm.get("scherm", (3840.0, 2160.0, 0.0, 0.0))
@@ -9941,7 +10693,9 @@ class SelfTest:
         return json.dumps({"cams": [c.to_dict() for c in app.cameras], "zones": [z.to_dict() for z in app.zones],
                            "persons": [p.to_dict() for p in app.persons.items],
                            "obst": [o.to_dict() for o in app.obstacles], "mc": app.var_multicam.get(),
-                           "zpdf": app.var_zones_pdf.get(), "ctx": app.var_context.get()}, sort_keys=True)
+                           "zpdf": app.var_zones_pdf.get(), "ctx": app.var_context.get(),
+                           "info": app.project_info(), "show": app.var_project.get(), "parts": app.pdf_parts},
+                          sort_keys=True)
 
     def t_fixed(self):
         """Dingen die nooit mogen veranderen of altijd moeten kloppen, zonder project."""
@@ -9953,7 +10707,7 @@ class SelfTest:
                    is not None and version_tuple("v0.027.1") > version_tuple("v0.027") and
                    version_tuple("v0.028") > version_tuple("v0.027.9"), VERSION)
         self.check("teksttabel: elke tekst heeft Nederlands", all(nl for nl, _en in TEXTS.values()), len(TEXTS))
-        self.check("teksttabel: PDF-sleutels bestaan", all(k in TEXTS for k in PDF_KEYS_BASE + PDF_KEYS_MC))
+        self.check("teksttabel: PDF-sleutels bestaan", all(k in TEXTS for k in PDF_KEYS_BASE + PDF_KEYS_MC + PDF_KEYS_PKG))
         names = [l.name for l in LENSES]
         self.check("%d lensprofielen, namen uniek" % len(LENSES), len(names) == len(set(names)) and len(names) >= 9, names)
         bad, odd = [], []
@@ -11407,9 +12161,10 @@ class SelfTest:
 
         filedialog.asksaveasfilename = ask
         t0 = time.perf_counter()
-        app.export_pdf()
-        want = "%s - Lens study.pdf" % (app.var_project.get().strip() or "Lens study")
-        self.check("PDF: voorgestelde bestandsnaam", asked.get("initialfile") == want, asked.get("initialfile"))
+        app.run_export_pdf()
+        want = pdf_file_name(app.var_project.get(), app.revision())
+        self.check("PDF: voorgestelde bestandsnaam '<Show> - Lensstudie vN.pdf'", asked.get("initialfile") == want and
+                   want.endswith(" - Lensstudie v%d.pdf" % app.revision()), asked.get("initialfile"))
         ok = os.path.exists(path)
         raw, txt = pdf_text(path) if ok else (b"", b"")
         pages = raw.count(b"/Type /Page") - raw.count(b"/Type /Pages")
@@ -11424,24 +12179,243 @@ class SelfTest:
         keys = [k for k in PDF_KEYS_BASE if len(app.cameras) >= 2 or k not in PDF_KEYS_MULTI_CAM]
         missing = [k for k in keys if _pdf_key_bytes(k) not in txt]
         self.check("PDF: alle %d vaste teksten staan erin" % len(keys), not missing, ", ".join(missing))
+        grid = app.analysis.grid
+        if grid is not None and grid.areas and app.stage.floor_layers + app.stage.floor_blocks:
+            names = [n for n, _c in grid.areas]
+            self.check("speelvlak uit de DXF heet 'Speelvlak' (geen laagnaam + '+n')", names[0] == "Speelvlak" and
+                       not any(re.search(r" \+\d+$", n) for n in names), ", ".join(names))
+            self.check("PDF: regel 'Dekking Speelvlak' (niet meer de laagnaam)", b"(Dekking Speelvlak" in txt and
+                       not re.search(rb"\(Dekking [^)]* \+\d+\)", txt))
         filedialog.asksaveasfilename = lambda **k: tmp
         app.areas.select(len(app.zones) - 1)
         app.areas.var_pdfname.set(False)
         app.areas.apply()
-        app.export_pdf()
+        app.run_export_pdf()
         self.check("PDF: naam uit per gebied", b"(Zelftest-PDF)" not in pdf_text(tmp)[1])
         app.areas.var_pdfname.set(True)
         app.areas.apply()
         app.var_zones_pdf.set(False)
-        app.export_pdf()
+        app.run_export_pdf()
         self.check("PDF: gebieden uit", b"(Zelftest-PDF)" not in pdf_text(tmp)[1])
         app.var_zones_pdf.set(zpdf)
         filedialog.asksaveasfilename = lambda **k: ""
-        app.export_pdf()
+        app.run_export_pdf()
         self.check("PDF annuleren maakt niets", not self.popups)
         app.areas.delete()
         app.blocks.select(len(app.obstacles) - 1)
         app.blocks.delete()
+        self.settle()
+        self.check("terug als eerst", self.state() == self.start)
+
+    def t_project_info(self):
+        """Projectgegevens in het Project-paneel (v0.028): velden, revisie, opmerking, terugzetten."""
+        app = self.app
+        keep = (app.project_info(), dict(app.pdf_parts))
+        app.show_section(4)
+        self.root.update()
+        self.check("Project-paneel: blokken 'Projectgegevens' en 'Berekening'",
+                   app.lbl_info_head.cget("text") == "Projectgegevens" and app.lbl_calc_head.cget("text") == "Berekening"
+                   and app.lbl_info_head.winfo_ismapped() and app.lbl_calc_head.winfo_ismapped())
+        self.check("Show = de projectnaam (één veld)", str(app.ent_show.cget("textvariable")) == str(app.var_project))
+        fields = [app.ent_show, app.ent_venue, app.ent_client, app.ent_showdate, app.ent_rev, app.txt_note,
+                  app.ent_target, app.cmb_res]
+        self.check("Project-paneel: alle velden zichtbaar", all(w.winfo_ismapped() for w in fields))
+        lp = app.list_panel
+        bottom = lp.winfo_rooty() + lp.winfo_height()
+        low = max(w.winfo_rooty() + w.winfo_height() for w in fields)
+        self.check("Project-paneel: alles past in de hoogte", low <= bottom + 1, "onderkant %d, paneel tot %d px" % (
+            low, bottom))
+        self.shot("tabblad project")
+        app.var_venue.set("Zelftest-Venue")
+        app.var_client.set("Zelftest-Klant")
+        app.var_showdate.set("1-2 jan 2027")
+        app.var_rev.set("4")
+        app.txt_note.delete("1.0", "end")
+        app.txt_note.insert("1.0", "regel een\nregel twee")
+        info = app.project_info()
+        self.check("ingevulde projectgegevens", info == {"venue": "Zelftest-Venue", "client": "Zelftest-Klant",
+                                                         "showdate": "1-2 jan 2027", "revision": 4,
+                                                         "note": "regel een\nregel twee"}, info)
+        app._nudge_rev(1, False)
+        r1 = app.revision()
+        app._nudge_rev(-1, True)
+        r2 = app.revision()
+        app.var_rev.set("abc")
+        r3 = app.revision()
+        app.var_rev.set("0")
+        r4 = app.revision()
+        self.check("revisie: pijltjes +1 / -10, ongeldig of 0 = 1", (r1, r2, r3, r4) == (5, 1, 1, 1), (r1, r2, r3, r4))
+        self.check("bestandsnaam volgt Show en revisie", pdf_file_name("Show / test", 3) == "Show  test - Lensstudie v3.pdf"
+                   and pdf_file_name("", 1) == "Lensstudie - Lensstudie v1.pdf", pdf_file_name("Show / test", 3))
+        self.check("kopregel laat lege velden weg", pdf_head_line({"venue": "", "client": "K", "revision": 2}) ==
+                   "K  •  v2" and pdf_head_line({"revision": 1}) == "v1")
+        app.set_project_info(*keep)
+        app.show_section(0)
+        self.root.update()
+        self.check("terug als eerst", self.state() == self.start)
+
+    def t_pdf_pkg(self):
+        """Het PDF-pakket (v0.028): exportvenster, voorblad, kop en voet, paginavolgorde, onderdelen aan/uit,
+        Follow-Me-instellingen, operator view, personen, auteur, metadata."""
+        app = self.app
+        keep = (app.project_info(), dict(app.pdf_parts))
+        keep_author = app.settings.get("author")
+        os.makedirs(self.filedir, exist_ok=True)
+        path = os.path.join(self.filedir, "zelftest %s pakket.pdf" % self.name)
+        tmp = os.path.join(self.tmp, "pakket.pdf")
+        fx, fy = self._free_spot()
+        per = Person("Zelftest-Persoon", fx + 0.5, fy + 0.5)
+        app.persons.items.append(per)
+        app.persons.refresh()
+        app.set_project_info({"venue": "Zelftest-Venue", "client": "Zelftest-Klant", "showdate": "1-2 jan 2027",
+                              "revision": 7, "note": "Zelftest-opmerking op het voorblad"}, None)
+        self.settle()
+        # ---- exportvenster ----
+        app.export_pdf()
+        self.root.update()
+        win = app._export_win
+        if win is None or not win.winfo_exists():
+            self.check("exportvenster opent", False)
+            return
+        labels = [str(win._chks[k].cget("text")).split("  (")[0] for k in PDF_PART_KEYS]
+        self.check("exportvenster: 7 vinkjes in vaste volgorde", labels == [lab for _k, lab in PDF_PARTS], labels)
+        self.check("exportvenster: vinkjes staan aan (nieuw/oud project)", all(v.get() for v in win._vars.values()))
+        summ = str(win._lbl_sum.cget("text"))
+        self.check("exportvenster: samenvatting Show · Venue · Klant · vN",
+                   app.var_project.get().strip() in summ and "Zelftest-Venue" in summ and "Zelftest-Klant" in summ
+                   and summ.endswith("v7"), summ)
+        multi = bool(app.var_multicam.get()) and len(app.analysis.group) > 0
+        self.check("exportvenster: Multicam alleen te kiezen met multicam aan",
+                   win._chks["multicam"].instate(["disabled"]) == (not multi))
+        self.check("exportvenster: Personen te kiezen (er is een persoon)", not win._chks["persons"].instate(["disabled"]))
+        bad = clipped_widgets(win)
+        self.check("exportvenster: niets afgesneden", not bad, "; ".join(bad[:4]))
+        self.shot("venster PDF exporteren", win)
+        asked = {}
+
+        def ask(**k):
+            asked.update(k)
+            return path
+
+        filedialog.asksaveasfilename = ask
+        t0 = time.perf_counter()
+        win._go()
+        dt = time.perf_counter() - t0
+        self.check("exportvenster sluit na Exporteren", not win.winfo_exists())
+        self.check("bestandsnaam met revisie", asked.get("initialfile") == pdf_file_name(app.var_project.get(), 7),
+                   asked.get("initialfile"))
+        ok = os.path.exists(path)
+        raw, txt = pdf_text(path) if ok else (b"", b"")
+        if ok:
+            self.files.append(path)
+        pages = raw.count(b"/Type /Page") - raw.count(b"/Type /Pages")
+        n = len(app.cameras)
+        groups = 1 + (1 if multi and len(app.analysis.group) < n else 0)
+        want = (["cover", "howto", "overview", "setup"] + (["multicam"] if multi else []) + ["camera"] * n + ["fm"]
+                + ["operator"] * groups)
+        kinds = [k for k, _t in app._pdf_pages]
+        self.check("paginavolgorde: voorblad, hoe lees je dit, overzicht, opstelling, (multicam), camera's, "
+                   "Follow-Me, operator", kinds == want and pages == len(want),
+                   "%s (%d pagina's, %d kB, %.1f s)" % (", ".join(kinds), pages, len(raw) // 1024, dt))
+        info = app.project_info()
+        show = app.var_project.get().strip()
+        today = datetime.date.today().strftime("%d-%m-%Y")
+        miss = [s_ for s_ in (show, "Zelftest-Venue", "Zelftest-Klant", "1-2 jan 2027", "v7", app.author(), today,
+                              "Zelftest-opmerking op het voorblad", tx("pdf_doc").upper())
+                if _pdf_str(s_) not in txt]
+        self.check("voorblad: Show, Venue, Klant, Showdatum, v7, Auteur, exportdatum, opmerking", not miss,
+                   ", ".join(miss))
+        made = _pdf_str("%s  •  %s" % (tx("cv_made", APP_NAME, VERSION), CREDIT))
+        self.check("voorblad: 'Gemaakt met %s %s • %s'" % (APP_NAME, VERSION, CREDIT), made in txt)
+        self.check("voorblad: logo (vector, 9 punten)", txt.count(b"c h f") >= 9)
+        ncred = txt.count(_pdf_str(CREDIT))
+        self.check("voet op elke pagina behalve het voorblad: '%s'" % CREDIT, ncred == pages - 1, "%d van %d" % (
+            ncred, pages - 1))
+        nums = [k for k in range(2, pages + 1) if _pdf_str(tx("page_of", k, pages))[:-1] not in txt]
+        self.check("voet: 'Pagina x / %d' op elke pagina" % pages, not nums, nums)
+        nexp = txt.count(_pdf_str(tx("ft_export", today)))
+        self.check("voet: exportdatum op elke pagina", nexp == pages - 1, "%d" % nexp)
+        nhead = txt.count(_pdf_str(pdf_head_line(info)))
+        self.check("kop: Venue · Klant · v7 op elke pagina behalve het voorblad", nhead == pages - 1,
+                   "%d van %d" % (nhead, pages - 1))
+        self.check("PDF-gegevens: titel en auteur", b"/Title " + _pdf_info_str("%s – %s v7" % (show, tx("pdf_doc")))
+                   in raw and b"/Author " + _pdf_info_str(app.author()) in raw)
+        keys = [k for k in PDF_KEYS_PKG if multi or k not in PDF_KEYS_PKG_MC]
+        plain = pdf_plain(txt)
+        missing = [k for k in keys if _pdf_key_bytes(k) not in plain]
+        self.check("PDF-pakket: alle %d vaste teksten staan erin" % len(keys), not missing, ", ".join(missing))
+        bad = []
+        for c in app.cameras:
+            v = fm_values(c)
+            for key in ("x", "y", "z", "rx", "ry", "rz"):
+                if _pdf_str(fmt(v[key], 2)) not in txt:
+                    bad.append("%s %s" % (c.name, key))
+            if _pdf_str("%s / %s / %s" % (fmt(v["rx"], 2), fmt(v["ry"], 2), fmt(v["rz"], 2))) not in txt:
+                bad.append("%s blok camerapagina" % c.name)
+        self.check("Follow-Me-instellingen: waarden = omrekening (pose_to_fm) per camera", not bad, ", ".join(bad[:4]))
+        monitors = len(re.findall(rb"\(Monitor \d+ ", txt))
+        self.check("operator view: één monitor per camera", monitors == n, "%d monitoren" % monitors)
+        self.check("personen: naam en tabel in de PDF", b"(Zelftest-Persoon" in txt and _pdf_str(tx("ps_title")) in txt
+                   and _pdf_key_bytes("ps_px") in txt)
+        # ---- lege velden weg ----
+        filedialog.asksaveasfilename = lambda **k: tmp
+        app.var_client.set("")
+        app.var_venue.set("")
+        app.run_export_pdf()
+        t2 = pdf_text(tmp)[1] if os.path.exists(tmp) else b""
+        self.check("lege velden: Klant en Venue niet op voorblad en kop", t2 and b"(Klant)" not in t2 and
+                   b"(Venue)" not in t2 and b"Zelftest-Klant" not in t2 and t2.count(_pdf_str("v7")) >= pages - 1)
+        # ---- onderdelen uit ----
+        app.pdf_parts = pdf_parts({k: False for k in PDF_PART_KEYS})
+        app.run_export_pdf()
+        kinds = [k for k, _t in app._pdf_pages]
+        t3 = pdf_text(tmp)[1]
+        self.check("alle onderdelen uit: alleen voorblad en overzicht", kinds == ["cover", "overview"], kinds)
+        self.check("personen uit: nergens in de PDF", b"Zelftest-Persoon" not in t3)
+        app.pdf_parts = pdf_parts({"persons": False})
+        app.run_export_pdf()
+        t4 = pdf_text(tmp)[1]
+        self.check("alleen Personen uit: geen persoon, geen tabel, wel de rest", b"Zelftest-Persoon" not in t4 and
+                   _pdf_str(tx("ps_title")) not in t4 and len(app._pdf_pages) == len(want))
+        # ---- vinkjes onthouden (per project) ----
+        app.pdf_parts = pdf_parts()
+        app.export_pdf()
+        self.root.update()
+        win = app._export_win
+        win._vars["fm"].set(False)
+        win._vars["operator"].set(False)
+        win._go()
+        kinds = [k for k, _t in app._pdf_pages]
+        self.check("vinkje uit in het venster: onderdeel weg en onthouden", "fm" not in kinds and
+                   "operator" not in kinds and app.pdf_parts["fm"] is False and app.pdf_parts["operator"] is False,
+                   ", ".join(kinds))
+        app.export_pdf()
+        self.root.update()
+        win = app._export_win
+        self.check("venster opnieuw: keuze staat er nog", not win._vars["fm"].get() and win._vars["setup"].get())
+        win.destroy()
+        # ---- auteur uit Instellingen ----
+        app.settings["author"] = "Zelftest-Auteur"
+        app.pdf_parts = pdf_parts()
+        app.run_export_pdf()
+        self.check("auteur uit Instellingen op het voorblad", b"(Zelftest-Auteur)" in pdf_text(tmp)[1])
+        if keep_author is None:
+            app.settings.pop("author", None)
+        else:
+            app.settings["author"] = keep_author
+        self.check("auteur standaard '%s'" % DEFAULT_AUTHOR, keep_author is not None or app.author() == DEFAULT_AUTHOR,
+                   app.author())
+        app.show_settings()
+        self.root.update()
+        sw = app._settings_win
+        self.check("Instellingen: veld Auteur", sw is not None and sw._var_author.get() == app.author() and
+                   sw._ent_author.winfo_ismapped())
+        if sw is not None:
+            sw.destroy()
+        filedialog.asksaveasfilename = lambda **k: ""
+        app.persons.select(app.persons.items.index(per))
+        app.persons.delete()
+        app.set_project_info(*keep)
         self.settle()
         self.check("terug als eerst", self.state() == self.start)
 
@@ -11475,7 +12449,7 @@ class SelfTest:
         again = project_to_dict(pr["project"], pr["dxf"], pr["unit"], pr["target_h"], pr["resolution"],
                                 pr["heatmap"], pr["cameras"], pr["obstacles"], pr["obst_layers"], pr["obst_blocks"],
                                 pr["multicam"], pr["floor_layers"], pr["floor_blocks"], pr["zones"], pr["context"],
-                                pr["floor_max"], pr["zones_pdf"], pr["persons"])
+                                pr["floor_max"], pr["zones_pdf"], pr["persons"], pr["info"], pr["pdf_parts"])
         self.check("lezen en opnieuw schrijven geeft hetzelfde", json.dumps(again, sort_keys=True) == json.dumps(
             d, sort_keys=True))
         old = json.loads(json.dumps(d))
@@ -11484,9 +12458,16 @@ class SelfTest:
             z.pop("pdf_name", None)
         for c in old.get("cameras", []):
             c.pop("flip", None)
+        old.pop("info", None)
+        old.pop("pdf_parts", None)
         pr = project_from_dict(old)
         self.check("oud projectbestand: standaardwaarden", pr["zones_pdf"] is True and
                    all(z.pdf_name for z in pr["zones"]) and all(not c.flip for c in pr["cameras"]))
+        self.check("oud projectbestand: revisie 1, projectgegevens leeg, alle PDF-onderdelen aan",
+                   pr["info"] == {"venue": "", "client": "", "showdate": "", "note": "", "revision": 1} and
+                   all(pr["pdf_parts"].values()) and len(pr["pdf_parts"]) == len(PDF_PARTS), pr["info"])
+        self.check("opslaan: projectgegevens en PDF-onderdelen staan in het bestand",
+                   d.get("info") == app.project_info() and d.get("pdf_parts") == app.pdf_parts, d.get("info"))
         t0 = time.perf_counter()
         app.open_project_path(path)
         ok = self.wait(lambda: not app._loading and app.stage is not None, 240)
@@ -11512,7 +12493,7 @@ class SelfTest:
         self.shot("multicam")
         tmp = os.path.join(self.tmp, "mc.pdf")
         filedialog.asksaveasfilename = lambda **k: tmp
-        app.export_pdf()
+        app.run_export_pdf()
         txt = pdf_text(tmp)[1] if os.path.exists(tmp) else b""
         missing = [k for k in PDF_KEYS_MC if _pdf_key_bytes(k) not in txt]
         self.check("multicam-PDF met alle %d multicam-teksten" % len(PDF_KEYS_MC), txt and not missing,
