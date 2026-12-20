@@ -42,7 +42,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.029"
+VERSION = "v0.029.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -9722,7 +9722,9 @@ class App:
         cam = an.cameras[ci]
         z0, _on = self.person_floor(p)
         occ = self._person_occ()
-        key = (p.key(), round(z0, 4), tuple(sorted(cam.to_dict().items())), an.res, an.quality,
+        # tracking area (lijst, niet hashbaar) doet er voor een persoon niet toe (bug v0.029: crash bij tekenen)
+        key = (p.key(), round(z0, 4), tuple(sorted((k, v) for k, v in cam.to_dict().items() if k != "areas")),
+               an.res, an.quality,
                None if occ is None else self._pocc[0])
         hit = self._pinfo.get(key)
         if hit is None:
@@ -13042,6 +13044,10 @@ class SelfTest:
                    app.btn_ta.cget("text").startswith(tx("ta")), app.btn_ta.cget("text"))
         st_all = dict(app.analysis.stats[0])
         fx, fy = self._free_spot()
+        per = Person("Zelftest-TA-persoon", fx, fy)          # bug v0.029: persoon + tracking area liet tekenen crashen
+        app.persons.items.append(per)
+        app.persons.refresh()
+        app.invalidate("persons")
         zn = HeatZone("Zelftest-TA", fx, fy, w=8.0, d=4.0, z=app.stage.surface_z)
         app.areas.items.append(zn)
         app.areas.refresh()
@@ -13070,6 +13076,12 @@ class SelfTest:
         self.shot("venster Tracking area", win)
         win._chks["Zelftest-TA"].invoke()
         self.root.update()
+        app.invalidate("persons", "zones", "cameras")
+        app.render_now()
+        self.root.update()
+        self.check("persoon + tracking area: tekenen gaat goed (geen foutmelding), persoon in beeld-info werkt",
+                   not self.popups and app.person_info(per, 0) is not None and
+                   bool(app.canvas.find_withtag("person")), "; ".join(str(p)[:60] for p in self.popups[:2]))
         self.check("laatste gebied uitvinken kan niet (minstens één)", cam.areas == ["Zelftest-TA"] and
                    win._vars["Zelftest-TA"].get() and "minstens" in app._status_full, app._status_full)
         idxs = [k for n, ks in an.grid.areas if n == "Zelftest-TA" for k in ks]
@@ -13147,6 +13159,10 @@ class SelfTest:
         self.check("opslaan en lezen: tracking area blijft", back.areas == cam.areas and
                    Camera.from_dict({"name": "x"}).areas is None, d.get("areas"))
         app.set_tracking_area(cam, None)
+        app.persons.items.remove(per)
+        app.persons.sel = None
+        app.persons.refresh()
+        app.invalidate("persons")
         if win.winfo_exists():
             win.destroy()
         self.settle()
