@@ -42,7 +42,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.028.1"
+VERSION = "v0.028.2"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -3802,12 +3802,46 @@ def big_heatmap_note(area):
             "podium aan." % "{:,}".format(int(round(area))).replace(",", "."))
 
 
-def plan_extent(stage, cameras, margin=1.0):
+def plan_extent(stage, cameras, margin=1.0, footprints=()):
+    """Wat de plattegrond moet tonen: het speelvlak, de camera's en (PDF, v0.028.2) hun beeldkaders.
+    Een beeldkader telt mee tot PLAN_FP_GROW x de maat van het speelvlak buiten het speelvlak (een camera die
+    bijna horizontaal kijkt heeft een kader tot ver weg; dat hoeft niet helemaal in beeld)."""
     x0, y0, x1, y1 = stage.area_bbox
     for c in cameras:
         x0, y0 = min(x0, c.x), min(y0, c.y)
         x1, y1 = max(x1, c.x), max(y1, c.y)
+    lx0, ly0, lx1, ly1 = plan_footprint_limit(stage)
+    for pts in footprints:
+        for x, y in pts:
+            x, y = min(max(x, lx0), lx1), min(max(y, ly0), ly1)
+            x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
     return x0 - margin, y0 - margin, x1 + margin, y1 + margin
+
+
+PLAN_FP_GROW = 0.5
+
+
+def plan_footprint_limit(stage):
+    """Tot waar een beeldkader de plattegrond (PDF) groter mag maken -> (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = stage.area_bbox
+    gx, gy = PLAN_FP_GROW * (x1 - x0), PLAN_FP_GROW * (y1 - y0)
+    return x0 - gx, y0 - gy, x1 + gx, y1 + gy
+
+
+def pdf_plan_cams(analysis, mode, only_cam=None):
+    """Welke camera's een PDF-plattegrond tekent (zelfde keuze als _pdf_plan)."""
+    if only_cam is not None:
+        return [only_cam]
+    if mode in HEAT_MULTICAM:
+        return list(analysis.group)
+    return list(range(len(analysis.cameras)))
+
+
+def pdf_plan_extent(stage, analysis, cam_idx, show_cams=True):
+    """Uitsnede van een PDF-plattegrond: speelvlak + camera's + hun beeldkaders (als die getekend worden)."""
+    fps = [camera_glyph(analysis.cameras[i], analysis.plane_zs[i], analysis.res)["footprint"] for i in cam_idx] \
+        if show_cams else ()
+    return plan_extent(stage, [analysis.cameras[i] for i in cam_idx], 1.5, fps)
 
 
 # ===========================================================================
@@ -4080,14 +4114,8 @@ OBST_LINE = "#3D4756"        # obstakels (rand en DXF-lijnen) op de plattegrond
 def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=True):
     """Plattegrond met heatmap, stagelijnen, obstakels en camera's in rechthoek box=(x, y, w, h)."""
     bx, by, bw, bh = box
-    if only_cam is not None:
-        cam_idx = [only_cam]
-    elif mode in HEAT_MULTICAM:
-        cam_idx = list(analysis.group)
-    else:
-        cam_idx = list(range(len(analysis.cameras)))
-    cams = [analysis.cameras[i] for i in cam_idx]
-    x0, y0, x1, y1 = plan_extent(stage, cams, 1.5)
+    cam_idx = pdf_plan_cams(analysis, mode, only_cam)
+    x0, y0, x1, y1 = pdf_plan_extent(stage, analysis, cam_idx, show_cams)
     s = min(bw / (x1 - x0), bh / (y1 - y0))
     ox = bx + (bw - (x1 - x0) * s) / 2.0
     oy = by + (bh - (y1 - y0) * s) / 2.0
@@ -12446,6 +12474,20 @@ class SelfTest:
             if _pdf_str("%s / %s / %s" % (fmt(v["rx"], 2), fmt(v["ry"], 2), fmt(v["rz"], 2))) not in txt:
                 bad.append("%s blok camerapagina" % c.name)
         self.check("Follow-Me-instellingen: waarden = omrekening (pose_to_fm) per camera", not bad, ", ".join(bad[:4]))
+        an = app.analysis
+        cut = []
+        lim = plan_footprint_limit(app.stage)
+        for mode in (["shared", "overlap"] if multi else []) + ["selected", "off"]:
+            idxs = pdf_plan_cams(an, mode, 0 if mode == "selected" else None)
+            ex0, ey0, ex1, ey1 = pdf_plan_extent(app.stage, an, idxs)
+            for i in idxs:
+                for x, y in camera_glyph(an.cameras[i], an.plane_zs[i], an.res)["footprint"]:
+                    inside_lim = lim[0] <= x <= lim[2] and lim[1] <= y <= lim[3]
+                    if inside_lim and not (ex0 <= x <= ex1 and ey0 <= y <= ey1):
+                        cut.append("%s/%s" % (mode, an.cameras[i].name))
+                        break
+        self.check("PDF-plattegronden: beeldkaders van de camera's vallen er niet af (tot %d %% buiten het speelvlak)"
+                   % round(PLAN_FP_GROW * 100), not cut, ", ".join(sorted(set(cut))))
         monitors = len(re.findall(rb"\(Monitor \d+ ", txt))
         self.check("operator view: één monitor per camera", monitors == n, "%d monitoren" % monitors)
         self.check("personen: naam en tabel in de PDF", b"(Zelftest-Persoon" in txt and _pdf_str(tx("ps_title")) in txt
