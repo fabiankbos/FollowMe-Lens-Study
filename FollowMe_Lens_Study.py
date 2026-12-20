@@ -42,7 +42,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.028.3"
+VERSION = "v0.029"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -201,6 +201,13 @@ TEXTS = {
     "fm_note1": ("Posities in meters (de coördinaten van de tekening), rotaties en beeldhoeken in graden.", None),
     "fm_note2": ("hFov en vFov zonder lensvervorming, zoals Follow-Me ze toont. Mirror + Flip aan = camera "
                  "ondersteboven.", None),
+    # --- tracking area (v0.029) ---
+    "ta": ("Tracking area", None),
+    "ta_all": ("alle gebieden", None),
+    "ta_out": ("Buiten tracking area", None),
+    "hw_ta_h": ("Tracking area", None),
+    "hw_ta1": ("Een camera met een eigen tracking area telt alleen de gebieden waar hij voor bedoeld is. Dekking, px/m, "
+               "persoon en multicam gaan alleen over die gebieden; de rest staat vaag op zijn heatmap.", None),
     # --- camerapagina (v0.028.1: kort en voor de klant) ---
     "cp_t_cover": ("Dekking", None),
     "cp_t_pxm": ("Px/m (min – max)", None),
@@ -1537,8 +1544,9 @@ CAMERA_COLORS = ["#1F7AE0", "#E0533D", "#13B38B", "#9C4DCC", "#F28C28", "#00A3B4
 
 class Camera:
     def __init__(self, name="Camera 1", lens=DEFAULT_LENS, x=0.0, y=0.0, z=6.0,
-                 pan=0.0, tilt=-10.0, roll=0.0, color="#1F7AE0", mc=True, flip=False):
+                 pan=0.0, tilt=-10.0, roll=0.0, color="#1F7AE0", mc=True, flip=False, areas=None):
         self.mc = mc            # hoort bij de multicam-groep
+        self.areas = None if not areas else list(areas)   # tracking area (v0.029): None = alle gebieden
         self.flip = flip        # ondersteboven gemonteerd (Follow-Me: Mirror + Flip): lensmidden gespiegeld
         self.name = name
         self.lens = lens
@@ -1551,9 +1559,12 @@ class Camera:
         self.color = color
 
     def to_dict(self):
-        return {"name": self.name, "lens": self.lens, "x": self.x, "y": self.y, "z": self.z,
+        out = {"name": self.name, "lens": self.lens, "x": self.x, "y": self.y, "z": self.z,
                 "pan": self.pan, "tilt": self.tilt, "roll": self.roll, "color": self.color, "mc": self.mc,
                 "flip": self.flip}
+        if self.areas is not None:
+            out["areas"] = list(self.areas)                 # alleen als de camera niet alle gebieden doet
+        return out
 
     @staticmethod
     def from_dict(d):
@@ -1566,6 +1577,8 @@ class Camera:
                 setattr(c, key, float(d[key]))
         c.mc = bool(d.get("mc", True))
         c.flip = bool(d.get("flip", False))
+        ar = d.get("areas")
+        c.areas = [str(a) for a in ar] if isinstance(ar, list) and ar else None
         if c.lens not in LENS_BY_NAME:
             c.lens = DEFAULT_LENS
         return c
@@ -2763,6 +2776,29 @@ def _floor_sample(height_at, cx, cy):
     return max(zs) if len(zs) >= 2 else None
 
 
+TRACK_FADE = 0.3                 # sterkte van de kleur buiten de tracking area (v0.029)
+TA_TIP = ("Tracking area van de geselecteerde camera: de gebieden waar hij voor bedoeld is (bv. alleen het "
+          "podium). Alleen die tellen mee voor dekking, px/m, persoon en multicam; de rest staat vaag op zijn heatmap.")
+TA_MARK = "  ◧"                  # teken achter de cameranaam in de lijst: eigen tracking area
+VIEW_OUT_DOT = "#5C6470"         # punt in het camerabeeld buiten de tracking area (klein en grijs)
+
+
+def tracking_cells(grid, areas):
+    """Tracking area van een camera als cellen: None = alle gebieden; anders bytearray, 1 = de plek ligt in minstens
+    één gekozen gebied. Bestaat geen enkel gekozen gebied (meer), dan None (alles)."""
+    if not areas:
+        return None
+    want = set(areas)
+    hit = [idxs for name, idxs in grid.areas if name in want]
+    if not hit:
+        return None
+    out = bytearray(len(grid.cells))
+    for idxs in hit:
+        for k in idxs:
+            out[k] = 1
+    return out
+
+
 class Analysis:
     """Onveranderlijke momentopname: stage + kopie van camera's en obstakels + doelhoogte + resolutie
     + multicam-instelling. Hergebruikt per camera de uitkomst van een vorige analyse.
@@ -2789,6 +2825,7 @@ class Analysis:
         self.plane_z = target_plane_z(stage, target_h)
         self.plane_zs = [camera_plane_z(stage, c, target_h) for c in self.cameras]
         self.keys = [camera_key(c, target_h, self.res) for c in self.cameras]
+        self.counts = [tracking_cells(grid, c.areas) for c in self.cameras]   # tracking area (v0.029)
         self.occ_sig = obstacle_signature(stage, self.obstacles)
         masks = masks or {}
         same = previous is not None and previous.stage is stage and previous.grid is grid
@@ -2810,7 +2847,9 @@ class Analysis:
             self._raw[key] = raw
             okey = None if self.occ_sig is None else occlusion_key(self.occ_sig, cam, target_h, grid.geo_sig)
             entry = None if okey is None else masks.get(okey)
-            skey = (key, okey if entry is not None else None, entry[0] if entry is not None else None)
+            count = self.counts[ci]
+            asig = None if count is None else tuple(sorted(set(cam.areas)))
+            skey = (key, okey if entry is not None else None, entry[0] if entry is not None else None, asig)
             hit = self._st.get(skey) or reuse_st.get(skey)
             if hit is None:
                 if entry is None:
@@ -2822,7 +2861,7 @@ class Analysis:
                     done = OCC_UNKNOWN not in state or all(state[k] != OCC_UNKNOWN
                                                            for k, v in enumerate(raw) if v is not None)
                 eff = raw if mask is None else [None if mk else v for v, mk in zip(raw, mask)]
-                hit = (eff, self._stats(PosedCamera(cam, self.res), raw, eff, self.plane_zs[ci]), mask, done)
+                hit = (eff, self._stats(PosedCamera(cam, self.res), raw, eff, self.plane_zs[ci], count), mask, done)
             self._st[skey] = hit
             self.raw.append(raw)
             self.per_cam.append(hit[0])
@@ -2838,26 +2877,44 @@ class Analysis:
         ca = grid.cell_area
         best = [None] * n
         usable = [0] * n
+        best_all = [None] * n                 # zonder tracking area: voor de vage kleur buiten elke tracking area
+        usable_all = [0] * n
+        counted = bytearray(n)               # 1 = minstens één camera van de groep telt deze plek (v0.029)
         thr = self.overlap_min
         for i in self.group:
+            cnt = self.counts[i]
             for idx, q in enumerate(self.per_cam[i]):
+                mine = cnt is None or cnt[idx]
+                if mine:
+                    counted[idx] = 1
                 if q is not None:
+                    if best_all[idx] is None or q > best_all[idx]:
+                        best_all[idx] = q
+                    if q >= thr:
+                        usable_all[idx] += 1
+                    if not mine:
+                        continue
                     if best[idx] is None or q > best[idx]:
                         best[idx] = q
                     if q >= thr:
                         usable[idx] += 1
         self.shared = best
         self.usable = usable
+        self.shared_all = best_all
+        self.usable_all = usable_all
+        self.counted = counted
         if self.group:
-            one = sum(1 for u in usable if u >= 1)
-            two = sum(1 for u in usable if u >= 2)
-            nn = max(n, 1)
-            self.group_stats = {"shared": 100.0 * one / nn, "overlap": 100.0 * two / nn,
-                                "gap": 100.0 * (n - one) / nn, "shared_area": one * ca,
+            nn = sum(counted)
+            one = sum(1 for u, c in zip(usable, counted) if c and u >= 1)
+            two = sum(1 for u, c in zip(usable, counted) if c and u >= 2)
+            nd = max(nn, 1)
+            self.group_stats = {"shared": 100.0 * one / nd, "overlap": 100.0 * two / nd,
+                                "gap": 100.0 * (nn - one) / nd, "shared_area": one * ca,
                                 "overlap_area": two * ca,
                                 "areas": [(name, (100.0 * sum(1 for k in idxs if usable[k] >= 1) / len(idxs))
-                                           if idxs else 0.0) for name, idxs in grid.areas],
-                                "gap_area": (n - one) * ca}
+                                           if idxs else 0.0) for name, idxs in grid.areas
+                                          if any(counted[k] for k in idxs)],
+                                "gap_area": (nn - one) * ca, "counted_area": nn * ca}
         else:
             self.group_stats = None
 
@@ -2866,7 +2923,8 @@ class Analysis:
 
     def view_key(self, i):
         """Alles waar het camerabeeld van camera i van afhangt."""
-        return (self.keys[i], self.occ_keys[i] if self.occ_ok[i] else None, self.occ_sig, self.quality)
+        return (self.keys[i], self.occ_keys[i] if self.occ_ok[i] else None, self.occ_sig, self.quality,
+                None if self.counts[i] is None else tuple(sorted(set(self.cameras[i].areas))), self.grid.sig)
 
     def missing(self):
         """Camera's waarvan het zichtlijnmasker nog ontbreekt -> [(index, occlusion_key)], uniek per sleutel."""
@@ -2896,23 +2954,35 @@ class Analysis:
         mask = self.masks[i]
         return mask is not None and mask[idx] and self.raw[i][idx] is not None
 
-    def colors(self, mode, sel):
-        """Kleur per cel voor een heatmapmodus (sleutel uit HEAT_MODES)."""
+    def colors(self, mode, sel, fade_bg="#FFFFFF"):
+        """Kleur per cel voor een heatmapmodus (sleutel uit HEAT_MODES). Buiten de tracking area (v0.029) dezelfde
+        kleur, maar vaag (TRACK_FADE sterkte, gemengd met fade_bg = de achtergrond van de tekening)."""
         n = len(self.cells)
         if mode == "off":
             return [STAGE_FILL] * n
+        fade = {}
+
+        def faded(col):
+            c = fade.get(col)
+            if c is None:
+                c = fade[col] = _mix(col, fade_bg, 1.0 - TRACK_FADE)
+            return c
         if mode == "overlap":
             top = len(COUNT_COLORS) - 1
-            return [COUNT_COLORS[c if c < top else top] for c in self.usable]
+            return [COUNT_COLORS[u if u < top else top] if c else faded(COUNT_COLORS[ua if ua < top else top])
+                    for u, ua, c in zip(self.usable, self.usable_all, self.counted)]
         if mode == "shared":
             out = []
             for idx, q in enumerate(self.shared):
-                if q is not None:
-                    out.append(quality_color(q))
+                c = self.counted[idx]
+                qq = q if c else self.shared_all[idx]
+                if qq is not None:
+                    col = quality_color(qq)
                 elif any(self._blocked_at(i, idx) for i in self.group):
-                    out.append(COLOR_BLOCKED)
+                    col = COLOR_BLOCKED
                 else:
-                    out.append(COLOR_NOT_VISIBLE)
+                    col = COLOR_NOT_VISIBLE
+                out.append(col if c else faded(col))
             return out
         if sel is None or not 0 <= sel < len(self.per_cam):
             return [COLOR_NOT_VISIBLE] * n
@@ -2920,9 +2990,14 @@ class Analysis:
         raw = self.raw[sel]
         mask = self.masks[sel]
         if mask is None:
-            return [quality_color(v) for v in eff]
-        return [quality_color(v) if v is not None else (COLOR_BLOCKED if (mk and r is not None) else COLOR_NOT_VISIBLE)
-                for v, r, mk in zip(eff, raw, mask)]
+            out = [quality_color(v) for v in eff]
+        else:
+            out = [quality_color(v) if v is not None else (COLOR_BLOCKED if (mk and r is not None) else COLOR_NOT_VISIBLE)
+                   for v, r, mk in zip(eff, raw, mask)]
+        cnt = self.counts[sel]
+        if cnt is not None:
+            out = [col if c else faded(col) for col, c in zip(out, cnt)]
+        return out
 
     def gaps(self):
         """Cellen waar geen enkele camera uit de groep bruikbaar is (multicam) -> lijst bool per cel.
@@ -2932,7 +3007,7 @@ class Analysis:
             return [False] * n
         if self._gaps is not None:
             return self._gaps
-        raw = [u == 0 for u in self.usable]
+        raw = [u == 0 and c for u, c in zip(self.usable, self.counted)]     # buiten elke tracking area: geen gat
         where = {(c[0], c[1]): k for k, c in enumerate(self.grid.cells) if raw[k]}
         out = [False] * n
         seen = set()
@@ -2956,13 +3031,16 @@ class Analysis:
         self._gaps = out
         return out
 
-    def _stats(self, pc, raw, eff, plane_z):
+    def _stats(self, pc, raw, eff, plane_z, count=None):
+        """Waarden van één camera; met een tracking area (count) alleen over de plekken die hij doet."""
         cam = pc.cam
-        n = len(self.cells)
+        n = len(self.cells) if count is None else sum(count)
         vis = 0
         blocked = 0
         pmin = pmax = dmin = dmax = None
         for idx, q in enumerate(eff):
+            if count is not None and not count[idx]:
+                continue
             if q is None:
                 if raw[idx] is not None:
                     blocked += 1
@@ -2980,7 +3058,10 @@ class Analysis:
                 dmax = dist
         areas = []
         ca = self.grid.cell_area
+        chosen = None if count is None else set(cam.areas or ())
         for name, idxs in self.grid.areas:
+            if chosen is not None and name not in chosen:
+                continue
             seen = sum(1 for k in idxs if eff[k] is not None)
             areas.append((name, (100.0 * seen / len(idxs)) if idxs else 0.0, seen * ca))
         st = {
@@ -3232,11 +3313,15 @@ def camera_view_steps(stage, analysis, cam_index, w, h, context=True, light=Fals
     sx = w / W
     sy = h / H
     mask = analysis.masks[cam_index]
+    cnt = analysis.counts[cam_index]
     want_dots = dots
     dots = []
     for idx, sm in enumerate(pc.sample_points(analysis.cells) if want_dots else ()):
         if sm is not None:
-            col = VIEW_BLOCKED_DOT if (mask is not None and mask[idx]) else quality_color(sm[2])
+            if cnt is not None and not cnt[idx]:
+                col = VIEW_OUT_DOT                                  # buiten de tracking area: klein en grijs
+            else:
+                col = VIEW_BLOCKED_DOT if (mask is not None and mask[idx]) else quality_color(sm[2])
             dots.append((sm[0] * sx, sm[1] * sy, col))
     lo_u, hi_u, lo_v, hi_v = -0.5 * W, 1.5 * W, -0.5 * H, 1.5 * H
     fov_half = math.atan(math.sqrt(pc.lens._limit)) if not pc.lens.fisheye else pc.lens._limit
@@ -3657,6 +3742,11 @@ def _draw_dots(buf, w, h, dots):
         cb = colors.get(col)
         if cb is None:
             cb = colors[col] = _rgb(col)
+        if col == VIEW_OUT_DOT:                       # buiten de tracking area: één pixel
+            if 0 <= px < w and 0 <= py < h:
+                o = (py * w + px) * 3
+                buf[o:o + 3] = cb
+            continue
         x0 = max(0, px - 1)
         x1 = min(w, px + 2)
         if x0 >= x1:
@@ -4143,8 +4233,12 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
         pdf.polylines(chains_pl(stage.ctx_plan_chains), PLAN_CTX_LINE, 0.2)
     pdf.polylines(chains_pl(stage.plan_chains), PLAN_LINE, 0.25)
     pdf.polylines(chains_pl(stage.obst_plan_chains), PLAN_OBST_LINE, 0.35)
+    tcam = analysis.cameras[only_cam] if only_cam is not None and analysis.counts[only_cam] is not None else None
     for zn in getattr(pdf, "zones", ()):
-        pdf.polygon([P(x, y) for x, y in zn.corners()], stroke=KIND_COLOR["floor"], lw=1.0, dash=(4, 2))
+        if tcam is not None and zn.name in tcam.areas:          # hoort bij de tracking area: rand in camerakleur
+            pdf.polygon([P(x, y) for x, y in zn.corners()], stroke=tcam.color, lw=1.8)
+        else:
+            pdf.polygon([P(x, y) for x, y in zn.corners()], stroke=KIND_COLOR["floor"], lw=1.0, dash=(4, 2))
         if zn.pdf_name:
             c = P(zn.x, zn.y)
             pdf.text(c[0], c[1] + 3, zn.name, 8.0, True, "#14703F", "center")
@@ -4456,6 +4550,11 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
         pdf.text(rx + 22, y, tx("hw_gap_h"), 9, True)
         y = _pdf_para(pdf, rx + 22, y + 13, tx("hw_gap1", round(OVERLAP_MIN[0])), cw - 22)
         y += 12
+    if any(c is not None for c in analysis.counts):            # een camera heeft een eigen tracking area
+        y = _pdf_section(pdf, rx, y, tx("hw_ta_h"), cw)
+        pdf.rect(rx, y - 8, 14, 10, fill=ta_legend_color())
+        y = _pdf_para(pdf, rx + 22, y, tx("hw_ta1"), cw - 22)
+        y += 12
     if with_fm:
         y = _pdf_section(pdf, rx, y, tx("hw_fm_h"), cw)
         y = _pdf_para(pdf, rx, y, tx("hw_fm1"), cw)
@@ -4496,11 +4595,11 @@ def camera_summary(cam, st):
              (tx("cp_t_person"), tx("range_px", fmt(person_px(pmin), 0), fmt(person_px(pmax), 0)), None),
              (tx("cp_t_worst"), quality_name(pmin) if pmin is not None else "–",
               quality_color(pmin) if pmin is not None else None)]
-    rows = [(tx("v_camera"), CAMERA_MODEL), (tx("v_lens"), cam.lens_obj().name),
-            (tx("cp_mount"), fmt(cam.z, 2, "m")),
-            (tx("cp_dist"), "%s – %s" % (fmt(st.get("dist_min"), 1), fmt(st.get("dist_max"), 1, "m"))),
-            (tx("v_blocked"), "%s  (%s)" % (fmt(st.get("blocked", 0.0), 1, "%"), fmt(st.get("blocked_area", 0.0), 0,
-                                                                                         "m²")))]
+    rows = [(tx("v_camera"), CAMERA_MODEL), (tx("v_lens"), cam.lens_obj().name)] + \
+        ([(tx("ta"), ", ".join(cam.areas))] if cam.areas else []) + [
+        (tx("cp_mount"), fmt(cam.z, 2, "m")),
+        (tx("cp_dist"), "%s – %s" % (fmt(st.get("dist_min"), 1), fmt(st.get("dist_max"), 1, "m"))),
+        (tx("v_blocked"), "%s  (%s)" % (fmt(st.get("blocked", 0.0), 1, "%"), fmt(st.get("blocked_area", 0.0), 0, "m²")))]
     areas = st.get("areas", [])
     areas = [(n, pct, m2) for n, pct, m2 in areas if pct and pct > 0.0] if len(areas) > 1 else []
     v = fm_values(cam)
@@ -4526,9 +4625,17 @@ def _pdf_tiles(pdf, x, y, tiles, width):
     return y + 2 * th + gap
 
 
-def _pdf_legend_line(pdf, x, y, maxw):
-    """Legenda op één regel (zoals onder de plattegrond op het scherm): kleurblokje + korte tekst."""
+def ta_legend_color(bg="#FFFFFF"):
+    """Kleurblokje 'Buiten tracking area' in de legenda: de kleur 'Goed', vaag."""
+    return _mix(QUALITY_CLASSES[1][2], bg, 1.0 - TRACK_FADE)
+
+
+def _pdf_legend_line(pdf, x, y, maxw, ta=False):
+    """Legenda op één regel (zoals onder de plattegrond op het scherm): kleurblokje + korte tekst.
+    ta = ook 'Buiten tracking area'."""
     items = [(col, text) for col, text in legend_items("selected", compact=True) if col]
+    if ta:
+        items.append((ta_legend_color(), tx("ta_out")))
     for size in (7.5, 7.0, 6.5, 6.0):
         need = sum(9 + text_width(t, size) + 10 for _c, t in items)
         if need <= maxw:
@@ -4795,7 +4902,8 @@ def _pdf_camera_view(pdf, stage, analysis, ci, vx, vy, vw, vh, dots=True, people
     for t in fills:
         pdf.polygon([(vx + t[0], vy + t[1]), (vx + t[2], vy + t[3]), (vx + t[4], vy + t[5])], fill=VIEW_OBST_FILL)
     for px, py, col in dts:
-        pdf.rect(vx + px - 1.4, vy + py - 1.4, 2.8, 2.8, fill=col)
+        r = 0.7 if col == VIEW_OUT_DOT else 1.4                  # buiten de tracking area: klein
+        pdf.rect(vx + px - r, vy + py - r, 2 * r, 2 * r, fill=col)
     shift = lambda pls: [[vx + v if k % 2 == 0 else vy + v for k, v in enumerate(pl)] for pl in pls]
     pdf.polylines(shift(cpolys), VIEW_CTX_LINE, 0.25)
     pdf.polylines(shift(polys), "#E8EDF3", 0.35)
@@ -4990,7 +5098,10 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
             ty += 14
         y = _pdf_legend(pdf, 620, 344, "shared", analysis.res_label, analysis.target_h, tx("lg_shared"),
                         footnote=False)
-        _pdf_legend(pdf, 620, y + 6, "overlap", analysis.res_label, analysis.target_h, tx("lg_overlap"))
+        y = _pdf_legend(pdf, 620, y + 6, "overlap", analysis.res_label, analysis.target_h, tx("lg_overlap"))
+        if not all(analysis.counted):                         # plekken die geen enkele camera telt
+            pdf.rect(620, y - 4, 12, 9, fill=ta_legend_color())
+            pdf.text(638, y + 4, tx("ta_out"), 8.5)
 
     def page_camera(ci):
         cam = analysis.cameras[ci]
@@ -5002,16 +5113,17 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
         _pdf_plan(pdf, (vx, 372, 236, 184), stage, analysis, "selected", ci, ci)
         pdf.text(vx + 244, 366, tx("cp_side"), 9.5, True)
         _pdf_ortho(pdf, (vx + 244, 372, 236, 184), stage, analysis, "camside", ci)
-        _pdf_legend_line(pdf, vx, 568, 480)
+        _pdf_legend_line(pdf, vx, 568, 480, ta=analysis.counts[ci] is not None)
         x, w = 530.0, 284.0
         sm = camera_summary(cam, analysis.stats[ci])
         y = _pdf_tiles(pdf, x, 64, sm["tiles"], w) + 16
         people = people_by_cam.get(ci) or []
         y = _pdf_value_table(pdf, x + 4, y, sm["rows"], w, 14.0, label_w=130) + 6
+        one = cam.areas[0] if cam.areas and len(cam.areas) == 1 and not sm["areas"] else None
         pdf.text(x, y, tx("cp_areas"), 9.5, True)
         y += 14
         rows = [(n, "%s  (%s)" % (fmt(pct, 1, "%"), fmt(m2, 0, "m²"))) for n, pct, m2 in sm["areas"]]
-        rows.append((tx("cp_total"), "%s  (%s)" % (fmt(sm["total"][0], 1, "%"), fmt(sm["total"][1], 0, "m²"))))
+        rows.append((one or tx("cp_total"), "%s  (%s)" % (fmt(sm["total"][0], 1, "%"), fmt(sm["total"][1], 0, "m²"))))
         ppl_rows = min(len(people), 6)
         room = PDF_CONTENT_BOTTOM - y - 14 * 4 - 28 - ((30 + 12 * ppl_rows + 12) if people else 0)
         keep = max(1, min(len(rows) - 1, int(room // 13) - 1))
@@ -6686,8 +6798,9 @@ class AreaSet(ShapeSet):
         pts = []
         for x, y in zn.corners() + zn.corners()[:1]:
             pts.extend(app.w2s(x, y))
-        cv.create_line(*pts, fill=COL_ACCENT if sel else KIND_COLOR["floor"], width=3 if sel else 2,
-                       dash=() if sel else (8, 4), tags="zone")
+        tcol = app.tracking_color(zn.name)                 # hoort bij de tracking area van de geselecteerde camera
+        cv.create_line(*pts, fill=COL_ACCENT if sel else (tcol or KIND_COLOR["floor"]),
+                       width=3 if (sel or tcol) else 2, dash=() if (sel or tcol) else (8, 4), tags="zone")
         cx, cy = app.w2s(zn.x, zn.y)
         size = max(9, min(16, int(min(zn.w, zn.d) * app.view_s / 4)))
         if not (sel or self.name_fits(zn, size, True)):
@@ -6872,6 +6985,8 @@ class App:
         self._occ_job = None
         self._settings_win = None
         self._export_win = None
+        self._ta_win = None              # venster tracking area (v0.029)
+        self._ta_known = None            # {id(gebied): naam} om hernoemen/wissen/nieuw te zien
         self._pdf_pages = []
         self._layers_win = None
         self._keep_view = False
@@ -7176,7 +7291,13 @@ class App:
         self.cmb_heat = ttk.Combobox(tb, textvariable=self.var_heat, values=[HEAT_LABEL["selected"], HEAT_LABEL["off"]],
                                      state="readonly", width=19)
         self.cmb_heat.pack(side="right", padx=(0, 8))
-        self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: (self._build_legend(), self.invalidate("heat")))
+        self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: (self._build_legend(), self.invalidate("heat"),
+                                                              self._update_ta_button()))
+        self.btn_ta = ttk.Button(tb, text="", style="Soft.TButton", width=0, command=self.show_tracking_area)
+        self._ta_short = False
+        self.btn_ta._tip_text = (TA_TIP)
+        self.btn_ta.bind("<Enter>", lambda e: self._widget_tip(self.btn_ta, True), add="+")
+        self.btn_ta.bind("<Leave>", lambda e: self._widget_tip(self.btn_ta, False), add="+")
         self.canvas = self._themed(tk.Canvas(mid, highlightthickness=0, cursor="arrow"), background="plan_bg")
         self.canvas.pack(fill="both", expand=True)
         # voor-, zij-, camera- en operatorbeeld (alleen bekijken)
@@ -7326,6 +7447,11 @@ class App:
                         command=self.apply_props).pack(side="left")
         self.btn_fm = ttk.Button(bf3, text="Uit Follow-Me…", style="Soft.TButton", command=self.show_fm_import)
         self.btn_fm.pack(side="right")
+        bf4 = ttk.Frame(pr, style="Inner.TFrame")
+        bf4.grid(row=9, column=0, columnspan=6, sticky="ew", pady=(8, 0))
+        ttk.Label(bf4, text=tx("ta"), style="Muted.TLabel").pack(side="left")
+        self.lbl_cam_ta = ttk.Label(bf4, text="", style="Card.TLabel")
+        self.lbl_cam_ta.pack(side="left", padx=(10, 0))
         self.blocks.build_props(prc)
         self.areas.build_props(prc)
         self.persons.build_props(prc)
@@ -7391,6 +7517,23 @@ class App:
                                            "Grijs vlak = obstakel, donkere punten = zicht geblokkeerd.\n"
                                            "Poppetjes = personen (tabblad Personen) met hun lengte in pixels.",
                             parent=self.root)
+
+    def _widget_tip(self, widget, show):
+        """Tooltip (tekst in widget._tip_text) onder een knop."""
+        if self._tip is not None:
+            self._tip.destroy()
+            self._tip = None
+        if not show:
+            return
+        tip = tk.Toplevel(self.root)
+        tip.wm_overrideredirect(True)
+        self._themed(tk.Label(tip, text=widget._tip_text, justify="left", font=(FONT_FAMILY, 9), padx=10, pady=6,
+                              borderwidth=1, relief="solid", wraplength=self.S(320)),
+                     background="card2", foreground="text").pack()
+        tip.update_idletasks()
+        x = min(widget.winfo_rootx(), self.root.winfo_rootx() + self.root.winfo_width() - tip.winfo_reqwidth() - 8)
+        tip.geometry("+%d+%d" % (max(0, x), widget.winfo_rooty() + widget.winfo_height() + 4))
+        self._tip = tip
 
     def _legend_tip(self, show):
         """Tooltip bij de legenda met de persoonslengte per kleur."""
@@ -7542,9 +7685,15 @@ class App:
             return
         width = 19
         self.cmb_heat.configure(width=width)
+        if self._ta_short and self.btn_ta.winfo_ismapped():
+            self._ta_short = False
+            self.btn_ta.configure(text=getattr(self.btn_ta, "_full", self.btn_ta.cget("text")))
         while width > 9 and too_wide():
             width -= 1
             self.cmb_heat.configure(width=width)
+        if self.btn_ta.winfo_ismapped() and too_wide():
+            self._ta_short = True                        # krap (150 %): alleen 'Tracking area ▾'
+            self.btn_ta.configure(text="%s ▾" % tx("ta"))
 
 
     def _fit_left(self):
@@ -7769,8 +7918,195 @@ class App:
             txt = ("Sleep een camera op de tekening om hem te verplaatsen.\n\nGetallen aanpassen met de pijltjes of het "
                    "scrollwiel (Shift = grote stap).\n\nOndersteboven: zet aan als de camera ondersteboven hangt (in "
                    "Follow-Me staan dan Mirror image en Flip image allebei aan).\n\nUit Follow-Me…: neem positie, rotatie en "
-                   "lens over uit 'Calculated Camera Position' in Follow-Me.")
+                   "lens over uit 'Calculated Camera Position' in Follow-Me.\n\nTracking area (knop naast de heatmapkeuze): "
+                   "kies de gebieden waar deze camera voor bedoeld is, bv. alleen het podium. Alleen die tellen mee voor "
+                   "dekking, px/m en multicam; de rest staat vaag op zijn heatmap.")
         messagebox.showinfo(APP_NAME, txt, parent=self.root)
+
+    # ------------------------------------------------------------- tracking area (v0.029)
+    def tracking_color(self, name):
+        """Camerakleur als gebied 'name' bij de tracking area van de geselecteerde camera hoort (en die camera niet
+        alle gebieden doet en de heatmap die camera toont), anders None."""
+        c = self.cameras[self.sel] if self.sel is not None and self.sel < len(self.cameras) else None
+        if c is None or not c.areas or self.heat_mode() != "selected" or name not in c.areas:
+            return None
+        return c.color
+
+    def area_names(self):
+        """Namen van alle gebieden (Speelvlak uit de DXF + getekende), uniek, in volgorde van de dekkingslijst."""
+        out = []
+        grid = self.analysis.grid if self.analysis is not None else None
+        names = [n for n, _i in grid.areas] if grid is not None else []
+        for zn in self.zones:
+            names.append(zn.name)
+        for n in names:
+            if n not in out:
+                out.append(n)
+        return out
+
+    def _ta_in_view(self):
+        """Toont de heatmap nu iets buiten een tracking area (dan legenda-item 'Buiten tracking area')?"""
+        an = self.analysis
+        if an is None or not self._analysis_usable():
+            return False
+        mode = self.heat_mode()
+        if mode == "selected":
+            return self.sel is not None and self.sel < len(an.counts) and an.counts[self.sel] is not None
+        if mode in HEAT_MULTICAM:
+            return bool(an.group) and not all(an.counted)
+        return False
+
+    def ta_text(self, cam):
+        return tx("ta_all") if not cam.areas else ", ".join(cam.areas)
+
+    def _update_ta_button(self):
+        """Knop 'Tracking area: … ▾' naast de heatmapkeuze: alleen met een geselecteerde camera en heatmap
+        'Geselecteerde camera'; bij weinig ruimte kort ('Tracking area ▾')."""
+        if not hasattr(self, "btn_ta"):
+            return
+        c = self.cameras[self.sel] if self.sel is not None and self.sel < len(self.cameras) else None
+        show = (c is not None and self.stage is not None and self.heat_mode() == "selected"
+                and self.view_mode() != "operator")
+        if c is not None:
+            full = "%s: %s ▾" % (tx("ta"), pdf_fit(self.ta_text(c), 9, 150))
+            self.btn_ta.configure(text="%s ▾" % tx("ta") if self._ta_short else full)
+            self.btn_ta._full = full
+            if hasattr(self, "lbl_cam_ta"):
+                self.lbl_cam_ta.configure(text=self.ta_text(c))
+        lsig = (self.heat_mode(), self._ta_in_view(), THEME_KEY[0])
+        if getattr(self, "_legend_sig", None) != lsig and hasattr(self, "legend"):
+            self._legend_sig = lsig
+            self._build_legend()                           # 'Buiten tracking area' erbij of eraf
+        if show and not self.btn_ta.winfo_manager():
+            ref = self.cmb_heat if self.cmb_heat.winfo_manager() else self.btn_fit
+            self.btn_ta.pack(side="right", padx=(0, 8), after=ref)
+            self.root.after_idle(self._fit_bars)
+        elif not show and self.btn_ta.winfo_manager():
+            self.btn_ta.pack_forget()
+        win = self._ta_win
+        if win is not None and win.winfo_exists():
+            if c is None:
+                win.destroy()
+            elif getattr(win, "_sig", None) != (id(c), tuple(self.area_names())):
+                self.root.after_idle(win._build)           # andere camera of andere gebieden: opnieuw opbouwen
+            else:
+                win._var_all.set(c.areas is None)             # zelfde camera: alleen de vinkjes bijwerken
+                for n, v in win._vars.items():
+                    v.set(c.areas is None or n in c.areas)
+
+    def set_tracking_area(self, cam, areas, quiet=False):
+        """Tracking area van een camera zetten (None of alle gebieden = alles)."""
+        names = self.area_names()
+        areas = [a for a in (areas or []) if a in names]
+        cam.areas = None if not areas or set(areas) >= set(names) else areas
+        self._ta_known = {id(z): z.name for z in self.zones}
+        self.invalidate("analysis", "zones")
+        self._update_ta_button()
+
+    def show_tracking_area(self):
+        """Venster 'Tracking area van Camera n': Alle gebieden of per gebied een vinkje; werkt direct."""
+        if self.sel is None or self.sel >= len(self.cameras) or self.stage is None:
+            return
+        if self._ta_win is not None and self._ta_win.winfo_exists():
+            self._ta_win.lift()
+            return
+        win = tk.Toplevel(self.root)
+        self._ta_win = win
+        win.title("%s – %s" % (tx("ta"), APP_NAME))
+        self._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(self.root)
+        set_window_icon(win)
+        outer, inner = self._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        body = ttk.Frame(inner, style="Inner.TFrame")
+        body.pack(fill="both", expand=True)
+        win._vars = {}
+
+        def build():
+            for w in body.winfo_children():
+                w.destroy()
+            if self.sel is None or self.sel >= len(self.cameras):
+                win.destroy()
+                return
+            cam = self.cameras[self.sel]
+            names = self.area_names()
+            win._cam = cam
+            win._sig = (id(cam), tuple(names))
+            win._lbl_head = ttk.Label(body, text="%s van %s" % (tx("ta"), cam.name), style="Head.TLabel")
+            win._lbl_head.pack(anchor="w")
+            ttk.Label(body, text="Alleen deze gebieden tellen mee voor dekking, px/m en multicam.",
+                      style="Muted.TLabel", wraplength=self.S(340)).pack(anchor="w", pady=(2, 8))
+            v_all = tk.BooleanVar(master=win, value=cam.areas is None)
+            win._var_all = v_all
+            win._chk_all = ttk.Checkbutton(body, text="Alle gebieden", variable=v_all, style="Card.TCheckbutton",
+                                           command=lambda: (self.set_tracking_area(cam, None) if v_all.get() else
+                                                            v_all.set(True)))
+            win._chk_all.pack(anchor="w", pady=(0, 4))
+            win._vars = {}
+            win._chks = {}
+            for n in names:
+                v = tk.BooleanVar(master=win, value=cam.areas is None or n in cam.areas)
+                win._vars[n] = v
+
+                def toggle(n=n, v=v):
+                    cur = list(names) if cam.areas is None else list(cam.areas)
+                    if v.get() and n not in cur:
+                        cur.append(n)
+                    elif not v.get() and n in cur:
+                        cur.remove(n)
+                    if not cur:
+                        v.set(True)
+                        self.status("Een camera heeft minstens één gebied in zijn tracking area.")
+                        return
+                    self.set_tracking_area(cam, [x for x in names if x in cur])
+                c = ttk.Checkbutton(body, text=n, variable=v, style="Card.TCheckbutton", command=toggle)
+                c.pack(anchor="w", padx=(18, 0))
+                win._chks[n] = c
+            ttk.Label(body, text="Gebied ontbreekt? Teken het bij Gebieden.", style="Muted.TLabel").pack(
+                anchor="w", pady=(8, 0))
+        win._build = build
+        build()
+        bf = ttk.Frame(inner, style="Inner.TFrame")
+        bf.pack(fill="x", pady=(12, 0))
+        ttk.Button(bf, text="Klaar", style="Accent.TButton", command=win.destroy).pack(side="right")
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.bind("<Return>", lambda e: win.destroy())
+        win.update_idletasks()                             # onder de knop, binnen het scherm
+        b = self.btn_ta if self.btn_ta.winfo_ismapped() else self.canvas
+        x = min(b.winfo_rootx(), self.root.winfo_rootx() + self.root.winfo_width() - win.winfo_reqwidth() - 16)
+        win.geometry("+%d+%d" % (max(0, x), b.winfo_rooty() + b.winfo_height() + 6))
+
+    def _sync_tracking_areas(self):
+        """Gebieden hernoemd, gewist of nieuw: tracking areas van de camera's bijwerken + melding (v0.029)."""
+        known = self._ta_known
+        now = {id(z): z.name for z in self.zones}
+        self._ta_known = now
+        if known is None:
+            return
+        msgs = []
+        for zid, old in known.items():
+            new = now.get(zid)
+            for c in self.cameras:
+                if not c.areas or old not in c.areas:
+                    continue
+                if new is None:
+                    if old in {z.name for z in self.zones}:
+                        continue                      # er is nog een gebied met dezelfde naam
+                    c.areas = [a for a in c.areas if a != old]
+                    if not c.areas:
+                        c.areas = None
+                        msgs.append("%s had alleen '%s' als tracking area; nu weer alle gebieden." % (c.name, old))
+                elif new != old:
+                    c.areas = [new if a == old else a for a in c.areas]
+        added = [n for zid, n in now.items() if zid not in known]
+        for n in added:
+            for c in self.cameras:
+                if c.areas and n not in c.areas:
+                    msgs.append("Nieuw gebied '%s' hoort niet bij de tracking area van %s (eigen keuze)." % (n, c.name))
+        if msgs:
+            self.status("  ".join(msgs))
+            self._update_ta_button()
 
     def _build_legend(self):
         """Legenda onder de plattegrond; loopt door naar een tweede regel als hij niet past."""
@@ -7779,7 +8115,10 @@ class App:
         width = max(cv.winfo_width(), 200)
         font = (FONT_FAMILY, 9)
         x, y, line_h = 0, 2, 18
-        for col, text in legend_items(self.heat_mode(), compact=True):
+        items = list(legend_items(self.heat_mode(), compact=True))
+        if self._ta_in_view():
+            items.append((_mix(QUALITY_CLASSES[1][2], THEME["plan_bg"], 1.0 - TRACK_FADE), tx("ta_out")))
+        for col, text in items:
             t = cv.create_text(0, 0, text=text, anchor="nw", font=font, fill=COL_MUTED)
             x0, _y0, x1, _y1 = cv.bbox(t)
             need = (x1 - x0) + (18 if col is not None else 0)
@@ -8116,6 +8455,7 @@ class App:
                 t.column(c, width=v)
 
     def refresh_tree(self):
+        self._update_ta_button()
         kids = self.tree.get_children()
         rebuild = len(kids) != len(self.cameras)
         if rebuild:
@@ -8124,10 +8464,11 @@ class App:
         for i, c in enumerate(self.cameras):
             cov = fmt(an.stats[i]["coverage"], 0, "%") if an is not None else ""
             vals = ("✓" if c.mc else "–", c.lens, cov)
+            name = "  " + c.name + (TA_MARK if c.areas else "")     # eigen tracking area: dekking gaat over een deel
             if rebuild:
-                self.tree.insert("", "end", iid=str(i), text="  " + c.name, values=vals)
+                self.tree.insert("", "end", iid=str(i), text=name, values=vals)
             else:
-                self.tree.item(str(i), text="  " + c.name, values=vals)
+                self.tree.item(str(i), text=name, values=vals)
         if self.sel is not None and str(self.sel) in self.tree.get_children():
             if self.tree.selection() != (str(self.sel),):
                 self.tree.selection_set(str(self.sel))
@@ -8167,6 +8508,7 @@ class App:
             for key, nd in (("x", 2), ("y", 2), ("z", 2), ("pan", 1), ("tilt", 1), ("roll", 1)):
                 self.vars_num[key].set(fmt(getattr(c, key), nd))
         self._loading_props = False
+        self._update_ta_button()
 
     def apply_props(self, reload=True):
         if self._loading_props or self.sel is None or self.sel >= len(self.cameras):
@@ -8369,6 +8711,7 @@ class App:
             return
         t0 = time.perf_counter()
         if "analysis" in d:
+            self._sync_tracking_areas()
             grid = self.current_grid(self._dragging())
             prev = self.analysis
             if (prev is None or prev.grid is not grid) and self._last_fine is not None and self._last_fine.grid is grid:
@@ -8407,11 +8750,13 @@ class App:
         if "heat" in d:
             self._update_heat()
         t_h1 = time.perf_counter()
-        if "obst" in d or "zones" in d:
+        if "obst" in d or "zones" in d or "cameras" in d:
             # alleen opnieuw tekenen als blokken, gebieden, selectie of tabblad echt veranderd zijn
+            tsel = self.cameras[self.sel] if self.sel is not None and self.sel < len(self.cameras) else None
             sig = (tuple(o.key() + (o.name,) for o in self.obstacles), tuple(z.key() + (z.name,) for z in self.zones),
                    self.osel, self.zsel, self._left_tab(), round(self.view_s, 6), round(self.view_ox, 2),
-                   round(self.view_oy, 2))
+                   round(self.view_oy, 2), None if tsel is None else (tsel.color, tuple(tsel.areas or ())),
+                   self.heat_mode())
             if sig != self._shape_sig or "plan" in d:
                 self._shape_sig = sig
                 self.blocks.draw()
@@ -8552,7 +8897,7 @@ class App:
     def _cell_colors(self):
         if not self._analysis_usable():
             return [STAGE_FILL] * len(self.current_grid())
-        return self.analysis.colors(self.heat_mode(), self.sel)
+        return self.analysis.colors(self.heat_mode(), self.sel, THEME["plan_bg"])
 
     def _update_heat(self):
         """Heatmap als één afbeelding: alleen opnieuw maken als kleuren of beeld veranderen."""
@@ -9138,6 +9483,7 @@ class App:
         return VIEW_KEY.get(self.var_view.get(), "top")
 
     def on_view_change(self):
+        self.root.after_idle(self._update_ta_button)
         op = self.view_mode() == "operator"
         if op and not self.btn_one.winfo_ismapped():
             self.btn_one.pack(side="left", padx=(8, 0), after=self.cmb_view)
@@ -10686,7 +11032,7 @@ class SelfTest:
                       ("gebieden", self.t_areas), ("vrije vorm en omtrek uit DXF", self.t_polygon),
                       ("blokken", self.t_blocks), ("personen (meetpoppen)", self.t_persons),
                       ("operator view", self.t_operator), ("projectgegevens", self.t_project_info),
-                      ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg),
+                      ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg), ("tracking area", self.t_tracking),
                       ("opslaan en openen", self.t_save_open), ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
@@ -12674,6 +13020,135 @@ class SelfTest:
         app.persons.select(app.persons.items.index(per))
         app.persons.delete()
         app.set_project_info(*keep)
+        self.settle()
+        self.check("terug als eerst", self.state() == self.start)
+
+    def t_tracking(self):
+        """Tracking area per camera (v0.029): kiezen, waarden, kleuren, camerabeeld, legenda, multicam, hernoemen,
+        wissen, nieuw gebied, PDF, opslaan."""
+        app = self.app
+        self.tab(0)
+        app.select(0)
+        app.var_heat.set(HEAT_LABEL["selected"])
+        app._build_legend()
+        app.invalidate("heat")
+        self.settle()
+        cam = app.cameras[0]
+        self.check("standaard: tracking area = alle gebieden (niets in het bestand)", cam.areas is None and
+                   "areas" not in cam.to_dict() and app.analysis.counts[0] is None)
+        app._update_ta_button()
+        self.root.update()
+        self.check("werkbalk: knop 'Tracking area: alle gebieden'", app.btn_ta.winfo_ismapped() and
+                   app.btn_ta.cget("text").startswith(tx("ta")), app.btn_ta.cget("text"))
+        st_all = dict(app.analysis.stats[0])
+        fx, fy = self._free_spot()
+        zn = HeatZone("Zelftest-TA", fx, fy, w=8.0, d=4.0, z=app.stage.surface_z)
+        app.areas.items.append(zn)
+        app.areas.refresh()
+        app.areas.invalidate()
+        self.settle()
+        app.show_tracking_area()
+        self.root.update()
+        win = app._ta_win
+        if win is None or not win.winfo_exists():
+            self.check("venster Tracking area opent", False)
+            return
+        names = app.area_names()
+        self.check("venster: kop, 'Alle gebieden' en een vinkje per gebied",
+                   win._lbl_head.cget("text") == "%s van %s" % (tx("ta"), cam.name) and win._var_all.get() and
+                   list(win._vars) == names and all(v.get() for v in win._vars.values()), ", ".join(names))
+        for n in names:
+            if n != "Zelftest-TA":
+                win._chks[n].invoke()
+        self.root.update()
+        self.settle()
+        an = app.analysis
+        self.check("alleen 'Zelftest-TA' aangevinkt -> tracking area van camera 1", cam.areas == ["Zelftest-TA"] and
+                   an.counts[0] is not None and not win._var_all.get(), cam.areas)
+        bad = clipped_widgets(win)
+        self.check("venster Tracking area: niets afgesneden", not bad, "; ".join(bad[:4]))
+        self.shot("venster Tracking area", win)
+        win._chks["Zelftest-TA"].invoke()
+        self.root.update()
+        self.check("laatste gebied uitvinken kan niet (minstens één)", cam.areas == ["Zelftest-TA"] and
+                   win._vars["Zelftest-TA"].get() and "minstens" in app._status_full, app._status_full)
+        idxs = [k for n, ks in an.grid.areas if n == "Zelftest-TA" for k in ks]
+        st = an.stats[0]
+        ca = an.grid.cell_area
+        self.check("waarden alleen over de tracking area (oppervlakte, gebiedenlijst)",
+                   abs((st["area"] + st["blocked_area"]) - len(idxs) * ca) <= len(idxs) * ca * 0.6 + 1e-6 and
+                   [a[0] for a in st["areas"]] == ["Zelftest-TA"] and st["area"] <= st_all["area"] + 1e-6,
+                   "%s m² van %s m² (gebied %s m²)" % (fmt(st["area"], 1), fmt(st_all["area"], 0), fmt(len(idxs) * ca, 1)))
+        self.check("cameralijst: teken achter de naam, Dekking = tracking area",
+                   app.tree.item("0", "text").endswith(TA_MARK) and fmt(st["coverage"], 0, "%") in
+                   app.tree.item("0", "values"), app.tree.item("0", "text"))
+        self.check("werkbalk en eigenschappen tonen de keuze (bij weinig ruimte kort: 'Tracking area ▾')",
+                   "Zelftest-TA" in app.btn_ta._full and (app._ta_short or "Zelftest-TA" in app.btn_ta.cget("text"))
+                   and app.lbl_cam_ta.cget("text") == "Zelftest-TA", app.btn_ta.cget("text"))
+        cols = an.colors("selected", 0, "#FFFFFF")
+        full = Analysis(app.stage, [Camera.from_dict({k: v for k, v in cam.to_dict().items() if k != "areas"})],
+                        an.target_h, an.res, masks=app.sightline.masks, obstacles=app.obstacles, grid=an.grid)
+        c0 = full.colors("selected", 0, "#FFFFFF")
+        cnt = an.counts[0]
+        inside = all(a == b for a, b, k in zip(cols, c0, cnt) if k)
+        outside = all(a == _mix(b, "#FFFFFF", 1.0 - TRACK_FADE) for a, b, k in zip(cols, c0, cnt) if not k)
+        self.check("heatmap: binnen gelijk, buiten vaag (%d %% sterkte)" % round(TRACK_FADE * 100), inside and outside)
+        dots = camera_view_geometry(app.stage, an, 0, 480, 270, False)[0]
+        self.check("camerabeeld: punten buiten de tracking area klein en grijs",
+                   any(c == VIEW_OUT_DOT for _x, _y, c in dots) or all(cnt), "%d grijs van %d" % (
+                       sum(1 for _x, _y, c in dots if c == VIEW_OUT_DOT), len(dots)))
+        app._build_legend()
+        self.root.update()
+        texts = [app.legend.itemcget(i, "text") for i in app.legend.find_all() if app.legend.type(i) == "text"]
+        self.check("legenda: 'Buiten tracking area'", tx("ta_out") in texts)
+        app.areas.draw()
+        lines = [i for i in app.canvas.find_withtag("zone") if app.canvas.type(i) == "line"]
+        self.check("gebied in de tracking area: rand in de camerakleur",
+                   any(app.canvas.itemcget(i, "fill").upper() == cam.color.upper() for i in lines))
+        tb = app.tool_bar
+        need = sum(c.winfo_reqwidth() for c in tb.winfo_children() if c.winfo_ismapped())
+        self.check("werkbalk past met de knop Tracking area", need <= tb.winfo_width() + 2,
+                   "%d van %d px%s" % (need, tb.winfo_width(), ", kort" if app._ta_short else ""))
+        self.shot("tracking area")
+        # ---- PDF ----
+        tmp = os.path.join(self.tmp, "ta.pdf")
+        filedialog.asksaveasfilename = lambda **k: tmp
+        app.run_export_pdf()
+        txt = pdf_plain(pdf_text(tmp)[1]) if os.path.exists(tmp) else b""
+        self.check("PDF: regel 'Tracking area', legenda en uitleg in Hoe lees je dit",
+                   _pdf_str(tx("ta"))[1:-1] in txt and _pdf_str(tx("ta_out"))[1:-1] in txt and
+                   _pdf_key_bytes("hw_ta1") in txt)
+        filedialog.asksaveasfilename = lambda **k: ""
+        # ---- hernoemen, nieuw gebied, wissen ----
+        app.areas.select(len(app.zones) - 1)
+        app.areas.var_name.set("Zelftest-TA2")
+        app.areas.apply()
+        self.settle()
+        self.check("gebied hernoemd: tracking area volgt", cam.areas == ["Zelftest-TA2"], cam.areas)
+        zn2 = HeatZone("Zelftest-nieuw", fx + 12.0, fy, w=4.0, d=4.0, z=app.stage.surface_z)
+        app.areas.items.append(zn2)
+        app.areas.refresh()
+        app.areas.invalidate()
+        self.settle()
+        self.check("nieuw gebied: niet bij een eigen keuze + melding", cam.areas == ["Zelftest-TA2"] and
+                   "Zelftest-nieuw" in app._status_full, app._status_full)
+        app.areas.select(app.zones.index(zn2))
+        app.areas.delete()
+        app.areas.select(app.zones.index(zn))
+        app.areas.delete()
+        self.settle()
+        self.check("laatste gebied gewist: weer alle gebieden + melding", cam.areas is None and
+                   "alle gebieden" in app._status_full, app._status_full)
+        # ---- multicam en opslaan ----
+        app.set_tracking_area(cam, [n for n in app.area_names()][:1])
+        self.settle()
+        d = cam.to_dict()
+        back = Camera.from_dict(json.loads(json.dumps(d)))
+        self.check("opslaan en lezen: tracking area blijft", back.areas == cam.areas and
+                   Camera.from_dict({"name": "x"}).areas is None, d.get("areas"))
+        app.set_tracking_area(cam, None)
+        if win.winfo_exists():
+            win.destroy()
         self.settle()
         self.check("terug als eerst", self.state() == self.start)
 
