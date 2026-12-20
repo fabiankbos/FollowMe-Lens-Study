@@ -42,7 +42,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.028"
+VERSION = "v0.028.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -201,10 +201,19 @@ TEXTS = {
     "fm_note1": ("Posities in meters (de coördinaten van de tekening), rotaties en beeldhoeken in graden.", None),
     "fm_note2": ("hFov en vFov zonder lensvervorming, zoals Follow-Me ze toont. Mirror + Flip aan = camera "
                  "ondersteboven.", None),
-    "v_fm_pos": ("Follow-Me Position X / Y / Z", None),
-    "v_fm_rot": ("Follow-Me Rotation X / Y / Z", None),
-    "v_fm_fov": ("Follow-Me hFov / vFov", None),
-    "v_fm_mf": ("Follow-Me Mirror / Flip", None),
+    # --- camerapagina (v0.028.1: kort en voor de klant) ---
+    "cp_t_cover": ("Dekking", None),
+    "cp_t_pxm": ("Px/m (min – max)", None),
+    "cp_t_person": ("Persoon 1,80 m", None),
+    "cp_t_worst": ("Slechtste plek", None),
+    "cp_mount": ("Ophanghoogte", None),
+    "cp_dist": ("Afstand tot het speelvlak", None),
+    "cp_areas": ("Dekking per gebied", None),
+    "cp_total": ("Totaal", None),
+    "cp_fm": ("Follow-Me", None),
+    "cp_fm_pos": ("Position X / Y / Z", None),
+    "cp_fm_rot": ("Rotation X / Y / Z", None),
+    "cp_fm_misc": ("hFov  •  Mirror / Flip", None),
     # --- personen ---
     "ps_title": ("Personen", None),
     "ps_name": ("Persoon", None),
@@ -4444,14 +4453,60 @@ def fm_values(cam):
             "mirror": bool(cam.flip), "flip": bool(cam.flip), "lens": cam.lens}
 
 
-def fm_rows(cam):
-    """Follow-Me-blok voor de waardenlijst van een camerapagina -> [(label, waarde)]."""
+def camera_summary(cam, st):
+    """Wat de camerapagina van de PDF toont (v0.028.1: kort, voor de klant) -> dict:
+      tiles  [(label, waarde, kleur of None)]  Dekking, Px/m, Persoon 1,80 m, Slechtste plek (kleur = kwaliteit)
+      rows   [(label, waarde)]                 Camera, Lens, Ophanghoogte, Afstand tot het speelvlak, Geblokkeerd
+      areas  [(naam, %, m²)]                   dekking per gebied, gebieden met 0 % weg; leeg bij één gebied
+      total  (%, m²)
+      fm     [(label, waarde)]                 Follow-Me: Position, Rotation, hFov + Mirror/Flip"""
+    pmin, pmax = st.get("pxm_min"), st.get("pxm_max")
+    tiles = [(tx("cp_t_cover"), fmt(st.get("coverage"), 1, "%"), None),
+             (tx("cp_t_pxm"), "%s – %s" % (fmt(pmin, 0), fmt(pmax, 0)), None),
+             (tx("cp_t_person"), tx("range_px", fmt(person_px(pmin), 0), fmt(person_px(pmax), 0)), None),
+             (tx("cp_t_worst"), quality_name(pmin) if pmin is not None else "–",
+              quality_color(pmin) if pmin is not None else None)]
+    rows = [(tx("v_camera"), CAMERA_MODEL), (tx("v_lens"), cam.lens_obj().name),
+            (tx("cp_mount"), fmt(cam.z, 2, "m")),
+            (tx("cp_dist"), "%s – %s" % (fmt(st.get("dist_min"), 1), fmt(st.get("dist_max"), 1, "m"))),
+            (tx("v_blocked"), "%s  (%s)" % (fmt(st.get("blocked", 0.0), 1, "%"), fmt(st.get("blocked_area", 0.0), 0,
+                                                                                         "m²")))]
+    areas = st.get("areas", [])
+    areas = [(n, pct, m2) for n, pct, m2 in areas if pct and pct > 0.0] if len(areas) > 1 else []
     v = fm_values(cam)
     onoff = lambda b: tx("on") if b else tx("off")
-    return [(tx("v_fm_pos"), "%s / %s / %s" % (fmt(v["x"], 2), fmt(v["y"], 2), fmt(v["z"], 2))),
-            (tx("v_fm_rot"), "%s / %s / %s" % (fmt(v["rx"], 2), fmt(v["ry"], 2), fmt(v["rz"], 2))),
-            (tx("v_fm_fov"), "%s / %s" % (fmt(v["hfov"], 2, "°"), fmt(v["vfov"], 2, "°"))),
-            (tx("v_fm_mf"), "%s / %s" % (onoff(v["mirror"]), onoff(v["flip"])))]
+    fm = [(tx("cp_fm_pos"), "%s / %s / %s" % (fmt(v["x"], 2), fmt(v["y"], 2), fmt(v["z"], 2))),
+          (tx("cp_fm_rot"), "%s / %s / %s" % (fmt(v["rx"], 2), fmt(v["ry"], 2), fmt(v["rz"], 2))),
+          (tx("cp_fm_misc"), "%s  •  %s / %s" % (fmt(v["hfov"], 2, "°"), onoff(v["mirror"]), onoff(v["flip"])))]
+    return {"tiles": tiles, "rows": rows, "areas": areas, "total": (st.get("coverage"), st.get("area")), "fm": fm}
+
+
+def _pdf_tiles(pdf, x, y, tiles, width):
+    """Kerncijfers als tegels (2 x 2): klein bijschrift, groot getal; een kleur = streepje links -> y eronder."""
+    gap, th = 8.0, 46.0
+    tw = (width - gap) / 2.0
+    for k, (lab, val, col) in enumerate(tiles):
+        tx0 = x + (k % 2) * (tw + gap)
+        ty0 = y + (k // 2) * (th + gap)
+        pdf.rrect(tx0, ty0, tw, th, 5, fill=PDF_ROW)
+        if col:
+            pdf.rrect(tx0, ty0, 5, th, 2.5, fill=col)
+        pdf.text(tx0 + 12, ty0 + 15, pdf_fit(lab, 7.5, tw - 18), 7.5, False, PDF_MUTED)
+        pdf.text(tx0 + 12, ty0 + 36, pdf_fit(val, 15, tw - 18, True), 15, True)
+    return y + 2 * th + gap
+
+
+def _pdf_legend_line(pdf, x, y, maxw):
+    """Legenda op één regel (zoals onder de plattegrond op het scherm): kleurblokje + korte tekst."""
+    items = [(col, text) for col, text in legend_items("selected", compact=True) if col]
+    for size in (7.5, 7.0, 6.5, 6.0):
+        need = sum(9 + text_width(t, size) + 10 for _c, t in items)
+        if need <= maxw:
+            break
+    for col, text in items:
+        pdf.rect(x, y - 6.5, 7, 7, fill=col)
+        pdf.text(x + 9, y, text, size, False, PDF_TEXT)
+        x += 9 + text_width(text, size) + 10
 
 
 def _pdf_fm_sheet(pdf, analysis):
@@ -4846,23 +4901,31 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
         pdf.text(vx, vy - 6, tx("cp_view"), 9.5, True)
         _pdf_camera_view(pdf, stage, analysis, ci, vx, vy, vw, vh, people=people_by_cam.get(ci))
         pdf.text(vx, 366, tx("cp_plan"), 9.5, True)
-        _pdf_plan(pdf, (vx, 372, 236, 200), stage, analysis, "selected", ci, ci)
+        _pdf_plan(pdf, (vx, 372, 236, 184), stage, analysis, "selected", ci, ci)
         pdf.text(vx + 244, 366, tx("cp_side"), 9.5, True)
-        _pdf_ortho(pdf, (vx + 244, 372, 236, 200), stage, analysis, "camside", ci)
-        x = 530
-        pdf.text(x, 70, tx("cp_values"), 11, True)
-        rows = camera_value_rows(cam, analysis.stats[ci], analysis) + [(None, None)] + fm_rows(cam)
+        _pdf_ortho(pdf, (vx + 244, 372, 236, 184), stage, analysis, "camside", ci)
+        _pdf_legend_line(pdf, vx, 568, 480)
+        x, w = 530.0, 284.0
+        sm = camera_summary(cam, analysis.stats[ci])
+        y = _pdf_tiles(pdf, x, 64, sm["tiles"], w) + 16
         people = people_by_cam.get(ci) or []
-        legend_h = 22 + 13 * len(legend_items("selected"))
-        ppl_rows = min(len(people), 8)
-        ppl_h = (34 + 12 * ppl_rows + (12 if len(people) > ppl_rows else 0)) if people else 0
-        avail = PDF_CONTENT_BOTTOM - 90 - legend_h - ppl_h
-        step = max(10.0, min(15.0, avail / max(1, len(rows) - 0.5)))
-        y = _pdf_value_table(pdf, x, 90, rows, 288, step)
+        y = _pdf_value_table(pdf, x + 4, y, sm["rows"], w, 14.0, label_w=130) + 6
+        pdf.text(x, y, tx("cp_areas"), 9.5, True)
+        y += 14
+        rows = [(n, "%s  (%s)" % (fmt(pct, 1, "%"), fmt(m2, 0, "m²"))) for n, pct, m2 in sm["areas"]]
+        rows.append((tx("cp_total"), "%s  (%s)" % (fmt(sm["total"][0], 1, "%"), fmt(sm["total"][1], 0, "m²"))))
+        ppl_rows = min(len(people), 6)
+        room = PDF_CONTENT_BOTTOM - y - 14 * 4 - 28 - ((30 + 12 * ppl_rows + 12) if people else 0)
+        keep = max(1, min(len(rows) - 1, int(room // 13) - 1))
+        if len(rows) - 1 > keep:
+            rest = len(rows) - 1 - keep
+            rows = rows[:keep] + [(tx("ps_more", rest), "")] + rows[-1:]
+        y = _pdf_value_table(pdf, x + 4, y, rows, w, 13.0, label_w=130) + 6
+        pdf.text(x, y, tx("cp_fm"), 9.5, True)
+        y = _pdf_value_table(pdf, x + 4, y + 14, sm["fm"], w, 13.0, label_w=130)
         if people:
-            pdf.text(x, y + 8, tx("ps_title"), 9.5, True)
-            y = _pdf_person_table(pdf, x, y + 24, people, 288, ppl_rows)
-        _pdf_legend(pdf, x, y + 12, "selected", analysis.res_label, analysis.target_h, footnote=False)
+            pdf.text(x, y + 6, tx("ps_title"), 9.5, True)
+            _pdf_person_table(pdf, x + 4, y + 22, people, w, ppl_rows)
 
     pages = [("cover", None, None, None)]
     if parts["howto"]:
@@ -10392,11 +10455,13 @@ def pdf_text(path):
 PDF_KEYS_BASE = ["subtitle_model", "ov_title", "ov_setup", "ov_setup1", "ov_setup2", "ov_obst", "n_block",
                  "col_camera", "col_lens", "col_hv", "col_pos", "col_pantilt", "col_cover", "col_pxm", "col_person",
                  "st_title", "st_sub", "st_front", "st_side", "st_top", "ortho_floor", "ortho_target", "cp_view",
-                 "cp_plan", "cp_side", "cp_values", "lg_title", "page_of",
+                 "cp_plan", "cp_side", "page_of",
                  "q_excellent", "q_good", "q_fair", "q_poor", "not_visible", "blocked", "v_camera", "v_lens",
-                 "v_profile", "v_fov", "v_res", "v_flip", "v_pos", "v_ptr", "v_height", "v_aim", "v_aim_dist",
-                 "v_aim_img", "v_aim_pxm", "v_cover_area", "v_cover_total", "v_blocked", "v_near", "v_far",
-                 "v_near_img", "v_far_img", "v_pxm", "v_person", "v_worst"]
+                 "v_blocked", "cp_t_cover", "cp_t_pxm", "cp_t_person", "cp_t_worst", "cp_mount", "cp_dist", "cp_areas",
+                 "cp_total", "cp_fm", "cp_fm_pos", "cp_fm_rot", "cp_fm_misc"]
+# Niet meer op de camerapagina van de PDF (v0.028.1: kort, voor de klant); staan nog wel in het Waarden-paneel
+PDF_KEYS_GONE = ["cp_values", "v_profile", "v_fov", "v_flip", "v_ptr", "v_height", "v_aim", "v_aim_dist",
+                 "v_aim_img", "v_aim_pxm", "v_near_img", "v_far_img", "v_worst", "v_cover_total"]
 # Teksten van het PDF-pakket (v0.028) die in een PDF met alle onderdelen, een persoon en multicam staan
 PDF_KEYS_PKG = ["cv_venue", "cv_client", "cv_date", "cv_author", "cv_rev", "cv_export", "cv_note",
                 "cv_cams", "cv_made", "ft_export", "hw_title", "hw_sub", "hw_pxm_h", "hw_pxm1", "hw_pxm2", "hw_pxm_ex",
@@ -10404,7 +10469,7 @@ PDF_KEYS_PKG = ["cv_venue", "cv_client", "cv_date", "cv_author", "cv_rev", "cv_e
                 "hw_cam1", "hw_cam2", "hw_cam3", "hw_cam4", "hw_fm_h", "hw_fm1", "hw_prj_h", "hw_prj_target",
                 "hw_prj_target_v", "hw_prj_res", "hw_prj_model", "hw_prj_overlap", "hw_prj_grid", "fm_title", "fm_sub",
                 "fm_xp", "fm_yp", "fm_zp", "fm_xr", "fm_yr", "fm_zr", "fm_hfov", "fm_vfov", "fm_mirror", "fm_flip",
-                "fm_note1", "fm_note2", "v_fm_pos", "v_fm_rot", "v_fm_fov", "v_fm_mf", "ps_title", "ps_name", "ps_len",
+                "fm_note1", "fm_note2", "ps_title", "ps_name", "ps_len",
                 "ps_px", "ps_state", "op_title", "op_sub", "op_mon"]
 # Alleen met multicam aan (hoe lees je dit: gat, gedeeld/overlap, overlapgrens; operator: groep)
 PDF_KEYS_PKG_MC = ["hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_prj_overlap"]
@@ -10427,6 +10492,11 @@ def load_expectations(fmls):
         return data if isinstance(data, dict) else {"fout": "geen object"}
     except (OSError, ValueError) as exc:
         return {"fout": str(exc)}
+
+
+def PDF_AREA_LABEL(name):
+    """Naam van een gebied zoals hij OP DE PLATTEGROND staat (vet, 8 pt), niet in de dekkingstabel."""
+    return re.compile(rb"/F2 8\.00 Tf [-0-9. ]+Td " + re.escape(_pdf_str(name)) + rb" Tj")
 
 
 def pdf_plain(txt):
@@ -12174,29 +12244,52 @@ class SelfTest:
                    "%d pagina's, %d kB, %.1f s" % (pages, len(raw) // 1024, time.perf_counter() - t0))
         for c in app.cameras:
             self.check("PDF: camera '%s' staat erin" % c.name, ("(%s" % c.name).encode("latin-1", "replace") in txt)
-        self.check("PDF: gebiedsnaam staat erin", b"(Zelftest-PDF)" in txt)
+        self.check("PDF: gebiedsnaam staat op de plattegrond", PDF_AREA_LABEL("Zelftest-PDF").search(txt))
         self.check("PDF: project/versie", VERSION.encode() in raw or VERSION.encode() in txt)
         keys = [k for k in PDF_KEYS_BASE if len(app.cameras) >= 2 or k not in PDF_KEYS_MULTI_CAM]
         missing = [k for k in keys if _pdf_key_bytes(k) not in txt]
         self.check("PDF: alle %d vaste teksten staan erin" % len(keys), not missing, ", ".join(missing))
+        gone = [k for k in PDF_KEYS_GONE if _pdf_key_bytes(k) in txt]
+        self.check("camerapagina kort: %d technische regels staan er niet meer in (pan/tilt/roll, beeldmidden, "
+                   "lensprofiel ...)" % len(PDF_KEYS_GONE), not gone, ", ".join(gone))
+        cam = app.cameras[0]
+        st = dict(app.analysis.stats[0])
+        sm = camera_summary(cam, st)
+        self.check("camerapagina: 4 tegels, 5 regels, Follow-Me in 3 regels",
+                   [t[0] for t in sm["tiles"]] == [tx("cp_t_cover"), tx("cp_t_pxm"), tx("cp_t_person"),
+                                                   tx("cp_t_worst")] and
+                   [r[0] for r in sm["rows"]] == [tx("v_camera"), tx("v_lens"), tx("cp_mount"), tx("cp_dist"),
+                                                  tx("v_blocked")] and len(sm["fm"]) == 3,
+                   "; ".join("%s %s" % (a, b) for a, b, _c in sm["tiles"]))
+        self.check("camerapagina: lens zonder beeldhoek, slechtste plek in zijn kleur",
+                   sm["rows"][1][1] == cam.lens_obj().name and "°" not in sm["rows"][1][1] and
+                   (st.get("pxm_min") is None or sm["tiles"][3][2] == quality_color(st["pxm_min"])), sm["rows"][1][1])
+        st["areas"] = [("A", 50.0, 10.0), ("B", 0.0, 5.0), ("C", 12.5, 3.0)]
+        two = camera_summary(cam, st)["areas"]
+        st["areas"] = [("A", 50.0, 10.0)]
+        one = camera_summary(cam, st)["areas"]
+        self.check("dekking per gebied: 0 % weg, bij één gebied alleen Totaal", [a[0] for a in two] == ["A", "C"] and
+                   one == [], [a[0] for a in two])
         grid = app.analysis.grid
         if grid is not None and grid.areas and app.stage.floor_layers + app.stage.floor_blocks:
             names = [n for n, _c in grid.areas]
             self.check("speelvlak uit de DXF heet 'Speelvlak' (geen laagnaam + '+n')", names[0] == "Speelvlak" and
                        not any(re.search(r" \+\d+$", n) for n in names), ", ".join(names))
-            self.check("PDF: regel 'Dekking Speelvlak' (niet meer de laagnaam)", b"(Dekking Speelvlak" in txt and
-                       not re.search(rb"\(Dekking [^)]* \+\d+\)", txt))
+            self.check("PDF: gebied 'Speelvlak' in de dekking (niet meer de laagnaam + '+n')", b"(Speelvlak)" in txt and
+                       not re.search(rb"\([^)]* \+\d+\) Tj", txt))
         filedialog.asksaveasfilename = lambda **k: tmp
         app.areas.select(len(app.zones) - 1)
         app.areas.var_pdfname.set(False)
         app.areas.apply()
         app.run_export_pdf()
-        self.check("PDF: naam uit per gebied", b"(Zelftest-PDF)" not in pdf_text(tmp)[1])
+        self.check("PDF: naam uit per gebied (niet op de plattegrond)", not PDF_AREA_LABEL("Zelftest-PDF").search(
+            pdf_text(tmp)[1]))
         app.areas.var_pdfname.set(True)
         app.areas.apply()
         app.var_zones_pdf.set(False)
         app.run_export_pdf()
-        self.check("PDF: gebieden uit", b"(Zelftest-PDF)" not in pdf_text(tmp)[1])
+        self.check("PDF: gebieden uit (niet op de plattegrond)", not PDF_AREA_LABEL("Zelftest-PDF").search(
+            pdf_text(tmp)[1]))
         app.var_zones_pdf.set(zpdf)
         filedialog.asksaveasfilename = lambda **k: ""
         app.run_export_pdf()
