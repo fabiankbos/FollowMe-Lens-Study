@@ -47,7 +47,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.030.3"
+VERSION = "v0.031"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2929,6 +2929,7 @@ def grid_cells(grid, target_h):
     return hit
 
 
+GRID_CACHE_N = 3           # heatmap-rasters (per gebiedenstand) die bewaard blijven: Ctrl+Z van een gebied = direct
 VIEW_CACHE_N = 24           # camerabeelden die bewaard blijven (terugklikken = direct, v0.030)
 
 
@@ -5761,6 +5762,10 @@ ICON_SPECS = {
     "person": [("c", 12, 7.5, 3.5), ("a", 12, 21.5, 7.5, 20, 160)],
     "project": [("r", 5, 3.5, 14, 17, 2), ("l", 8.5, 9, 15.5, 9), ("l", 8.5, 12.5, 15.5, 12.5),
                 ("l", 8.5, 16, 13, 16)],
+    "undo": [("pl", [(9, 5), (4.5, 9.5), (9, 14)]),
+             ("pl", [(4.5, 9.5), (14, 9.5), (17.5, 11), (19.5, 14.5), (17.5, 18), (14, 19.5), (9, 19.5)])],
+    "redo": [("pl", [(15, 5), (19.5, 9.5), (15, 14)]),
+             ("pl", [(19.5, 9.5), (10, 9.5), (6.5, 11), (4.5, 14.5), (6.5, 18), (10, 19.5), (15, 19.5)])],
     "pick": [("pl", [(6, 3), (6, 19), (10.5, 15), (13.5, 21.5), (16, 20.5), (13, 14), (19, 14), (6, 3)])],
     "world": [("c", 12, 12, 8.5), ("l", 3.5, 12, 20.5, 12), ("a", 4, 12, 9.6, -48, 48), ("a", 20, 12, 9.6, 132, 228)],
 }
@@ -7573,6 +7578,144 @@ class PersonSet(ShapeSet):
 #  HOOFDVENSTER
 # ===========================================================================
 
+HIST_LIMIT = 100           # Ctrl+Z: zoveel stappen terug (v0.031)
+HIST_MERGE_S = 1.0         # zelfde soort wijziging aan hetzelfde object binnen zoveel s = één stap (pijltjes)
+TEXT_CLASSES = ("Entry", "TEntry", "Text", "TCombobox", "Spinbox", "TSpinbox")
+
+
+class History:
+    """Ongedaan maken / opnieuw met momentopnames van het project (v0.031). Interface:
+      reset(stand)                 - nieuwe geschiedenis (project/DXF geopend); stand = opgeslagen stand
+      record(label, stand, merge)  - nieuwe stand na een wijziging; zelfde merge-sleutel binnen HIST_MERGE_S
+                                     = samen met de vorige stap (bv. pijltjestoetsen). Gelijk aan nu = niets.
+      undo() / redo()              - (label, stand) om terug te zetten, of None
+      can_undo / can_redo / label_undo / label_redo
+      mark_saved() / dirty         - is de huidige stand anders dan de opgeslagen stand?
+    Standen zijn teksten (JSON): vergelijken is goedkoop en ze kunnen niet per ongeluk veranderen."""
+
+    def __init__(self, limit=HIST_LIMIT):
+        self.limit = limit
+        self.reset(None)
+
+    def reset(self, state):
+        self.undo_stack = []
+        self.redo_stack = []
+        self.cur = state
+        self.saved = state
+        self._last = None
+
+    def record(self, label, state, merge=None, now=None):
+        if state == self.cur:
+            return False
+        now = time.monotonic() if now is None else now
+        if (merge is not None and self._last is not None and self._last[0] == merge and self.undo_stack
+                and now - self._last[1] < HIST_MERGE_S):
+            self.undo_stack[-1] = (label, self.undo_stack[-1][1])   # zelfde stap, nieuwe eindstand
+        else:
+            self.undo_stack.append((label, self.cur))
+            del self.undo_stack[:-self.limit]
+        self.redo_stack = []
+        self.cur = state
+        self._last = (merge, now)
+        return True
+
+    def undo(self):
+        if not self.undo_stack:
+            return None
+        label, before = self.undo_stack.pop()
+        self.redo_stack.append((label, self.cur))
+        self.cur = before
+        self._last = None
+        return label, before
+
+    def redo(self):
+        if not self.redo_stack:
+            return None
+        label, after = self.redo_stack.pop()
+        self.undo_stack.append((label, self.cur))
+        self.cur = after
+        self._last = None
+        return label, after
+
+    @property
+    def can_undo(self):
+        return bool(self.undo_stack)
+
+    @property
+    def can_redo(self):
+        return bool(self.redo_stack)
+
+    @property
+    def label_undo(self):
+        return self.undo_stack[-1][0] if self.undo_stack else ""
+
+    @property
+    def label_redo(self):
+        return self.redo_stack[-1][0] if self.redo_stack else ""
+
+    def mark_saved(self):
+        self.saved = self.cur
+
+    @property
+    def dirty(self):
+        return self.cur is not None and self.cur != self.saved
+
+
+def hist_label(before, after):
+    """Wat er veranderd is tussen twee standen -> (label, merge-sleutel, (onderdeel, index) om te kiezen)."""
+    try:
+        a = json.loads(before) if before else {}
+        b = json.loads(after)
+    except (TypeError, ValueError):
+        return "Wijziging", None, None
+    for key, word, sec in (("cameras", "Camera", "cam"), ("obstacles", "Blok", "obst"),
+                           ("zones", "Gebied", "zone"), ("persons", "Persoon", "person")):
+        la, lb = a.get(key, []), b.get(key, [])
+        if la == lb:
+            continue
+        if len(lb) > len(la):
+            k = next((i for i in range(len(la)) if la[i] != lb[i]), len(la))
+            return "%s '%s' toegevoegd" % (word, lb[k].get("name", word)), None, (sec, k)
+        if len(lb) < len(la):
+            k = next((i for i in range(len(lb)) if la[i] != lb[i]), len(lb))
+            return "%s '%s' verwijderd" % (word, la[k].get("name", word)), None, (sec, min(k, len(lb) - 1)
+                                                                                 if lb else None)
+        k = next(i for i in range(len(la)) if la[i] != lb[i])
+        ca, cb = la[k], lb[k]
+        diff = {f for f in set(ca) | set(cb) if ca.get(f) != cb.get(f)}
+        name = cb.get("name", word)
+        if diff <= {"x", "y", "z", "cx", "cy"}:
+            what = "verplaatst"
+        elif diff <= {"pan", "tilt", "roll", "rot", "angle"}:
+            what = "gedraaid"
+        elif diff == {"lens"}:
+            what = "lens"
+        elif diff == {"name"}:
+            what = "naam"
+        elif diff == {"areas"}:
+            what = "tracking area"
+        elif diff <= {"w", "d", "h", "x", "y", "cx", "cy"}:
+            what = "maat"
+        else:
+            what = "aangepast"
+        return "%s '%s' %s" % (word, name, what), (sec, k, what), (sec, k)
+    if a.get("layout") != b.get("layout"):
+        return "Wereld: indeling toegepast", None, ("world", None)
+    if a.get("pending") != b.get("pending"):
+        return "Wereld: wijziging (nog niet toegepast)", None, ("world", None)
+    if a.get("project") != b.get("project") or a.get("info") != b.get("info"):
+        return "Projectgegevens", ("info",), ("project", None)
+    if a.get("target") != b.get("target") or a.get("res") != b.get("res"):
+        return "Berekening (doelhoogte/resolutie)", ("calc",), ("project", None)
+    if a.get("multicam") != b.get("multicam"):
+        return "Multicam %s" % ("aan" if b.get("multicam") else "uit"), None, ("cam", None)
+    if a.get("pdf_parts") != b.get("pdf_parts") or a.get("zones_pdf") != b.get("zones_pdf"):
+        return "PDF-keuzes", None, None
+    if a.get("unit") != b.get("unit"):
+        return "DXF-eenheid", None, ("world", None)
+    return "Wijziging", None, None
+
+
 LOAD_PAUSE_MS = 150        # zichtlijn en camerabeeld wachten zo lang per keer zolang er geladen/toegepast wordt
 CLICK_SLOW = 0.15          # klik/actie die langer duurt komt in perf.log (v0.030)
 CLICK_BUSY = 0.30          # zo lang of langer verwacht: wachtcursor (draaiend bolletje) tijdens het werk
@@ -7624,6 +7767,9 @@ class ClickTimer:
     def _on_click(self, ev):
         self.t0 = time.perf_counter()
         self.what = self.describe(ev.widget)
+        hook = getattr(self, "after_click", None)
+        if hook is not None:
+            hook()
         if self._job is None:
             self._job = self.root.after(1, self._poll)
 
@@ -7713,6 +7859,7 @@ class App:
         self.clicks = ClickTimer(root, path=os.path.join(app_data_dir(), "perf.log"))   # klikmeter (v0.030)
         self.clicks.pending = lambda: self._render_job is not None
         self.clicks.watch(root)
+        self.clicks.after_click = self._hist_soon           # ook klikken in losse vensters (v0.031)
         self._heat_t = (0.0, 0.0)
         self._drag_ui_t = 0.0            # laatste keer lijst/waarden bijgewerkt tijdens slepen
         self._dirty_ui = set()
@@ -7734,6 +7881,11 @@ class App:
         self._pick_level = "outer"       # wat een klik kiest: outer (buitenste blok), inner, layer
         self._sel_key = None             # wat de blauwe markering nu toont (niet opnieuw tekenen als gelijk)
         self._hold_bg = False            # zelftest: achtergrondwerk even stil om alleen de klik zelf te meten
+        self.history = History()         # Ctrl+Z / Ctrl+Y (v0.031)
+        self._hist_job = None
+        self._hist_force = False
+        self._hist_restoring = False
+        self._hist_reset_next = True     # na het eerstvolgende laden: nieuwe geschiedenis
         self._hover_key = None
         # zichtlijn (achtergrondberekening in kleine stukjes in de interface-thread)
         self.sightline = Sightline()
@@ -7847,6 +7999,11 @@ class App:
         self.btn_save = mbtn("save", "Project opslaan", "save", self.save_project)
         self.btn_openp = mbtn("openp", "Project openen", "open", self.open_project)
         self.btn_dxf = mbtn("dxf", "DXF openen", "dxf", self.open_dxf)
+        self.btn_redo = mbtn("redo", "", "redo", self.redo, padx=(2, S(16)))       # v0.031 (rechts van ↶)
+        self.btn_undo = mbtn("undo", "", "undo", self.undo)
+        for b in (self.btn_undo, self.btn_redo):
+            b.bind("<Enter>", lambda e, bb=b: self._widget_tip(bb, True), add="+")
+            b.bind("<Leave>", lambda e, bb=b: self._widget_tip(bb, False), add="+")
 
         # --- zijbalk (indeling C): kies wat er in de lijst staat ---
         rail = ttk.Frame(root, style="Rail.TFrame", padding=(S(4), S(6)))
@@ -8101,6 +8258,14 @@ class App:
         root.bind("<Control-n>", lambda e: self.add_camera() if self.stage is not None else None)
         root.bind("<F5>", lambda e: self.fit_view())
         root.bind("<KeyPress-a>", self._pick_key, add="+")
+        root.bind("<Control-z>", self._key_undo)                # v0.031: ongedaan maken / opnieuw
+        root.bind("<Control-Z>", self._key_redo)                # Ctrl+Shift+Z
+        root.bind("<Control-y>", self._key_redo)
+        root.bind("<Control-Y>", self._key_redo)
+        root.bind("<ButtonRelease>", lambda e: self._hist_soon(), add="+")
+        root.bind("<KeyRelease>", self._hist_key, add="+")
+        root.bind("<FocusOut>", lambda e: self._hist_soon(force=True), add="+")
+        root.bind("<FocusIn>", self._hist_focus_in, add="+")
         root.bind("<KeyPress-A>", self._pick_key, add="+")
         root.bind("<Control-D>", lambda e: self.toggle_perf())
         self.tree.bind("<Delete>", lambda e: self.del_camera())
@@ -8961,7 +9126,7 @@ class App:
 
     # ------------------------------------------------------------- DXF laden
     def open_dxf(self):
-        if self._loading:
+        if self._loading or not self._confirm_discard():
             return
         path = filedialog.askopenfilename(title="Stage-DXF openen",
                                           initialdir=self.settings.get("last_dir", ""),
@@ -8970,6 +9135,7 @@ class App:
             return
         self.settings["last_dir"] = os.path.dirname(path)
         save_settings(self.settings)
+        self._hist_reset_next = True
         self.cameras = []
         self.sel = None
         self.obstacles = []
@@ -9099,6 +9265,12 @@ class App:
         else:
             self.fit_view()
             self.invalidate("analysis")
+        if self._hist_reset_next:            # v0.031: project/DXF geopend -> nieuwe geschiedenis, niets gewijzigd
+            self._hist_reset_next = False
+            self.history.reset(self.hist_state())
+            self._hist_ui()
+        elif not self._hist_restoring:
+            self._hist_soon(force=True)      # Toepassen / eenheid: één stap
 
     def on_unit_change(self):
         u = self.var_unit.get()
@@ -9136,10 +9308,13 @@ class App:
             messagebox.showerror(APP_NAME, "Opslaan mislukt:\n%s" % exc)
             return
         self.project_path = path
+        self._hist_check(force=True)
+        self.history.mark_saved()            # v0.031: ster uit de titel
+        self._hist_ui()
         self.status("Project opgeslagen: %s" % path)
 
     def open_project(self):
-        if self._loading:
+        if self._loading or not self._confirm_discard():
             return
         path = filedialog.askopenfilename(title="Project openen", initialdir=self.settings.get("last_dir", ""),
                                           filetypes=[("Lens study project", "*" + PROJECT_EXT),
@@ -9162,6 +9337,7 @@ class App:
             if not dxf:
                 return
         self.project_path = path
+        self._hist_reset_next = True
         self.settings["last_dir"] = os.path.dirname(path)
         save_settings(self.settings)
         self.var_project.set(proj["project"])
@@ -9494,7 +9670,14 @@ class App:
                     self._cgrid = StageGrid(self.stage, self.zones, self.dxf_heat_name(), res)
                 return self._cgrid
         if self._grid is None or self._grid.sig != sig:
-            self._grid = StageGrid(self.stage, self.zones, self.dxf_heat_name())
+            cache = self.__dict__.setdefault("_grid_cache", {})      # v0.031: Ctrl+Z van een gebied = direct
+            for k in [k for k in cache if k[0] != sig[0]]:
+                del cache[k]                  # rasters van een vorig speelvlak: weg (geheugen)
+            g = cache.pop(sig, None)
+            if g is None:
+                g = StageGrid(self.stage, self.zones, self.dxf_heat_name())
+            lru_put(cache, sig, g, GRID_CACHE_N)
+            self._grid = g
         return self._grid
 
     def _dragging(self):
@@ -9545,6 +9728,7 @@ class App:
             self.clicks.done()
 
     def _render_parts(self, d):
+        self._hist_soon()                    # v0.031: na elke wijziging kijken of het project anders is
         t0 = time.perf_counter()
         if "analysis" in d:
             self._sync_tracking_areas()
@@ -11908,8 +12092,245 @@ class App:
                           interval=200)
 
     def on_close(self):
+        if not self._confirm_discard():
+            return
         save_settings(self.settings)
         self.root.destroy()
+
+    # ------------------------------------------------------------- ongedaan maken (v0.031)
+    def hist_state(self):
+        """Projectstand als tekst: alles wat in het project staat, zonder weergave (zoom, aanzicht, heatmapmodus,
+        context, selectie) en zonder instellingen."""
+        lay = self.layout()
+        pend = self.world_pending
+        d = {"project": self.var_project.get(), "info": self.project_info(), "pdf_parts": self.pdf_parts,
+             "zones_pdf": bool(self.var_zones_pdf.get()), "target": self.var_target.get(), "res": self.var_res.get(),
+             "multicam": bool(self.var_multicam.get()), "unit": self.unit,
+             "cameras": [c.to_dict() for c in self.cameras], "obstacles": [o.to_dict() for o in self.obstacles],
+             "zones": [z.to_dict() for z in self.zones], "persons": [p.to_dict() for p in self.persons.items],
+             "layout": [lay.heat_layers, lay.heat_blocks, lay.obst_layers, lay.obst_blocks,
+                        [list(h) for h in lay.hidden], lay.floor_max],
+             "pending": None if pend is None else [pend.heat_layers, pend.heat_blocks, pend.obst_layers,
+                                                   pend.obst_blocks, [list(h) for h in pend.hidden], pend.floor_max]}
+        return json.dumps(d, sort_keys=True, ensure_ascii=False, default=str)
+
+    def _hist_soon(self, force=False):
+        if force:
+            self._hist_force = True
+        if self._hist_job is None:
+            try:
+                self._hist_job = self.root.after_idle(self._hist_check)
+            except tk.TclError:
+                self._hist_job = None
+
+    def _hist_key(self, ev):
+        if ev.keysym in ("Return", "KP_Enter", "Tab"):
+            self._hist_soon(force=True)
+        elif ev.keysym not in ("Control_L", "Control_R", "Shift_L", "Shift_R", "Alt_L", "Alt_R"):
+            self._hist_soon()
+
+    def _focus_class(self):
+        try:
+            f = self.root.focus_get()
+        except (KeyError, tk.TclError):
+            return ""
+        try:
+            return f.winfo_class() if f is not None else ""
+        except tk.TclError:
+            return ""
+
+    def _hist_check(self, force=False):
+        """Is het project veranderd sinds de laatste stap? Dan een stap erbij (met een leesbaar label)."""
+        self._hist_job = None
+        force = force or self._hist_force
+        self._hist_force = False
+        if self.stage is None or self._loading or self._hist_restoring or self.history.cur is None:
+            return
+        if self.drag is not None or (self.mode == "draw_poly" and self._poly_pts):
+            return                            # slepen/tekenen: pas bij loslaten één stap
+        if not force and self._focus_class() in TEXT_CLASSES:
+            return                            # typen in een veld: pas bij Enter/verlaten
+        st = self.hist_state()
+        if st == self.history.cur:
+            return
+        label, merge, _sel = hist_label(self.history.cur, st)
+        self.history.record(label, st, merge)
+        self._hist_ui()
+
+    def _hist_ui(self):
+        """Knoppen ↶ ↷, hun tooltips en de ster in de titel bijwerken."""
+        h = self.history
+        for b, ok, lab, word, keys in ((self.btn_undo, h.can_undo, h.label_undo, "Ongedaan maken", "Ctrl+Z"),
+                                       (self.btn_redo, h.can_redo, h.label_redo, "Opnieuw", "Ctrl+Y")):
+            b.state(["!disabled"] if ok else ["disabled"])
+            b._tip_text = "%s: %s (%s)" % (word, lab, keys) if ok else "%s (%s): niets" % (word, keys)
+        title = "%s%s %s" % ("● " if h.dirty else "", APP_NAME, VERSION)
+        if str(self.root.title()) != title:
+            self.root.title(title)
+
+    def _hist_focus_in(self, ev):
+        w = ev.widget
+        try:
+            if w.winfo_class() in ("Entry", "TEntry", "TCombobox", "Spinbox", "TSpinbox"):
+                w._focus_val = w.get()        # Ctrl+Z in dit veld zet deze waarde terug
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _key_undo(self, ev):
+        w = ev.widget
+        try:
+            cls = w.winfo_class()
+        except (tk.TclError, AttributeError):
+            cls = ""
+        if cls == "Text":
+            return None                       # het tekstvak doet zijn eigen ongedaan maken
+        if cls in TEXT_CLASSES:
+            old = getattr(w, "_focus_val", None)
+            try:
+                if old is not None and w.get() != old:
+                    w.delete(0, "end")
+                    w.insert(0, old)
+            except tk.TclError:
+                pass
+            return "break"                    # in een veld: alleen dat veld terug (Q10)
+        self.undo()
+        return "break"
+
+    def _key_redo(self, ev):
+        try:
+            cls = ev.widget.winfo_class()
+        except (tk.TclError, AttributeError):
+            cls = ""
+        if cls in TEXT_CLASSES:
+            return None if cls == "Text" else "break"
+        self.redo()
+        return "break"
+
+    def undo(self):
+        if self.drag is not None:             # Q11: tijdens slepen eerst het slepen afbreken (terug naar vóór)
+            self.drag = None
+            self.canvas.delete("rubber")
+            if self.history.cur is not None and self.hist_state() != self.history.cur:
+                self._hist_apply(self.history.cur, "slepen afgebroken")
+            self.status("Slepen afgebroken.")
+            return
+        if self.mode is not None and self.mode != "pick" and self.mode.startswith(("draw", "place", "aim")):
+            self._escape()                    # Q11: lopend tekenen/plaatsen eerst afbreken
+            self.status("Tekenen afgebroken.")
+            return
+        if self._loading:
+            return
+        self._hist_check(force=True)          # een nog niet vastgelegde wijziging eerst als stap
+        r = self.history.undo()
+        if r is None:
+            self.status("Niets om ongedaan te maken.")
+            return
+        label, state = r
+        self._hist_apply(state, label)
+        self.status("Ongedaan gemaakt: %s  •  Ctrl+Y = opnieuw" % label)
+
+    def redo(self):
+        if self._loading:
+            return
+        r = self.history.redo()
+        if r is None:
+            self.status("Niets om opnieuw te doen.")
+            return
+        label, state = r
+        self._hist_apply(state, label)
+        self.status("Opnieuw: %s" % label)
+
+    def _hist_apply(self, state, label):
+        """Een stand terugzetten (ongedaan maken / opnieuw). Kiest daarna het object dat veranderde."""
+        before = self.hist_state()
+        d = json.loads(state)
+        _l, _m, sel = hist_label(before, state)
+        self._hist_restoring = True
+        try:
+            self.var_project.set(d["project"])
+            self.set_project_info(d["info"], d["pdf_parts"])
+            self.var_zones_pdf.set(d["zones_pdf"])
+            self.var_target.set(d["target"])
+            self.var_res.set(d["res"])
+            mc = bool(d["multicam"])
+            mc_changed = bool(self.var_multicam.get()) != mc
+            self.var_multicam.set(mc)
+            self.cameras = [Camera.from_dict(c) for c in d["cameras"]]
+            self.obstacles = [Obstacle.from_dict(o) for o in d["obstacles"]]
+            self.zones = [HeatZone.from_dict(z) for z in d["zones"]]
+            self.persons.items = [Person.from_dict(p) for p in d["persons"]]
+            for lst, attr in ((self.cameras, "sel"), (self.obstacles, "osel"), (self.zones, "zsel")):
+                v = getattr(self, attr)
+                setattr(self, attr, None if not lst else (min(v, len(lst) - 1) if v is not None else None))
+            if self.persons.sel is not None:
+                self.persons.sel = min(self.persons.sel, len(self.persons.items) - 1) if self.persons.items else None
+            hl, hb, ol, ob, hid, fmax = d["layout"]
+            new_lay = Layout(hl, hb, ol, ob, [tuple(h) for h in hid], fmax)
+            need_load = new_lay.key() != self.layout().key() or d["unit"] != self.unit
+            self.floor_layers, self.floor_blocks = list(new_lay.heat_layers), list(new_lay.heat_blocks)
+            self.obst_layers, self.obst_blocks = list(new_lay.obst_layers), list(new_lay.obst_blocks)
+            self.hidden = list(new_lay.hidden)
+            self.floor_max = new_lay.floor_max
+            p = d["pending"]
+            self.world_pending = None if p is None else Layout(p[0], p[1], p[2], p[3], [tuple(h) for h in p[4]],
+                                                               p[5])
+            if mc_changed:
+                self._sync_multicam_ui()
+            self.refresh_tree()
+            self.blocks.refresh()
+            self.blocks.load()
+            self.areas.refresh()
+            self.areas.load()
+            self.persons.refresh()
+            self.persons.load()
+            if sel is not None and sel[0] == "cam" and sel[1] is not None and 0 <= sel[1] < len(self.cameras):
+                self.sel = sel[1]
+            if self.sel is not None or self.cameras:
+                self.select(self.sel if self.sel is not None else 0)
+            self.invalidate("analysis", "cameras", "heat")
+            if need_load and self.dxf_path:
+                self._keep_view = True
+                self.load_dxf(self.dxf_path, d["unit"], list(self.cameras))
+            self.world_refresh()
+            if sel is not None:                         # het onderdeel tonen dat terugging (Q8)
+                sec = {"cam": 0, "obst": 1, "zone": 2, "person": 3, "project": 4, "world": 5}[sel[0]]
+                if sel[1] is not None and sel[1] >= 0:
+                    if sel[0] == "obst" and sel[1] < len(self.obstacles):
+                        self.osel = sel[1]
+                        self.blocks.refresh()
+                        self.blocks.load()
+                    elif sel[0] == "zone" and sel[1] < len(self.zones):
+                        self.zsel = sel[1]
+                        self.areas.refresh()
+                        self.areas.load()
+                    elif sel[0] == "person" and sel[1] < len(self.persons.items):
+                        self.persons.sel = sel[1]
+                        self.persons.refresh()
+                        self.persons.load()
+                if self._left_tab() != SECTIONS[sec][1]:
+                    self.show_section(sec)
+                    self._on_left_tab()
+        finally:
+            self._hist_restoring = False
+        actual = self.hist_state()
+        if actual != state:                   # kleine afronding: de echte stand geldt (geen extra stap)
+            self.history.cur = actual
+        self._hist_ui()
+
+    def _confirm_discard(self):
+        """Niet opgeslagen wijzigingen? Vragen: Opslaan / Niet opslaan / Annuleren. True = doorgaan."""
+        self._hist_check(force=True)
+        if not self.history.dirty:
+            return True
+        name = self.var_project.get().strip() or "dit project"
+        ans = messagebox.askyesnocancel(APP_NAME, "Wijzigingen in '%s' opslaan?\n\nJa = opslaan  •  Nee = niet "
+                                                  "opslaan  •  Annuleren = terug" % name, parent=self.root)
+        if ans is None:
+            return False
+        if ans:
+            self.save_project()
+            return not self.history.dirty
+        return True
 
 
 # ===========================================================================
@@ -12314,6 +12735,7 @@ class SelfTest:
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
                       ("wereld en aanwijzen", self.t_world), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
+                      ("ongedaan maken (Ctrl+Z)", self.t_history),
                       ("afronden", self.t_finish)]
 
     # ---- hulpmiddelen ----
@@ -12371,6 +12793,8 @@ class SelfTest:
         messagebox.showinfo = lambda *a, **k: self.popups.append(("info", a[1] if len(a) > 1 else ""))
         messagebox.showerror = lambda *a, **k: self.popups.append(("fout", a[1] if len(a) > 1 else ""))
         messagebox.askyesno = lambda *a, **k: True
+        saved_ync = messagebox.askyesnocancel
+        messagebox.askyesnocancel = lambda *a, **k: False      # zelftest: nooit vragen (niet opslaan)
         os.startfile = lambda *a, **k: None
         t_all = time.perf_counter()
         try:
@@ -12396,6 +12820,7 @@ class SelfTest:
         finally:
             (messagebox.showwarning, messagebox.showinfo, messagebox.showerror, messagebox.askyesno,
              filedialog.asksaveasfilename) = saved[:5]
+            messagebox.askyesnocancel = saved_ync
             if saved[5] is None:
                 del os.startfile
             else:
@@ -15062,12 +15487,271 @@ class SelfTest:
         self.check("info: laadtijd van dit project", True, "%.1f s, %s" % (
             getattr(app, "last_load_s", 0.0), "snelle kopie" if sc.from_cache else "uit de DXF (kopie gemaakt)"))
 
+    def t_history(self):
+        """v0.031: Ctrl+Z / Ctrl+Y voor elke projectwijziging, 100 stappen, ster in de titel en vragen bij
+        afsluiten, Ctrl+Z in een veld, knoppen met tooltip, snelheid."""
+        app = self.app
+        h = app.history
+        app.set_mode(None)
+        app.render_now()
+        app._hist_check(force=True)
+        self.root.update()
+
+        def commit():
+            app.render_now()
+            self.root.update()
+            app._hist_check(force=True)
+
+        def roundtrip(name, change):
+            commit()
+            h._last = None                      # geen samenvoegen met de vorige test
+            before = app.hist_state()
+            change()
+            commit()
+            after = app.hist_state()
+            if after == before:
+                self.check("Ctrl+Z: %s (wijziging gezien)" % name, False, "stand niet veranderd")
+                return None
+            lab = h.label_undo
+            app._hold_bg = True
+            t0 = time.perf_counter()
+            app.undo()
+            app.render_now()
+            dt = time.perf_counter() - t0
+            app._hold_bg = False
+            self.wait(lambda: not app._loading, 120)
+            app.render_now()
+            back = app.hist_state() == before
+            app.redo()
+            self.wait(lambda: not app._loading, 120)
+            app.render_now()
+            fwd = app.hist_state() == after
+            self.check("Ctrl+Z / Ctrl+Y: %s" % name, back and fwd, "%s  •  %.0f ms" % (lab, dt * 1000))
+            return dt
+
+        times = []
+        s_start = app.hist_state()
+        cam0 = app.cameras[0]
+
+        def move():
+            cam0.x += 1.25
+            app.invalidate("analysis", "cameras")
+        times.append(roundtrip("camera verplaatsen", move))
+
+        def turn():
+            app.cameras[0].pan += 7.0
+            app.invalidate("analysis", "cameras")
+        times.append(roundtrip("camera draaien", turn))
+
+        def lens():
+            app.select(0)
+            app.var_lens.set("4 mm" if app.cameras[0].lens != "4 mm" else "6 mm")
+            app.apply_props()
+        times.append(roundtrip("camera-eigenschap (lens)", lens))
+        times.append(roundtrip("camera toevoegen", lambda: app.add_camera()))
+        n_cam = len(app.cameras)
+
+        def delc():
+            app.select(len(app.cameras) - 1)
+            app.del_camera()
+        roundtrip("camera verwijderen", delc)
+        self.check("na verwijderen + Ctrl+Z + Ctrl+Y: camera's kloppen", len(app.cameras) == n_cam - 1)
+        app.undo()                               # camera terug
+        commit()
+        app.undo()                               # toevoegen ongedaan
+        commit()
+
+        def add_block():
+            st = app.stage
+            ob = Obstacle.from_dict({"name": "Testblok", "x": st.area_bbox[0] + 2, "y": st.area_bbox[1] + 2,
+                                     "z": st.surface_z, "w": 2.0, "d": 1.0, "h": 2.0, "rot": 0.0})
+            app.obstacles.append(ob)
+            app.osel = len(app.obstacles) - 1
+            app.blocks.refresh()
+            app.blocks.invalidate()
+        times.append(roundtrip("blok toevoegen", add_block))
+
+        def move_block():
+            app.obstacles[-1].x += 1.0
+            app.blocks.invalidate()
+        roundtrip("blok verplaatsen", move_block)
+        sel_ok = app._left_tab() == "obst"
+        app.undo()
+        commit()
+        self.check("na Ctrl+Z: het juiste onderdeel (Blokken) open en het blok gekozen", sel_ok and
+                   app._left_tab() == "obst" and app.osel == len(app.obstacles) - 1, app._left_tab())
+        app.redo()
+        commit()
+
+        def add_zone():
+            st = app.stage
+            zn = HeatZone.from_dict({"name": "Testgebied", "x": st.area_bbox[0] + 3, "y": st.area_bbox[1] + 3,
+                                     "w": 3.0, "d": 2.0, "rot": 0.0, "z": st.surface_z})
+            app.zones.append(zn)
+            app.zsel = len(app.zones) - 1
+            app.areas.refresh()
+            app.areas.invalidate()
+        roundtrip("gebied toevoegen", add_zone)
+
+        def add_poly():
+            st = app.stage
+            x0, y0 = st.area_bbox[0] + 1, st.area_bbox[1] + 1
+            zn = HeatZone.from_dict({"name": "Testvorm", "x": x0, "y": y0, "w": 2.0, "d": 2.0, "rot": 0.0,
+                                     "z": st.surface_z, "pts": [[x0, y0], [x0 + 2, y0], [x0 + 1, y0 + 2]]})
+            app.zones.append(zn)
+            app.areas.refresh()
+            app.areas.invalidate()
+        roundtrip("vrije vorm toevoegen", add_poly)
+
+        def add_person():
+            st = app.stage
+            ps = Person.from_dict({"name": "Testpersoon", "x": (st.area_bbox[0] + st.area_bbox[2]) / 2,
+                                   "y": (st.area_bbox[1] + st.area_bbox[3]) / 2, "h": 1.8, "rot": 0.0})
+            app.persons.items.append(ps)
+            app.persons.refresh()
+            app.persons.invalidate()
+        roundtrip("persoon toevoegen", add_person)
+
+        def info():
+            app.var_venue.set((app.var_venue.get() or "") + " test")
+        roundtrip("projectgegevens", info)
+        mc0 = app.var_multicam.get()
+        roundtrip("multicam aan/uit", lambda: (app.var_multicam.set(not mc0), app.on_multicam()))
+        names = app.area_names()
+        if names:
+            roundtrip("tracking area", lambda: app.set_tracking_area(app.cameras[0], [names[-1]]))
+        tgt = None
+        for key in app.stage.preview:
+            if key[0] == "B":
+                tgt = key
+                break
+        if tgt is not None:
+            role0 = app.world_layout().role(*tgt)
+            roundtrip("Wereld: rol (nog niet toegepast)",
+                      lambda: app.world_set_role([tgt], "obst" if role0 != "obst" else None))
+            app.world_undo()
+            commit()
+            lay0 = app.layout().key()
+
+            def apply_world():
+                app.world_set_role([tgt], "obst" if role0 != "obst" else None)
+                app.world_apply()
+                self.wait(lambda: not app._loading, 120)
+            roundtrip("Wereld: Toepassen (rekent terug)", apply_world)
+            app.undo()
+            self.wait(lambda: not app._loading, 120)
+            commit()
+            app.undo()
+            commit()
+            self.check("Wereld na Ctrl+Z: indeling weer als eerst", app.layout().key() == lay0)
+        # weer netjes: met Ctrl+Z terug tot de stand van vóór deze test
+        for _ in range(60):
+            if app.hist_state() == s_start or not h.can_undo:
+                break
+            app.undo()
+            self.wait(lambda: not app._loading, 120)
+            commit()
+        self.check("met Ctrl+Z helemaal terug naar de stand van vóór de test", app.hist_state() == s_start)
+        # snelheid
+        ok_t = [t for t in times if t is not None]
+        self.check("Ctrl+Z van camera/blok < 150 ms", ok_t and max(ok_t) < 0.15,
+                   ", ".join("%.0f" % (t * 1000) for t in ok_t) + " ms")
+        # samenvoegen (pijltjes binnen 1 s) en grens van 100 stappen
+        commit()
+        n0 = len(h.undo_stack)
+        h._last = None
+        for _ in range(5):
+            app.cameras[0].x += 0.1
+            app._hist_check(force=True)            # zonder tekenen: zoals snel achter elkaar pijltjes drukken
+        self.check("vijf kleine verschuivingen binnen 1 s = één stap", len(h.undo_stack) == min(n0 + 1, HIST_LIMIT),
+                   "%d -> %d" % (n0, len(h.undo_stack)))
+        app.undo()
+        commit()
+        hh = History()
+        hh.reset("0")
+        for k in range(1, 131):
+            hh.record("stap %d" % k, str(k))
+        self.check("geschiedenis: hooguit %d stappen" % HIST_LIMIT, len(hh.undo_stack) == HIST_LIMIT and
+                   hh.label_undo == "stap 130")
+        hh.undo()
+        hh.record("nieuw", "x")
+        self.check("na Ctrl+Z en een nieuwe wijziging: Opnieuw vervalt", not hh.can_redo)
+        # ster in de titel en opslaan
+        path = os.path.join(self.tmp, "geschiedenis.fmls")
+        pp, app.project_path = app.project_path, path
+        app.save_project()
+        clean = not h.dirty and not str(self.root.title()).startswith("●")
+        app.cameras[0].x += 0.5
+        app.invalidate("analysis", "cameras")
+        commit()
+        star = h.dirty and str(self.root.title()).startswith("●")
+        app.undo()
+        commit()
+        back_clean = not h.dirty and not str(self.root.title()).startswith("●")
+        self.check("titel: ● bij niet opgeslagen, weg na opslaan en na Ctrl+Z tot de opgeslagen stand",
+                   clean and star and back_clean, str(self.root.title()))
+        app.cameras[0].x += 0.5
+        app.invalidate("analysis", "cameras")
+        commit()
+        asked = []
+        old_ync = messagebox.askyesnocancel
+        messagebox.askyesnocancel = lambda *a, **k: (asked.append(a), None)[1]     # Annuleren
+        destroyed = []
+        old_destroy = self.root.destroy
+        self.root.destroy = lambda: destroyed.append(1)
+        try:
+            app.on_close()
+            self.check("afsluiten met wijzigingen: vraagt 'opslaan?', Annuleren = blijft open", len(asked) == 1 and
+                       not destroyed)
+            messagebox.askyesnocancel = lambda *a, **k: True                     # Ja = opslaan
+            app.on_close()
+            self.check("afsluiten: Ja = eerst opslaan", not h.dirty and destroyed == [1])
+        finally:
+            messagebox.askyesnocancel = old_ync
+            self.root.destroy = old_destroy
+        app.project_path = pp
+        app.undo()                               # de test-verschuiving weer terug
+        commit()
+        # knoppen + tooltip
+        app._hist_ui()
+        self.check("knoppen ↶ ↷ in de menubalk met tooltip van de stap", app.btn_undo.winfo_ismapped() and
+                   app.btn_redo.winfo_ismapped() and h.label_undo in app.btn_undo._tip_text and
+                   "Ctrl+Z" in app.btn_undo._tip_text, app.btn_undo._tip_text)
+        # Ctrl+Z in een veld: alleen dat veld
+
+        class Ev:
+            pass
+        ent = app.ent_target
+        ent.focus_set()
+        self.root.update()
+        ev = Ev()
+        ev.widget = ent
+        app._hist_focus_in(ev)
+        v0 = ent.get()
+        n_steps = len(h.undo_stack)
+        ent.insert("end", "9")
+        res = app._key_undo(ev)
+        self.check("Ctrl+Z in een invoerveld: alleen dat veld terug, project niet", ent.get() == v0 and res == "break"
+                   and len(h.undo_stack) == n_steps)
+        app.canvas.focus_set()
+        self.root.update()
+        # Ctrl+Z tijdens tekenen breekt eerst af
+        app.set_mode("draw_poly")
+        n_steps = len(h.undo_stack)
+        app.undo()
+        self.check("Ctrl+Z tijdens tekenen: eerst afbreken, geen stap terug", app.mode is None and
+                   len(h.undo_stack) == n_steps)
+        commit()
+
     def t_finish(self):
         app = self.app
         if getattr(self, "auto_was", None) is not None:
             app.var_auto.set(self.auto_was)
         if app.stage is not None and hasattr(self, "start"):
-            self.check("project aan het eind onveranderd", self.state() == self.start)
+            now = json.loads(self.state())
+            was = json.loads(self.start)
+            self.check("project aan het eind onveranderd", now == was,
+                       ", ".join(k for k in sorted(set(now) | set(was)) if now.get(k) != was.get(k)))
         if sys.platform.startswith("win"):
             self.check("schermafbeeldingen gemaakt", sum(1 for f in self.files if f.endswith(".png")) >= 8,
                        "%d stuks" % sum(1 for f in self.files if f.endswith(".png")))
