@@ -47,7 +47,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.031.2"
+VERSION = "v0.031.3"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -12333,8 +12333,7 @@ class App:
         if not self.history.dirty:
             return True
         name = self.var_project.get().strip() or "dit project"
-        ans = messagebox.askyesnocancel(APP_NAME, "Wijzigingen in '%s' opslaan?\n\nJa = opslaan  •  Nee = niet "
-                                                  "opslaan  •  Annuleren = terug" % name, parent=self.root)
+        ans = messagebox.askyesnocancel(APP_NAME, "Wijzigingen in '%s' opslaan?" % name, parent=self.root)
         if ans is None:
             return False
         if ans:
@@ -12344,7 +12343,7 @@ class App:
 
 
 # ===========================================================================
-#  ZELFTEST (zelftest.bat: FollowMe-Lens-Study.exe --zelftest <project.fmls> --uit <map>)
+#  ZELFTEST (zelftest snel/gericht/volledig.bat: … --zelftest <project.fmls> --uit <map> --soort <soort>)
 # ===========================================================================
 # Follow-Me-controle met de Disney-testcase (19-12-2026): camera A (6 mm, ondersteboven) met 3 targets,
 # camera B (4 mm, rechtop) met 2 punten; pixelposities zoals gemeten in de schermafbeeldingen.
@@ -12699,6 +12698,30 @@ def _pdf_key_bytes(key):
     return _pdf_str(part)[1:-1]
 
 
+# Drie soorten zelftest (v0.031.3): snel (één show), gericht (alle shows), volledig (alles, alle shows).
+# ZT_BASE   = duurt op elke show hooguit ~3 s: draait altijd mee (plus openen en afronden).
+# ZT_CHANGED = onderdelen die bij DEZE versie horen: bij elke versie bijwerken, samen met ZT_ADVICE.
+ZT_KINDS = ("snel", "gericht", "volledig")
+ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "project openen", "testcase-verwachtingen",
+           "lay-out", "namen en knoppen", "scrollwiel", "venster Uit Follow-Me", "vensters", "resolutie en doelhoogte",
+           "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
+           "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
+ZT_ALWAYS = ("opslaan en openen",)
+ZT_CHANGED = ("ongedaan maken (Ctrl+Z)",)
+ZT_ADVICE = ("snel", "alleen de tekst bij afsluiten en de zelftest zelf zijn gewijzigd")
+
+
+def selftest_titles(titles, kind, changed=ZT_CHANGED, only=()):
+    """Welke onderdelen draaien, in de vaste volgorde. only = losse onderdelen (plus openen en afronden)."""
+    if only:
+        want = {"project openen", "afronden"} | set(only)
+    elif kind == "volledig":
+        want = set(titles)
+    else:
+        want = set(ZT_BASE) | set(ZT_ALWAYS) | set(changed)
+    return [t for t in titles if t in want]
+
+
 class SelfTestEvent:
     """Nagebootste muis- of toetsgebeurtenis voor de zelftest."""
 
@@ -12712,7 +12735,7 @@ class SelfTest:
     gebeurt op een tijdelijke kopie. Elk onderdeel loopt los: loopt er één vast, dan gaan de andere door.
     Vaste regel: elke nieuwe functie of fix krijgt in dezelfde versie een stuk zelftest."""
 
-    def __init__(self, app, fmls, outdir):
+    def __init__(self, app, fmls, outdir, kind="volledig", only=()):
         self.app = app
         self.root = app.root
         self.fmls = fmls
@@ -12725,10 +12748,12 @@ class SelfTest:
         self.stamp = datetime.datetime.now().strftime("%Y-%m-%d %H%M%S")
         self.name = os.path.splitext(os.path.basename(fmls))[0]
         self.expect = load_expectations(fmls)
-        self.filedir = os.path.join(outdir, "zelftest %s %s %s" % (self.name, VERSION, self.stamp))
+        self.filedir = os.path.join(outdir, "zelftest %s %s %s %s" % (
+            self.name, VERSION, "los" if only else kind, self.stamp))
         self.tmp = tempfile.mkdtemp(prefix="fmls_zelftest_")
         self.step_no = 0
-        self.steps = [("vaste gegevens", self.t_fixed), ("Follow-Me-omrekening", self.t_followme),
+        self.steps = [("vaste gegevens", self.t_fixed), ("knoppen en tooltips", self.t_tips),
+                      ("Follow-Me-omrekening", self.t_followme),
                       ("project openen", self.t_open), ("testcase-verwachtingen", self.t_case),
                       ("lay-out", self.t_layout), ("namen en knoppen", self.t_names),
                       ("scrollwiel", self.t_wheel),
@@ -12747,6 +12772,11 @@ class SelfTest:
                       ("wereld en aanwijzen", self.t_world), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
                       ("ongedaan maken (Ctrl+Z)", self.t_history),
                       ("afronden", self.t_finish)]
+        self.kind = "los" if only else kind
+        self.all_titles = [t for t, _f in self.steps]
+        todo = selftest_titles(self.all_titles, kind, only=only)
+        self.skipped = [t for t in self.all_titles if t not in todo]
+        self.steps = [st for st in self.steps if st[0] in todo]
 
     # ---- hulpmiddelen ----
     def check(self, name, ok, info=""):
@@ -12812,7 +12842,7 @@ class SelfTest:
                 self.section = title
                 app.status("Zelftest stap %d/%d – %s…  (niet aanraken)" % (k + 1, len(self.steps), title))
                 self.root.update()
-                if title not in ("vaste gegevens", "Follow-Me-omrekening", "project openen", "afronden") and (
+                if title not in ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "project openen", "afronden") and (
                         app.stage is None or not app.cameras):
                     self.check("overgeslagen: project niet geopend", False)
                     continue
@@ -12841,6 +12871,48 @@ class SelfTest:
         return self.report(time.perf_counter() - t_all)
 
     # ---- onderdelen ----
+    def t_tips(self):
+        """Muis op elke knop vóór er een project open is (crash v0.031 bij opstarten), en het uiterlijk van de knoppen."""
+        app = self.app
+        n0 = len(self.popups)
+        hit = []
+
+        def walk(w):
+            for c in w.winfo_children():
+                if "<Enter>" in c.bind() and c.winfo_ismapped():
+                    c.event_generate("<Enter>")
+                    c.event_generate("<Leave>")
+                    hit.append(c)
+                walk(c)
+        walk(self.root)
+        self.check("muis op elk onderdeel met tooltip, zonder project: geen fout (v0.031.3)",
+                   len(hit) >= 2 and len(self.popups) == n0,
+                   "%d stuks %s" % (len(hit), "; ".join(str(x[1]) for x in self.popups[n0:])[:200]))
+        order = {k: selftest_titles(self.all_titles, k) for k in ZT_KINDS}
+        known = set(self.all_titles)
+        self.check("zelftestsoorten: snel en gericht vallen binnen volledig, alle namen bestaan (v0.031.3)",
+                   order["volledig"] == self.all_titles and set(order["snel"]) <= set(order["gericht"]) < known and
+                   set(ZT_BASE + ZT_ALWAYS + ZT_CHANGED) <= known and ZT_ADVICE[0] in ZT_KINDS,
+                   " / ".join("%s %d" % (k, len(order[k])) for k in ZT_KINDS))
+        iw = max(app.btn_undo.winfo_height() * 1.25, app.S(18) + 8)
+        bare = ttk.Button(app.root)
+        try:
+            app._widget_tip(bare, True)
+            app._widget_tip(bare, False)
+            ok_tip = True
+        except AttributeError:
+            ok_tip = False
+        bare.destroy()
+        self.check("tooltip op een knop zonder tekst: geen crash (v0.031.2)", ok_tip)
+        lg = " ".join(t for _c, t in legend_items("selected", compact=True))
+        self.check("legenda: px/m één keer, vooraan (v0.031.1)", lg.startswith("px/m:") and lg.count("px/m") == 1, lg)
+        ims = [str(x) for x in app.btn_undo.cget("image")]
+        self.check("niet beschikbaar: eigen grijs icoon, vlak zonder hoekjes (v0.031.1)",
+                   "disabled" in ims and len(ims) == 3, " ".join(ims))
+        self.check("knoppen ↶ ↷ smal: ongeveer vierkant, alleen het icoon (v0.031.1)",
+                   app.btn_undo.winfo_width() <= iw and app.btn_redo.winfo_width() <= iw,
+                   "%d / %d px (max %d)" % (app.btn_undo.winfo_width(), app.btn_redo.winfo_width(), iw))
+
     def t_followme(self):
         for n, ok, info in selftest_fm():
             self.check(n, ok, info)
@@ -15713,6 +15785,8 @@ class SelfTest:
             app.on_close()
             self.check("afsluiten met wijzigingen: vraagt 'opslaan?', Annuleren = blijft open", len(asked) == 1 and
                        not destroyed)
+            self.check("vraag bij afsluiten: alleen de vraag, geen uitleg (v0.031.3)", asked and
+                       str(asked[0][1]).endswith("opslaan?") and "\n" not in str(asked[0][1]), asked[0][1] if asked else "")
             messagebox.askyesnocancel = lambda *a, **k: True                     # Ja = opslaan
             app.on_close()
             self.check("afsluiten: Ja = eerst opslaan", not h.dirty and destroyed == [1])
@@ -15724,24 +15798,6 @@ class SelfTest:
         commit()
         # knoppen + tooltip
         app._hist_ui()
-        iw = max(app.btn_undo.winfo_height() * 1.25, app.S(18) + 8)
-        bare = ttk.Button(app.root)
-        try:
-            app._widget_tip(bare, True)
-            app._widget_tip(bare, False)
-            ok_tip = True
-        except AttributeError:
-            ok_tip = False
-        bare.destroy()
-        self.check("tooltip op een knop zonder tekst: geen crash (v0.031.2)", ok_tip)
-        lg = " ".join(t for _c, t in legend_items("selected", compact=True))
-        self.check("legenda: px/m één keer, vooraan (v0.031.1)", lg.startswith("px/m:") and lg.count("px/m") == 1, lg)
-        ims = [str(x) for x in app.btn_undo.cget("image")]
-        self.check("niet beschikbaar: eigen grijs icoon, vlak zonder hoekjes (v0.031.1)",
-                   "disabled" in ims and len(ims) == 3, " ".join(ims))
-        self.check("knoppen ↶ ↷ smal: ongeveer vierkant, alleen het icoon (v0.031.1)",
-                   app.btn_undo.winfo_width() <= iw and app.btn_redo.winfo_width() <= iw,
-                   "%d / %d px (max %d)" % (app.btn_undo.winfo_width(), app.btn_redo.winfo_width(), iw))
         self.check("knoppen ↶ ↷ in de menubalk met tooltip van de stap", app.btn_undo.winfo_ismapped() and
                    app.btn_redo.winfo_ismapped() and h.label_undo in app.btn_undo._tip_text and
                    "Ctrl+Z" in app.btn_undo._tip_text, app.btn_undo._tip_text)
@@ -15781,7 +15837,8 @@ class SelfTest:
             self.check("project aan het eind onveranderd", now == was,
                        ", ".join(k for k in sorted(set(now) | set(was)) if now.get(k) != was.get(k)))
         if sys.platform.startswith("win"):
-            self.check("schermafbeeldingen gemaakt", sum(1 for f in self.files if f.endswith(".png")) >= 8,
+            self.check("schermafbeeldingen gemaakt", sum(1 for f in self.files if f.endswith(".png")) >=
+                       (8 if self.kind == "volledig" else 4 if self.kind != "los" else 0),
                        "%d stuks" % sum(1 for f in self.files if f.endswith(".png")))
         self.check("geen foutmeldingen of pop-ups", not self.popups,
                    "; ".join("%s: %s" % p for p in self.popups)[:300])
@@ -15793,6 +15850,9 @@ class SelfTest:
         n_ok = sum(1 for r in self.results if r[2] and r[1] != "duur")
         n_all = sum(1 for r in self.results if r[1] != "duur")
         lines = ["Zelftest %s %s  –  %s" % (APP_NAME, VERSION, self.stamp),
+                 "SOORT: %s  (%d van %d onderdelen)" % (self.kind.upper(), len(self.steps), len(self.all_titles)),
+                 "advies bij deze versie: %s – %s" % ZT_ADVICE,
+                 "overgeslagen: %s" % (", ".join(self.skipped) or "niets"),
                  "project: %s" % self.fmls,
                  "Python %s  %s  scherm %dx%d  venster %dx%d  Windows-schaal %d %%" % (
                      sys.version.split()[0], sys.platform, root.winfo_screenwidth(), root.winfo_screenheight(),
@@ -15819,20 +15879,20 @@ class SelfTest:
                 "%s=%s" % (k, ("%.1f" % (v * 1000)) if isinstance(v, float) else v) for k, v in vals.items())))
         try:
             os.makedirs(self.outdir, exist_ok=True)
-            with open(os.path.join(self.outdir, "zelftest %s %s %s.txt" % (self.name, VERSION, self.stamp)), "w",
+            with open(os.path.join(self.outdir, "zelftest %s %s %s %s.txt" % (self.name, VERSION, self.kind, self.stamp)), "w",
                       encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
             with open(os.path.join(self.outdir, "zelftest overzicht %s.txt" % VERSION), "a", encoding="utf-8") as fh:
-                fh.write("%s  %-40s %-9s %3d/%-3d controles  %4.0f s\n" % (
-                    self.stamp, self.name, "ALLES OK" if ok_all else "FOUT", n_ok, n_all, total))
+                fh.write("%s  %-9s %-40s %-9s %3d/%-3d controles  %4.0f s\n" % (
+                    self.stamp, self.kind, self.name, "ALLES OK" if ok_all else "FOUT", n_ok, n_all, total))
         except OSError:
             pass
         return 0 if ok_all else 1
 
 
-def run_selftest(app, fmls, outdir):
+def run_selftest(app, fmls, outdir, kind="volledig", only=()):
     """Zelftest (zie SelfTest) -> 0 (alles OK) of 1."""
-    return SelfTest(app, fmls, outdir).run()
+    return SelfTest(app, fmls, outdir, kind, only).run()
 
 
 def main():
@@ -15848,7 +15908,11 @@ def main():
         k = sys.argv.index("--zelftest")
         fmls = sys.argv[k + 1] if k + 1 < len(sys.argv) else ""
         outdir = sys.argv[sys.argv.index("--uit") + 1] if "--uit" in sys.argv else os.path.join(app_data_dir(), "zelftest")
-        selftest = (fmls, outdir)
+        kind = sys.argv[sys.argv.index("--soort") + 1] if "--soort" in sys.argv else "volledig"
+        only = sys.argv[sys.argv.index("--alleen") + 1].split(";") if "--alleen" in sys.argv else ()
+        if kind not in ZT_KINDS:
+            kind = "volledig"
+        selftest = (fmls, outdir, kind, only)
     root = tk.Tk()
     app = App(root, check_updates=selftest is None)
     if sys.platform.startswith("win"):
@@ -15862,7 +15926,7 @@ def main():
         state = {"rc": 1}
 
         def go():
-            state["rc"] = run_selftest(app, selftest[0], selftest[1])
+            state["rc"] = run_selftest(app, *selftest)
             root.destroy()
 
         root.after(500, go)

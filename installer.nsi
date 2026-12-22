@@ -7,7 +7,7 @@
 Unicode true
 
 !ifndef APPVERSION
-  !define APPVERSION "v0.031.2"
+  !define APPVERSION "v0.031.3"
 !endif
 !ifndef OUTDIR
   !define OUTDIR "."

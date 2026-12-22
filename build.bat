@@ -103,7 +103,7 @@ copy /y installer.nsi "%OUTDIR%\bron\" >nul
 copy /y build.bat "%OUTDIR%\bron\" >nul
 copy /y icon.ico "%OUTDIR%\bron\" >nul
 if exist version.json copy /y version.json "%OUTDIR%\bron\" >nul
-if exist zelftest.bat copy /y zelftest.bat "%OUTDIR%\bron\" >nul
+for %%z in ("zelftest snel.bat" "zelftest gericht.bat" "zelftest volledig.bat") do if exist %%z copy /y %%z "%OUTDIR%\bron\" >nul
 
 rem waarschuwing als version.json nog niet op deze versie staat
 if exist version.json (
@@ -130,7 +130,8 @@ echo           (releases/latest/download/...)
 echo.
 echo   Daarna version.json op main aanpassen naar "%VERSION%".
 echo.
-echo   Testen: dubbelklik zelftest.bat ^(resultaat in testresultaten\^).
+echo   Testen: dubbelklik zelftest snel, gericht of volledig
+echo   ^(resultaat in testresultaten\^).
 echo ============================================
 echo.
 start "" explorer "%OUTDIR%"

@@ -1,7 +1,8 @@
 @echo off
 setlocal
 REM ==========================================================================
-REM  FollowMe Lens Study - zelftest
+REM  FollowMe Lens Study - zelftest VOLLEDIG
+REM  Alle onderdelen op alle shows.
 REM  Draait de gebouwde exe (dist\) op elke testcase en zet de rapporten in
 REM  testresultaten\. Claude leest die map zelf uit.
 REM  Opzet: testcases\<naam>\<naam>.fmls  (+ verwacht.json, + bron\)
@@ -20,10 +21,11 @@ if exist "testcases\*.fmls" (
 )
 if not exist testresultaten mkdir testresultaten
 echo ============================================
-echo   FollowMe Lens Study - zelftest
+echo   FollowMe Lens Study - zelftest VOLLEDIG
 echo   Het programma opent vanzelf, test en sluit weer.
 echo   Niet aan muis of toetsenbord komen tijdens de test.
-echo   Duur: ongeveer 5 minuten per testcase. De voortgang staat
+echo   Alle onderdelen op alle shows.
+echo   Duur: ongeveer 9 minuten. De voortgang staat
 echo   onderin het programma (statusbalk).
 echo ============================================
 echo.
@@ -46,7 +48,7 @@ exit /b 0
 :run
 set /a COUNT+=1
 echo   %~2 ...  (%time:~0,5%)
-start "" /wait "%EXE%" --zelftest "%~1" --uit "%~dp0testresultaten"
+start "" /wait "%EXE%" --zelftest "%~1" --uit "%~dp0testresultaten" --soort volledig
 if errorlevel 1 (
     echo      FOUT - zie testresultaten
     set FAIL=1
