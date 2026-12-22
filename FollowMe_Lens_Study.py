@@ -47,7 +47,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.031"
+VERSION = "v0.031.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -3332,14 +3332,15 @@ def legend_items(mode, compact=False):
         if compact:
             items.append((None, tx("lg_usable_short", round(OVERLAP_MIN[0]))))
         return items
-    items = []
+    # kort: de eenheid één keer vooraan, niet alleen achter 'Slecht' (v0.031.1)
+    items = [(None, "px/m:")] if compact else []
     prev = None
     ph = lambda v: int(round(v * PERSON_HEIGHT))     # persoon van 1,80 m in pixels
     for th, name, col in QUALITY_CLASSES:
         if prev is None:
             rng = "≥%d" % th if compact else ">= %d px/m, persoon >= %d px" % (th, ph(th))
         elif th == 0:
-            rng = "<%d px/m" % prev if compact else "< %d px/m, persoon < %d px" % (prev, ph(prev))
+            rng = "<%d" % prev if compact else "< %d px/m, persoon < %d px" % (prev, ph(prev))
         else:
             rng = "%d–%d" % (th, prev) if compact else "%d – %d px/m, persoon %d – %d px" % (th, prev, ph(th), ph(prev))
         items.append((col, ("%s %s" if compact else "%s  (%s)") % (name, rng)))
@@ -4872,17 +4873,19 @@ def ta_legend_color(bg="#FFFFFF"):
 def _pdf_legend_line(pdf, x, y, maxw, ta=False):
     """Legenda op één regel (zoals onder de plattegrond op het scherm): kleurblokje + korte tekst.
     ta = ook 'Buiten tracking area'."""
-    items = [(col, text) for col, text in legend_items("selected", compact=True) if col]
+    items = list(legend_items("selected", compact=True))
     if ta:
         items.append((ta_legend_color(), tx("ta_out")))
     for size in (7.5, 7.0, 6.5, 6.0):
-        need = sum(9 + text_width(t, size) + 10 for _c, t in items)
+        need = sum((9 if c else 0) + text_width(t, size) + 10 for c, t in items)
         if need <= maxw:
             break
     for col, text in items:
-        pdf.rect(x, y - 6.5, 7, 7, fill=col)
-        pdf.text(x + 9, y, text, size, False, PDF_TEXT)
-        x += 9 + text_width(text, size) + 10
+        if col:
+            pdf.rect(x, y - 6.5, 7, 7, fill=col)
+            x += 9
+        pdf.text(x, y, text, size, False, PDF_TEXT)
+        x += text_width(text, size) + 10
 
 
 def _pdf_fm_sheet(pdf, analysis):
@@ -5653,18 +5656,19 @@ def setup_style(root, scale=1.0):
                   background=[("disabled", t["dis_bg"]), ("pressed", COL_SOFT_P), ("active", COL_SOFT_H)])
     # menubalk en zijbalk: vlakke knoppen met icoon, licht bij aanwijzen
     flat = element("flat8.btn", img("flat8_n", 120, 40, 8, t["menu"]),
-                   ("disabled", img("flat8_d", 120, 40, 8, t["menu"])),
+                   ("disabled", img("flat8_d0", 120, 40, 0, t["menu"])),   # vol, zonder ronding: geen hoekjes (v0.031.1)
                    ("pressed", img("flat8_p", 120, 40, 8, COL_SOFT_P)),
                    ("active", img("flat8_h", 120, 40, 8, COL_SOFT_H)),
                    border=9, sticky="nsew", width=22, height=22)
     on = element("railon8.btn", img("rail8_on", 120, 40, 8, COL_SOFT_H),
                  ("active", img("rail8_onh", 120, 40, 8, COL_SOFT_P)), border=9, sticky="nsew", width=22, height=22)
-    for st, el in (("Menu.TButton", flat), ("Rail.TButton", flat), ("RailOn.TButton", on)):
+    for st, el in (("Menu.TButton", flat), ("MenuIcon.TButton", flat), ("Rail.TButton", flat), ("RailOn.TButton", on)):
         style.layout(st, [(el, {"sticky": "nsew", "children": [
             ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
     style.configure("Menu.TButton", foreground=COL_TEXT, background=t["menu"], font=head, padding=(8, 4),
                     anchor="center")
     style.map("Menu.TButton", foreground=[("disabled", COL_DISABLED)])
+    style.configure("MenuIcon.TButton", background=t["menu"], padding=(2, 4), anchor="center", width=0)   # v0.031.1
     style.configure("Rail.TButton", foreground=COL_MUTED, background=t["menu"], font=(FONT_HEAD, 8),
                     padding=(2, 6), anchor="center")
     style.configure("RailOn.TButton", foreground=COL_TEXT, background=COL_SOFT_H, font=(FONT_HEAD, 8),
@@ -7990,6 +7994,8 @@ class App:
 
         def mbtn(key, text, icon, cmd, side="right", padx=(2, 0)):
             b = ttk.Button(top, text=text, style="Menu.TButton", compound="left", command=cmd)
+            if not text:                    # alleen een icoon: smal, niet de standaardbreedte van 11 tekens (v0.031.1)
+                b.configure(style="MenuIcon.TButton", width=0)
             b._icon_name = icon
             b.pack(side=side, padx=padx)
             self.menu_btns[key] = b
@@ -7999,7 +8005,7 @@ class App:
         self.btn_save = mbtn("save", "Project opslaan", "save", self.save_project)
         self.btn_openp = mbtn("openp", "Project openen", "open", self.open_project)
         self.btn_dxf = mbtn("dxf", "DXF openen", "dxf", self.open_dxf)
-        self.btn_redo = mbtn("redo", "", "redo", self.redo, padx=(2, S(16)))       # v0.031 (rechts van ↶)
+        self.btn_redo = mbtn("redo", "", "redo", self.redo, padx=(0, S(16)))       # v0.031 (rechts van ↶)
         self.btn_undo = mbtn("undo", "", "undo", self.undo)
         for b in (self.btn_undo, self.btn_redo):
             b.bind("<Enter>", lambda e, bb=b: self._widget_tip(bb, True), add="+")
@@ -8469,10 +8475,11 @@ class App:
     def _paint_icons(self):
         """Iconen in de kleur van het thema (opnieuw na wisselen)."""
         self._icons = {}
+        # eigen grijs icoon voor 'niet beschikbaar' i.p.v. het gerasterde icoon van Windows (v0.031.1)
         for b in self.menu_btns.values():
-            b.configure(image=self._icon(b._icon_name, 18))
+            b.configure(image=(self._icon(b._icon_name, 18), "disabled", self._icon(b._icon_name, 18, COL_DISABLED)))
         for b in self.rail_btns:
-            b.configure(image=self._icon(b._icon_name, 22))
+            b.configure(image=(self._icon(b._icon_name, 22), "disabled", self._icon(b._icon_name, 22, COL_DISABLED)))
         if hasattr(self, "btn_pick") and str(self.btn_pick.cget("text")) == "":
             self.btn_pick.configure(image=self._icon("pick", 18))        # icoonstand: nieuw icoon in themakleur
         self._logo_img = tk.PhotoImage(master=self.root, data=base64.b64encode(
@@ -15714,6 +15721,15 @@ class SelfTest:
         commit()
         # knoppen + tooltip
         app._hist_ui()
+        iw = max(app.btn_undo.winfo_height() * 1.25, app.S(18) + 8)
+        lg = " ".join(t for _c, t in legend_items("selected", compact=True))
+        self.check("legenda: px/m één keer, vooraan (v0.031.1)", lg.startswith("px/m:") and lg.count("px/m") == 1, lg)
+        ims = [str(x) for x in app.btn_undo.cget("image")]
+        self.check("niet beschikbaar: eigen grijs icoon, vlak zonder hoekjes (v0.031.1)",
+                   "disabled" in ims and len(ims) == 3, " ".join(ims))
+        self.check("knoppen ↶ ↷ smal: ongeveer vierkant, alleen het icoon (v0.031.1)",
+                   app.btn_undo.winfo_width() <= iw and app.btn_redo.winfo_width() <= iw,
+                   "%d / %d px (max %d)" % (app.btn_undo.winfo_width(), app.btn_redo.winfo_width(), iw))
         self.check("knoppen ↶ ↷ in de menubalk met tooltip van de stap", app.btn_undo.winfo_ismapped() and
                    app.btn_redo.winfo_ismapped() and h.label_undo in app.btn_undo._tip_text and
                    "Ctrl+Z" in app.btn_undo._tip_text, app.btn_undo._tip_text)
