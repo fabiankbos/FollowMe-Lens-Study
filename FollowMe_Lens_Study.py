@@ -47,7 +47,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.030.2"
+VERSION = "v0.030.3"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2383,6 +2383,7 @@ def obstacle_signature(stage, obstacles):
 
 OCC_FULL_CELLS = 40000   # vanaf zoveel cellen: zichtlijn per 2x2 (of 3x3) cellen
 OCC_BINS = [120, 45]  # hoek-vakjes (azimut, elevatie) voor de zichtlijn
+OCC_SLICE = 0.008          # s; zichtlijnberekening geeft na zoveel rekenwerk de interface weer even de beurt
 OCC_NEAR = 0.15     # m; vlakken zo dicht bij de camera (beugel, truss waar hij aan hangt) blokkeren niet
 OCC_EPS = 1e-3      # fractie van de zichtlijn bij het doelpunt die niet telt (punt op een vlak)
 
@@ -2438,8 +2439,18 @@ def occlusion_bins_steps(tris, origin, cells):
     Generator (fractie 0..0,5); returnwaarde = indeling voor occlusion_query_steps."""
     ox, oy, oz = origin
     atan2, sqrt, pi = math.atan2, math.sqrt, math.pi
+    clock = time.perf_counter
+    t_last = clock()
     elo = ehi = None
-    for (x, y, z) in cells:
+    pz_lo = pz_hi = None
+    for q, (x, y, z) in enumerate(cells):
+        if q & 255 == 0 and clock() - t_last > OCC_SLICE:
+            t_last = clock()
+            yield 0.0
+        if pz_lo is None or z < pz_lo:
+            pz_lo = z
+        if pz_hi is None or z > pz_hi:
+            pz_hi = z
         dx, dy, dz = x - ox, y - oy, z - oz
         el = atan2(dz, sqrt(dx * dx + dy * dy))
         if elo is None or el < elo:
@@ -2449,8 +2460,6 @@ def occlusion_bins_steps(tris, origin, cells):
     out = {"origin": origin, "bins": {}, "elo": 0.0, "we": 1.0, "wa": 2 * pi / OCC_BINS[0]}
     if elo is None or not tris:
         return out
-    pz_lo = min(c[2] for c in cells)
-    pz_hi = max(c[2] for c in cells)
     NA = OCC_BINS[0]
     NE = OCC_BINS[1]
     elo -= 1e-6
@@ -2460,7 +2469,10 @@ def occlusion_bins_steps(tris, origin, cells):
     bins = {}
     ntri = len(tris)
     for k, t in enumerate(tris):
-        if k % 1500 == 0:
+        # v0.030.2: teruggeven op tijd, niet per 1500 vlakken (grote vloervlakken in veel vakjes duurden op de
+        # laptop tot 0,35 s per stap: dan hapert de interface)
+        if k & 31 == 0 and clock() - t_last > OCC_SLICE:
+            t_last = clock()
             yield 0.5 * k / ntri
         (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = t
         # horizontaal vlak: blokkeert alleen als er doelpunten aan de andere kant liggen dan de camera
@@ -2512,8 +2524,11 @@ def occlusion_bins_steps(tris, origin, cells):
                         bins[base + i] = [rec]
                     else:
                         lst.append(rec)
-    for lst in bins.values():
+    for q, lst in enumerate(bins.values()):
         lst.sort()                           # dichtstbijzijnde vlakken eerst: vroeg stoppen per doelpunt
+        if q & 15 == 0 and clock() - t_last > OCC_SLICE:
+            t_last = clock()
+            yield 0.5                        # ook het sorteren in stukjes (was op de laptop ~2,6 s in één keer)
     out.update(bins=bins, elo=elo, we=we, wa=wa)
     return out
 
@@ -2531,7 +2546,12 @@ def occlusion_query_steps(binning, cells, keys=None):
     if step > 1:
         reps = {}
         members = []
+        clock = time.perf_counter
+        t_last = clock()
         for idx, ((i, j), c) in enumerate(zip(keys, cells)):
+            if idx & 255 == 0 and clock() - t_last > OCC_SLICE:
+                t_last = clock()
+                yield 0.5
             k = (i // step, j // step, round(c[2], 1))
             r = reps.get(k)
             if r is None:
@@ -2540,7 +2560,11 @@ def occlusion_query_steps(binning, cells, keys=None):
         rep_idx = sorted(set(members))
         sub = yield from occlusion_query_steps(binning, [cells[r] for r in rep_idx])
         pos = {r: q for q, r in enumerate(rep_idx)}
+        t_last = clock()
         for idx, r in enumerate(members):
+            if idx & 1023 == 0 and clock() - t_last > OCC_SLICE:
+                t_last = clock()
+                yield 1.0
             mask[idx] = sub[pos[r]]
         return mask
     ox, oy, oz = binning["origin"]
@@ -2548,8 +2572,11 @@ def occlusion_query_steps(binning, cells, keys=None):
     NA = OCC_BINS[0]
     NE = OCC_BINS[1]
     elo, we, wa = binning["elo"], binning["we"], binning["wa"]
+    clock = time.perf_counter
+    t_last = clock()
     for idx, (x, y, z) in enumerate(cells):
-        if idx % 400 == 0:
+        if idx & 15 == 0 and clock() - t_last > OCC_SLICE:
+            t_last = clock()
             yield 0.5 + 0.5 * idx / n
         dx, dy, dz = x - ox, y - oy, z - oz
         hh = sqrt(dx * dx + dy * dy)
@@ -2747,8 +2774,16 @@ class Sightline:
             del self._bins[next(iter(self._bins))]
         self._bins[cam_i] = (okey, binning)
         gc_ = an.grid.cells
-        return (yield from occlusion_query_steps(binning, [an.cells[k] for k in idxs],
-                                                 [(gc_[k][0], gc_[k][1]) for k in idxs]))
+        cells = []
+        keys = []
+        t_last = time.perf_counter()
+        for q, k in enumerate(idxs):                  # v0.030.2: ook dit in stukjes (121.000 cellen bij Disney)
+            if q & 1023 == 0 and time.perf_counter() - t_last > OCC_SLICE:
+                t_last = time.perf_counter()
+                yield 0.5
+            cells.append(an.cells[k])
+            keys.append((gc_[k][0], gc_[k][1]))
+        return (yield from occlusion_query_steps(binning, cells, keys))
 
 
 # ===========================================================================
@@ -7698,6 +7733,7 @@ class App:
         self._pick_hover = None          # doel onder de muis in Aanwijzen
         self._pick_level = "outer"       # wat een klik kiest: outer (buitenste blok), inner, layer
         self._sel_key = None             # wat de blauwe markering nu toont (niet opnieuw tekenen als gelijk)
+        self._hold_bg = False            # zelftest: achtergrondwerk even stil om alleen de klik zelf te meten
         self._hover_key = None
         # zichtlijn (achtergrondberekening in kleine stukjes in de interface-thread)
         self.sightline = Sightline()
@@ -10273,7 +10309,7 @@ class App:
         self._view_job = None
         if self._view_gen is None:
             return
-        if self._loading:                    # v0.030.1: niet meevechten met Toepassen/laden (zelfde processor)
+        if self._loading or self._hold_bg:   # v0.030.1: niet meevechten met Toepassen/laden (zelfde processor)
             self._view_job = self.root.after(LOAD_PAUSE_MS, self._view_tick)
             return
         key, lens, gen = self._view_gen
@@ -10400,7 +10436,7 @@ class App:
         self._aux_job = None
         if self._aux_gen is None:
             return
-        if self._loading:                    # v0.030.1: pauze tijdens laden/Toepassen
+        if self._loading or self._hold_bg:   # v0.030.1: pauze tijdens laden/Toepassen
             self._aux_job = self.root.after(LOAD_PAUSE_MS, self._aux_tick)
             return
         key, view, an, w, h, gen = self._aux_gen
@@ -11591,7 +11627,7 @@ class App:
         an = self.analysis
         if an is None or self.stage is None or self.drag is not None:
             return
-        if self._loading:                    # v0.030.1: pauze tijdens laden/Toepassen (daarna nieuwe analyse)
+        if self._loading or self._hold_bg:   # v0.030.1: pauze tijdens laden/Toepassen (daarna nieuwe analyse)
             self._occ_job = self.root.after(LOAD_PAUSE_MS, self._occ_tick)
             return
         res = self.sightline.step(an, prefer=self.sel)
@@ -14567,14 +14603,18 @@ class SelfTest:
     def _timed(self, fn, why=None):
         """Tijd van een actie tot alles getekend is (zoals de klikmeter het ziet). why = lijst: krijgt het profiel
         (top 15) als de actie langer dan 0,3 s duurde, inclusief het tekenen door Tk (v0.030.2)."""
-        t0 = time.perf_counter()
-        if why is None:
-            fn()
-            self.app.render_now()
-            self.root.update()
-        else:
-            why.append(self._profile(lambda: (fn(), self.app.render_now(), self.root.update()), 0.3))
-        return time.perf_counter() - t0
+        self.app._hold_bg = True             # v0.030.2: zichtlijn/camerabeeld lopen tussen de klikken door, in
+        try:                                 # stukjes van ~10 ms; root.update() zou ze anders allemaal meetellen
+            t0 = time.perf_counter()
+            if why is None:
+                fn()
+                self.app.render_now()
+                self.root.update()
+            else:
+                why.append(self._profile(lambda: (fn(), self.app.render_now(), self.root.update()), 0.3))
+            return time.perf_counter() - t0
+        finally:
+            self.app._hold_bg = False
 
     def _profile(self, fn, limit=0.5):
         """Doet fn() met cProfile; duurde het langer dan limit seconden, dan de 15 zwaarste functies als tekst
@@ -14696,6 +14736,22 @@ class SelfTest:
         t_fit = time.perf_counter() - t0
         self.check("werkbalk/statusbalk passend maken zonder wijziging kost niets (v0.030.2)", t_fit < 0.02,
                    "10x %.1f ms" % (t_fit * 1000))
+        app.sightline.reset()
+        app.invalidate("analysis")
+        app.render_now()
+        an = app.analysis
+        worst = 0.0
+        for _ in range(400):
+            t0 = time.perf_counter()
+            r = app.sightline.step(an)
+            worst = max(worst, time.perf_counter() - t0)
+            if r != "bezig":
+                break
+        app.sightline.reset()
+        app.invalidate("analysis")
+        app.render_now()
+        self.check("zichtlijn rekent in kleine stukjes: geen stap langer dan 250 ms (v0.030.3)", worst < 0.25,
+                   "langste stap %.0f ms" % (worst * 1000))
         e1 = occlusion_update(None, 4, [0], [True])
         Sightline().reset()
         e2 = occlusion_update(None, 4, [0], [True])
@@ -14875,11 +14931,14 @@ class SelfTest:
         app.sightline.reset()                         # zichtlijn onvolledig: zou anders meerekenen
         app.invalidate("analysis")
         app.render_now()
+        app._hold_bg = True
         t0 = time.perf_counter()
         app.world_apply()
         self.wait(lambda: not app._loading, 120)
         app.render_now()
+        self.root.update()
         t_apply = time.perf_counter() - t0
+        app._hold_bg = False
         t_work = getattr(app, "last_load_s", 0.0)
         app.sightline.step = step0
         self.check("Toepassen: zichtlijn rekent niet mee tijdens het rekenwerk (v0.030.1)", busy[0] == 0,
