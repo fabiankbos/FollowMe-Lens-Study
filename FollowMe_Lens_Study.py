@@ -47,7 +47,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.031.1"
+VERSION = "v0.031.2"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -8007,6 +8007,8 @@ class App:
         self.btn_dxf = mbtn("dxf", "DXF openen", "dxf", self.open_dxf)
         self.btn_redo = mbtn("redo", "", "redo", self.redo, padx=(0, S(16)))       # v0.031 (rechts van ↶)
         self.btn_undo = mbtn("undo", "", "undo", self.undo)
+        self.btn_undo._tip_text = "Ongedaan maken (Ctrl+Z): niets"     # al bij opstarten (muis erop = crash, v0.031.2)
+        self.btn_redo._tip_text = "Opnieuw (Ctrl+Y): niets"
         for b in (self.btn_undo, self.btn_redo):
             b.bind("<Enter>", lambda e, bb=b: self._widget_tip(bb, True), add="+")
             b.bind("<Leave>", lambda e, bb=b: self._widget_tip(bb, False), add="+")
@@ -8443,11 +8445,12 @@ class App:
         if self._tip is not None:
             self._tip.destroy()
             self._tip = None
-        if not show:
+        text = getattr(widget, "_tip_text", "")          # nog geen tekst: geen tooltip, geen crash (v0.031.2)
+        if not show or not text:
             return
         tip = tk.Toplevel(self.root)
         tip.wm_overrideredirect(True)
-        self._themed(tk.Label(tip, text=widget._tip_text, justify="left", font=(FONT_FAMILY, 9), padx=10, pady=6,
+        self._themed(tk.Label(tip, text=text, justify="left", font=(FONT_FAMILY, 9), padx=10, pady=6,
                               borderwidth=1, relief="solid", wraplength=self.S(320)),
                      background="card2", foreground="text").pack()
         tip.update_idletasks()
@@ -15722,6 +15725,15 @@ class SelfTest:
         # knoppen + tooltip
         app._hist_ui()
         iw = max(app.btn_undo.winfo_height() * 1.25, app.S(18) + 8)
+        bare = ttk.Button(app.root)
+        try:
+            app._widget_tip(bare, True)
+            app._widget_tip(bare, False)
+            ok_tip = True
+        except AttributeError:
+            ok_tip = False
+        bare.destroy()
+        self.check("tooltip op een knop zonder tekst: geen crash (v0.031.2)", ok_tip)
         lg = " ".join(t for _c, t in legend_items("selected", compact=True))
         self.check("legenda: px/m één keer, vooraan (v0.031.1)", lg.startswith("px/m:") and lg.count("px/m") == 1, lg)
         ims = [str(x) for x in app.btn_undo.cget("image")]
