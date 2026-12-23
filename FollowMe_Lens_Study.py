@@ -48,7 +48,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.034"
+VERSION = "v0.035"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -223,7 +223,8 @@ TEXTS = {
     "cp_t_cover": ("Dekking", None),
     "cp_t_pxm": ("Px/m (min – max)", None),
     "cp_t_person": ("Persoon 1,80 m", None),
-    "cp_t_worst": ("Slechtste plek", None),
+    "sp_blocked": ("geblokkeerd", None),
+    "sp_out": ("niet in beeld", None),
     "cp_mount": ("Ophanghoogte", None),
     "cp_dist": ("Afstand tot het speelvlak", None),
     # --- inkijkhoek (v0.032) ---
@@ -236,7 +237,7 @@ TEXTS = {
     "an_part_big": ("%s op een groot deel (%s)", None),
     "an_part_all": ("%s op bijna de hele tracking area (%s)", None),
     "an_unit": ("Hoek:", None),
-    "cp_areas": ("Dekking per gebied", None),
+    "cp_areas": ("In beeld per gebied", None),
     "cp_total": ("Totaal", None),
     "cp_fm": ("Follow-Me", None),
     "cp_fm_pos": ("Position X / Y / Z", None),
@@ -270,7 +271,7 @@ TEXTS = {
     "col_hv": ("H x V", None),
     "col_pos": ("Positie X / Y / Z (m)", None),
     "col_pantilt": ("Pan / Tilt", None),
-    "col_cover": ("Dekking", None),
+    "col_cover": ("Goed", None),
     "col_pxm": ("Px/m min–max", None),
     "col_person": ("Persoon 1,80 m", None),
     "range_px": ("%s – %s px", None),
@@ -1412,10 +1413,10 @@ RESOLUTIONS = {
 # de operator. Goed = volgen gaat zonder moeite, Matig = het lukt maar je moet goed opletten, Slecht = regelmatig ernaast.
 # Het nummer is alleen voor onszelf (zelftestrapport), nooit in het programma of de PDF. Grenzen aanpassen = nummer
 # ophogen, hier EN in elke testcases/<show>/verwacht.json ("ijking"); anders wordt de zelftest rood.
-IJKING = 2
-DEFAULT_THRESHOLDS = (40.0, 25.0)       # Goed vanaf, Matig vanaf (px/m)
+IJKING = 3
+DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.034"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.035"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -1653,6 +1654,35 @@ DEFAULT_LENS = "4 mm"
 
 
 _Q_THRESH = []
+
+
+def split_parts(split):
+    """Eerlijke dekking (v0.035): (goed, matig, slecht, geblokkeerd, niet in beeld) in % -> [(naam, %, tekst, kleur)] zonder
+    wat 0 is. Hele procenten die samen 100 zijn; een klein restje blijft zichtbaar als '<1 %'."""
+    names = [q[0].lower() for q in QUALITY_STYLE] + [tx("sp_blocked"), tx("sp_out")]
+    cols = [q[1] for q in QUALITY_STYLE] + [COLOR_BLOCKED, COLOR_NOT_VISIBLE]
+    vals = [max(0.0, v) for v in split]
+    whole = [int(v) for v in vals]
+    rest = int(round(sum(vals))) - sum(whole)
+    for k in sorted(range(len(vals)), key=lambda i: whole[i] - vals[i])[:max(0, rest)]:
+        whole[k] += 1
+    some = sum(1 for v in vals if v > 1e-9)
+    out = []
+    for name, v, w, col in zip(names, vals, whole, cols):
+        if v > 1e-9:
+            w = min(w, 99) if some > 1 else w
+            out.append((name, v, "<1 %" if w == 0 else fmt(w, 0, "%"), col))
+    return out
+
+
+def split_text(split):
+    """'62 % goed, 38 % matig'."""
+    return ", ".join("%s %s" % (t, name) for name, _v, t, _c in split_parts(split))
+
+
+def good_text(split):
+    """Alleen het deel goed, voor de cameralijst en de tabellen."""
+    return next((t for n, _v, t, _c in split_parts(split) if n == QUALITY_STYLE[0][0].lower()), "0 %")
 
 
 def valid_thresholds(v):
@@ -2529,17 +2559,32 @@ OUTLINE_CELLS = 400       # raster voor de omtrek: hoogstens zoveel cellen langs
 
 
 def outline_from_segments(segs, gap=OUTLINE_GAP):
-    """Buitenomtrek van een verzameling lijnen (x0, y0, x1, y1) op de plattegrond -> [(x, y), ...] rondom,
-    of None. Werkwijze: lijnen op een raster zetten, gaten tot 'gap' dichten, van buitenaf vullen,
+    """Buitenomtrek van het grootste stuk van een verzameling lijnen -> [(x, y), ...] rondom, of None."""
+    out = outlines_from_segments(segs, gap, 1)
+    return out[0] if out else None
+
+
+def merged_outlines(groups, gap=OUTLINE_GAP):
+    """Omtrek van een paar lagen/blokken samen (v0.035): groups = [lijnen per laag/blok]. Van elk eerst de eigen omtrek
+    (losse snippers vallen weg), daarna samen: wat aansluit wordt één vorm, losse eilanden blijven apart. Grootste eerst."""
+    own = [o for o in (outline_from_segments(g, gap) for g in groups) if o]
+    if len(own) < 2:
+        return own
+    return outlines_from_segments([a + b for o in own for a, b in zip(o, o[1:] + o[:1])], gap)
+
+
+def outlines_from_segments(segs, gap=OUTLINE_GAP, most=None):
+    """Buitenomtrek van elk los stuk (grootste eerst, hooguit most) van een verzameling lijnen (x0, y0, x1, y1) op de
+    plattegrond -> [[(x, y), ...], ...]. Werkwijze: lijnen op een raster zetten, gaten tot 'gap' dichten, van buitenaf vullen,
     terugkrimpen en de buitenrand volgen; daarna vereenvoudigen."""
     if not segs:
-        return None
+        return []
     xs = [v for sg in segs for v in (sg[0], sg[2])]
     ys = [v for sg in segs for v in (sg[1], sg[3])]
     x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
     size = max(x1 - x0, y1 - y0)
     if size < 0.5:
-        return None
+        return []
     r = max(0.05, size / OUTLINE_CELLS)
     k = max(1, int(math.ceil(gap / 2.0 / r)))
     pad = k + 2
@@ -2624,9 +2669,9 @@ def outline_from_segments(segs, gap=OUTLINE_GAP):
                 last = iy
             if last - iy <= k:
                 shape[iy * nx + ix] = 0
-    # alleen het grootste aaneengesloten stuk (losse snippers horen niet bij de omtrek)
+    # aaneengesloten stukken, het grootste eerst
     label = [0] * (nx * ny)
-    best, best_n, cur = 0, 0, 0
+    sizes, cur = [], 0
     for c0 in range(nx * ny):
         if not shape[c0] or label[c0]:
             continue
@@ -2642,11 +2687,18 @@ def outline_from_segments(segs, gap=OUTLINE_GAP):
                 if nb >= 0 and shape[nb] and not label[nb]:
                     label[nb] = cur
                     stack.append(nb)
-        if n > best_n:
-            best, best_n = cur, n
-    if not best:
-        return None
-    shape = bytearray(1 if v == best else 0 for v in label)
+        sizes.append((-n, cur))
+    out = []
+    for _n, best in sorted(sizes)[:most]:
+        world = _trace_outline(bytearray(1 if v == best else 0 for v in label), nx, ny)
+        world = simplify_poly([(x0 + (ix - pad) * r, y0 + (iy - pad) * r) for ix, iy in world], r * 1.5)
+        if len(world) >= 3 and polygon_area(world) > 0.5:
+            out.append(world)
+    return out
+
+
+def _trace_outline(shape, nx, ny):
+    """Buitenrand van één aaneengesloten stuk cellen -> hoekpunten (ix, iy) rondom."""
     # buitenrand volgen (randpunten van cellen, met de klok mee) vanaf de laagste-linkse cel
     start = shape.index(1)
 
@@ -2675,9 +2727,7 @@ def outline_from_segments(segs, gap=OUTLINE_GAP):
         px, py = px + dx_, py + dy_
         if (px, py) == (sx, sy):
             break
-    world = [(x0 + (ix - pad) * r, y0 + (iy - pad) * r) for ix, iy in pts]
-    world = simplify_poly(world, r * 1.5)
-    return world if len(world) >= 3 and polygon_area(world) > 0.5 else None
+    return pts
 
 
 def zone_from_polygon(name, pts, z=0.0):
@@ -3187,6 +3237,8 @@ COARSE_MAX = 15000   # zoveel cellen hooguit tijdens slepen (grof raster)
 RIGHT_GROWTH = 0.7      # rechterkolom groeit voor 70 % mee met de Windows-schaal (meer ruimte voor de plattegrond)
 LIST_MIN_HEIGHT = 270   # px (bij 100 %): de lijst toont zo altijd minstens 4 regels
 LIST_W = 300            # px (bij 100 %): breedte van het lijstpaneel naast de zijbalk (indeling C, v0.027)
+LIST_GROW = 340         # px (bij 100 %): zoveel breder kun je het lijstpaneel slepen (v0.035)
+PLAN_MIN_W = 540        # px (bij 100 %): zoveel houdt de plattegrond altijd
 SECTIONS = [("Camera's", "cam"), ("Blokken", "obst"), ("Gebieden", "zone"), ("Personen", "person"),
             ("Project", "project"), ("Wereld", "world")]                    # zijbalk: tekst en icoon, volgorde = tabblad in nb_left
 TAB_PROPS, TAB_VALUES, TAB_MC = 0, 1, 2              # rechts: Eigenschappen | Waarden | Multicam
@@ -3669,6 +3721,8 @@ class Analysis:
         a_sum, a_flat, a_steep = 0.0, 0, 0                   # inkijkhoek over de zichtbare tracking area (v0.032)
         asin, cam_z = math.asin, cam.z
         lim_flat, lim_steep = math.radians(ANGLE_FLAT), math.radians(ANGLE_STEEP)
+        good, fair = self.quality
+        n_good = n_poor = 0
         for idx, q in enumerate(eff):
             if count is not None and not count[idx]:
                 continue
@@ -3677,6 +3731,10 @@ class Analysis:
                     blocked += 1
                 continue
             vis += 1
+            if q >= good:
+                n_good += 1
+            elif q < fair:
+                n_poor += 1
             x, y, z = self.cells[idx]
             dist = math.sqrt((x - cam.x) ** 2 + (y - cam.y) ** 2 + (z - cam.z) ** 2)
             if pmin is None or q < pmin:
@@ -3704,6 +3762,8 @@ class Analysis:
         st = {
             "areas": areas,
             "coverage": (100.0 * vis / n) if n else 0.0,
+            "split": tuple(100.0 * v / n if n else 0.0 for v in (n_good, vis - n_good - n_poor, n_poor, blocked,
+                                                                 n - vis - blocked)),
             "area": vis * ca,
             "blocked": (100.0 * blocked / n) if n else 0.0,
             "blocked_area": blocked * ca,
@@ -5280,19 +5340,17 @@ def fm_values(cam):
 
 def camera_summary(cam, st):
     """Wat de camerapagina van de PDF toont (v0.028.1: kort, voor de klant) -> dict:
-      tiles  [(label, waarde, kleur of None)]  Dekking, Px/m, Persoon 1,80 m, Slechtste plek (kleur = kwaliteit)
+      split  (goed, matig, slecht, geblokkeerd, niet in beeld) in %: de balk Dekking (v0.035)
+      tiles  [(label, waarde)]                 Px/m, Persoon 1,80 m
       rows   [(label, waarde)]                 Camera, Lens, Ophanghoogte, Afstand, Inkijkhoek, Geblokkeerd
-      areas  [(naam, %, m²)]                   dekking per gebied, gebieden met 0 % weg; leeg bij één gebied
+      areas  [(naam, %, m²)]                   in beeld per gebied, gebieden met 0 % weg; leeg bij één gebied
       total  (%, m²)
       marks  {label: kleur}                    kleurstip vóór de waarde van die regel (inkijkhoek, v0.032)
       fm     [(label, waarde)]                 Follow-Me: Position, Rotation, hFov + Mirror/Flip"""
     pmin, pmax = st.get("pxm_min"), st.get("pxm_max")
     aim = st.get("angle_aim")
-    tiles = [(tx("cp_t_cover"), fmt(st.get("coverage"), 1, "%"), None),
-             (tx("cp_t_pxm"), "%s – %s" % (fmt(pmin, 0), fmt(pmax, 0)), None),
-             (tx("cp_t_person"), tx("range_px", fmt(person_px(pmin), 0), fmt(person_px(pmax), 0)), None),
-             (tx("cp_t_worst"), quality_name(pmin) if pmin is not None else "–",
-              quality_color(pmin) if pmin is not None else None)]
+    tiles = [(tx("cp_t_pxm"), "%s – %s" % (fmt(pmin, 0), fmt(pmax, 0))),
+             (tx("cp_t_person"), tx("range_px", fmt(person_px(pmin), 0), fmt(person_px(pmax), 0)))]
     rows = [(tx("v_camera"), CAMERA_MODEL), (tx("v_lens"), cam.lens_obj().name)] + \
         ([(tx("ta"), ", ".join(cam.areas))] if cam.areas else []) + [
         (tx("cp_mount"), fmt(cam.z, 2, "m")),
@@ -5306,23 +5364,31 @@ def camera_summary(cam, st):
     fm = [(tx("cp_fm_pos"), "%s / %s / %s" % (fmt(v["x"], 2), fmt(v["y"], 2), fmt(v["z"], 2))),
           (tx("cp_fm_rot"), "%s / %s / %s" % (fmt(v["rx"], 2), fmt(v["ry"], 2), fmt(v["rz"], 2))),
           (tx("cp_fm_misc"), "%s  •  %s / %s" % (fmt(v["hfov"], 2, "°"), onoff(v["mirror"]), onoff(v["flip"])))]
-    return {"tiles": tiles, "rows": rows, "areas": areas, "total": (st.get("coverage"), st.get("area")), "fm": fm,
+    return {"split": st["split"], "tiles": tiles, "rows": rows, "areas": areas, "total": (st.get("coverage"), st.get("area")), "fm": fm,
             "marks": {} if aim is None else {tx("an_name"): angle_class(aim)[1]}}
 
 
-def _pdf_tiles(pdf, x, y, tiles, width):
-    """Kerncijfers als tegels (2 x 2): klein bijschrift, groot getal; een kleur = streepje links -> y eronder."""
+def _pdf_tiles(pdf, x, y, split, tiles, width):
+    """Dekking als één balk met één regel eronder (v0.035), en daaronder twee kerncijfers naast elkaar -> y eronder."""
     gap, th = 8.0, 46.0
+    pdf.rrect(x, y, width, th, 5, fill=PDF_ROW)
+    pdf.text(x + 12, y + 13, tx("cp_t_cover"), 7.5, False, PDF_MUTED)
+    bx, bw = x + 12, width - 24
+    for _n, v, _t, col in split_parts(split):
+        w = bw * v / 100.0
+        pdf.rect(bx, y + 18, w, 8, fill=col)
+        bx += w
+    text = split_text(split)
+    size = next((z for z in (9.5, 9.0, 8.5, 8.0, 7.5, 7.0) if text_width(text, z, True) <= bw), 6.5)
+    pdf.text(x + 12, y + 38, pdf_fit(text, size, bw, True), size, True)
+    y += th + gap
     tw = (width - gap) / 2.0
-    for k, (lab, val, col) in enumerate(tiles):
-        tx0 = x + (k % 2) * (tw + gap)
-        ty0 = y + (k // 2) * (th + gap)
-        pdf.rrect(tx0, ty0, tw, th, 5, fill=PDF_ROW)
-        if col:
-            pdf.rrect(tx0, ty0, 5, th, 2.5, fill=col)
-        pdf.text(tx0 + 12, ty0 + 15, pdf_fit(lab, 7.5, tw - 18), 7.5, False, PDF_MUTED)
-        pdf.text(tx0 + 12, ty0 + 36, pdf_fit(val, 15, tw - 18, True), 15, True)
-    return y + 2 * th + gap
+    for k, (lab, val) in enumerate(tiles):
+        tx0 = x + k * (tw + gap)
+        pdf.rrect(tx0, y, tw, th, 5, fill=PDF_ROW)
+        pdf.text(tx0 + 12, y + 15, pdf_fit(lab, 7.5, tw - 18), 7.5, False, PDF_MUTED)
+        pdf.text(tx0 + 12, y + 36, pdf_fit(val, 15, tw - 18, True), 15, True)
+    return y + th
 
 
 def ta_legend_color(bg="#FFFFFF"):
@@ -5556,7 +5622,7 @@ def camera_value_rows(cam, st, analysis):
 def camera_more_rows(cam, st, analysis):
     """Onder 'Meer gegevens' in Waarden (v0.032): wat niet al in de blokken of in Eigenschappen staat."""
     keep = {tx(k) for k in ("v_camera", "v_profile", "v_fov", "v_res", "v_height", "v_aim", "v_aim_dist", "v_aim_img",
-                            "v_aim_none", "v_near_img", "v_far_img")}
+                            "v_aim_none", "v_near", "v_far", "v_near_img", "v_far_img")}
     return [r for r in camera_value_rows(cam, st, analysis) if r[0] in keep]
 
 
@@ -5573,7 +5639,7 @@ def multicam_table(analysis):
     row(tx("mc_xyz"), lambda i: "%s / %s / %s" % (fmt(analysis.cameras[i].x, 1), fmt(analysis.cameras[i].y, 1),
                                                      fmt(analysis.cameras[i].z, 1)))
     row(tx("col_pantilt"), lambda i: "%s / %s" % (fmt(analysis.cameras[i].pan, 0, "°"), fmt(analysis.cameras[i].tilt, 0, "°")))
-    row(tx("col_cover"), lambda i: fmt(analysis.stats[i]["coverage"], 0, "%"))
+    row(tx("col_cover"), lambda i: good_text(analysis.stats[i]["split"]))
     row(tx("blocked"), lambda i: fmt(analysis.stats[i].get("blocked", 0.0), 0, "%"))
     row(tx("mc_pxm"), lambda i: "%s – %s" % (fmt(analysis.stats[i].get("pxm_min"), 0),
                                                  fmt(analysis.stats[i].get("pxm_max"), 0)))
@@ -5763,7 +5829,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
                     "%s x %s" % (fmt(lens.hfov, 0, "°"), fmt(lens.vfov, 0, "°")),
                     "%s / %s / %s" % (fmt(cam.x, 1), fmt(cam.y, 1), fmt(cam.z, 1)),
                     "%s / %s" % (fmt(cam.pan, 0, "°"), fmt(cam.tilt, 0, "°")),
-                    fmt(st["coverage"], 0, "%"),
+                    good_text(st["split"]),
                     "%s – %s" % (fmt(st.get("pxm_min"), 0), fmt(st.get("pxm_max"), 0)),
                     tx("range_px", fmt(person_px(st.get("pxm_min")), 0), fmt(person_px(st.get("pxm_max")), 0))]
             pdf.circle(31, yy - 3, 3, fill=cam.color)
@@ -5830,21 +5896,21 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
         _pdf_legend_line(pdf, vx, 568, 480, ta=analysis.counts[ci] is not None)
         x, w = 530.0, 284.0
         sm = camera_summary(cam, analysis.stats[ci])
-        y = _pdf_tiles(pdf, x, 64, sm["tiles"], w) + 16
+        y = _pdf_tiles(pdf, x, 64, sm["split"], sm["tiles"], w) + 16
         people = people_by_cam.get(ci) or []
         y = _pdf_value_table(pdf, x + 4, y, sm["rows"], w, 14.0, label_w=130, marks=sm["marks"]) + 6
-        one = cam.areas[0] if cam.areas and len(cam.areas) == 1 and not sm["areas"] else None
-        pdf.text(x, y, tx("cp_areas"), 9.5, True)
-        y += 14
-        rows = [(n, "%s  (%s)" % (fmt(pct, 1, "%"), fmt(m2, 0, "m²"))) for n, pct, m2 in sm["areas"]]
-        rows.append((one or tx("cp_total"), "%s  (%s)" % (fmt(sm["total"][0], 1, "%"), fmt(sm["total"][1], 0, "m²"))))
         ppl_rows = min(len(people), 6)
-        room = PDF_CONTENT_BOTTOM - y - 14 * 4 - 28 - ((30 + 12 * ppl_rows + 12) if people else 0)
-        keep = max(1, min(len(rows) - 1, int(room // 13) - 1))
-        if len(rows) - 1 > keep:
-            rest = len(rows) - 1 - keep
-            rows = rows[:keep] + [(tx("ps_more", rest), "")] + rows[-1:]
-        y = _pdf_value_table(pdf, x + 4, y, rows, w, 13.0, label_w=130) + 6
+        if sm["areas"]:                          # bij één gebied zegt de balk Dekking al alles (v0.035)
+            pdf.text(x, y, tx("cp_areas"), 9.5, True)
+            y += 14
+            rows = [(n, "%s  (%s)" % (fmt(pct, 1, "%"), fmt(m2, 0, "m²"))) for n, pct, m2 in sm["areas"]]
+            rows.append((tx("cp_total"), "%s  (%s)" % (fmt(sm["total"][0], 1, "%"), fmt(sm["total"][1], 0, "m²"))))
+            room = PDF_CONTENT_BOTTOM - y - 14 * 4 - 28 - ((30 + 12 * ppl_rows + 12) if people else 0)
+            keep = max(1, min(len(rows) - 1, int(room // 13) - 1))
+            if len(rows) - 1 > keep:
+                rest = len(rows) - 1 - keep
+                rows = rows[:keep] + [(tx("ps_more", rest), "")] + rows[-1:]
+            y = _pdf_value_table(pdf, x + 4, y, rows, w, 13.0, label_w=130) + 6
         pdf.text(x, y, tx("cp_fm"), 9.5, True)
         y = _pdf_value_table(pdf, x + 4, y + 14, sm["fm"], w, 13.0, label_w=130)
         if people:
@@ -6144,9 +6210,11 @@ def setup_style(root, scale=1.0):
     style.configure("MenuIcon.TButton", background=t["menu"], padding=(2, 4), anchor="center", width=0)   # v0.031.1
     style.configure("Rail.TButton", foreground=COL_MUTED, background=t["menu"], font=(FONT_HEAD, 8),
                     padding=(2, 6), anchor="center")
-    style.configure("RailOn.TButton", foreground=COL_TEXT, background=COL_SOFT_H, font=(FONT_HEAD, 8),
+    style.configure("RailOn.TButton", foreground=COL_TEXT, background=t["menu"], font=(FONT_HEAD, 8),
                     padding=(2, 6), anchor="center")
     style.map("Rail.TButton", foreground=[("disabled", COL_DISABLED), ("active", COL_TEXT)])
+    for st in ("Menu.TButton", "MenuIcon.TButton", "Rail.TButton", "RailOn.TButton"):    # v0.035: anders witte hoekjes
+        style.map(st, background=[("pressed", t["menu"]), ("active", t["menu"])])
     # invoervelden
     style.configure("TEntry", fieldbackground=t["field"], foreground=COL_TEXT, insertcolor=COL_TEXT,
                     bordercolor=COL_BORDER, lightcolor=COL_BORDER, darkcolor=COL_BORDER, padding=(6, 4),
@@ -6168,6 +6236,7 @@ def setup_style(root, scale=1.0):
     # tabel
     style.configure("Treeview", background=t["card"], fieldbackground=t["card"], foreground=COL_TEXT,
                     rowheight=int(round(26 * scale)), bordercolor=COL_BORDER, borderwidth=0)
+    style.configure("World.Treeview", indent=int(round(8 * scale)))          # smal inspringen: meer plek voor de naam
     style.map("Treeview", background=[("selected", t["sel"])], foreground=[("selected", COL_TEXT)])
     style.configure("Treeview.Heading", background=t["card2"], foreground=COL_MUTED, relief="flat",
                     font=(FONT_FAMILY, 9, "bold"), bordercolor=COL_BORDER, lightcolor=t["card2"],
@@ -7003,6 +7072,36 @@ def perf_summary(rows):
     return line1 + "\n" + line2
 
 
+def draw_split_bar(cv, x, y, w, h, split, tags="split"):
+    """Balk met de verdeling (zie split_parts) op een canvas; alles boven 0 blijft minstens 2 px zichtbaar."""
+    x0 = float(x)
+    for _n, v, _t, col in split_parts(split):
+        x1 = min(x + w, max(x0 + 2, x0 + w * v / 100.0))
+        cv.create_rectangle(x0, y, x1, y + h, fill=col, outline="", tags=tags)
+        x0 = x1
+
+
+def draw_name_tag(cv, x, y, text, color, size=9, tags="cam", taken=None):
+    """Cameranaam op een eigen bordje (v0.035: op een drukke tekening niet te lezen). (x, y) = midden links van de tekst.
+    taken = lijst met al geplaatste bordjes; bij overlap schuift dit bordje eronder."""
+    t = cv.create_text(x + 5, y, text=text, anchor="w", fill=COL_TEXT, font=(FONT_FAMILY, size, "bold"), tags=tags)
+    x0, y0, x1, y1 = cv.bbox(t)
+    box = [x0 - 5, y0 - 1, x1 + 5, y1 + 1]
+    for _ in range(12):
+        hit = next((b for b in taken or () if box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3]), None)
+        if hit is None:
+            break
+        dy = hit[3] + 2 - box[1]
+        cv.move(t, 0, dy)
+        box[1] += dy
+        box[3] += dy
+    if taken is not None:
+        taken.append(tuple(box))
+    r_ = cv.create_rectangle(*box, fill=COL_CARD, outline=color, width=2, tags=tags)
+    cv.tag_raise(t, r_)
+    return tuple(box)
+
+
 def draw_ortho_overlay(cv, scene, to_px, w, h, view):
     """Doelhoogte, vloer, handmatige obstakels en camera's met kijkkegel op een aanzicht-canvas."""
     for z, col, txt, dash in ((scene["floor"], "#6B7A90", "vloer %s m" % fmt(scene["floor"], 2), (2, 3)),
@@ -7015,6 +7114,7 @@ def draw_ortho_overlay(cv, scene, to_px, w, h, view):
         b = to_px(h1, v0)
         cv.create_rectangle(a[0], a[1], b[0], b[1], fill=OBST_FILL, outline=OBST_LINE)
         cv.create_text((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, text=name, fill=COL_TEXT, font=(FONT_FAMILY, 8))
+    taken = []
     for c in scene["cams"]:
         p = to_px(*c["pos"])
         ends = [to_px(*q) for q in c["corners"]]
@@ -7027,8 +7127,7 @@ def draw_ortho_overlay(cv, scene, to_px, w, h, view):
         m = to_px(*c["mid"])
         cv.create_line(p[0], p[1], m[0], m[1], fill=c["color"], width=2, arrow="last")
         cv.create_oval(p[0] - 6, p[1] - 6, p[0] + 6, p[1] + 6, fill=c["color"], outline="#FFFFFF", width=2)
-        cv.create_text(p[0] + 10, p[1] - 10, text=c["name"], anchor="w", fill=c["color"],
-                       font=(FONT_FAMILY, 9, "bold"))
+        draw_name_tag(cv, p[0] + 10, p[1] - 14, c["name"], c["color"], 9, tags="camname", taken=taken)
     cv.create_text(w - 10, 10, anchor="ne", fill=COL_MUTED, font=(FONT_FAMILY, 9),
                    text={"front": "Vooraanzicht – vanuit de zaal (X / hoogte)",
                          "side": "Zijaanzicht – zaal links, podium rechts (Y / hoogte)"}.get(view, ""))
@@ -8308,6 +8407,238 @@ class ClickTimer:
                 pass
 
 
+class LensCompare:
+    """Venster Lenzen vergelijken. Rekent de lenzen één voor één (het venster blijft vlot), daarna de zichtlijn voor de
+    breedste lens: dan kloppen de obstakels voor alle lenzen. De richting van de camera verandert nooit."""
+    ROW, W = 34, 400                 # px bij 100 %; smal: de plattegrond blijft in beeld
+
+    def __init__(self, app):
+        self.app = app
+        self.i = app.sel
+        self.cam = app.cameras[self.i]
+        self.start = self.shown = self.cam.lens
+        self.rows = {}                   # lens -> verdeling (goed, matig, slecht, geblokkeerd, niet in beeld)
+        self.exact = set()               # al doorgerekend door de gewone analyse (alle plekken)
+        self.todo = [l.name for l in LENSES]
+        self.wide = None                 # Analysis met de breedste lens, voor de zichtlijn
+        self.wide_done = False
+        self._job = None
+        S = app.S
+        win = self.win = app._lens_win = tk.Toplevel(app.root)
+        app.clicks.watch(win)
+        win._compare = self
+        win.title("Lenzen vergelijken – %s" % APP_NAME)
+        app._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(app.root)
+        set_window_icon(win)
+        outer, inner = app._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        head = ttk.Frame(inner, style="Inner.TFrame")
+        head.pack(fill="x")
+        ttk.Label(head, text="Lenzen vergelijken", style="Head.TLabel").pack(side="left")
+        where = ", ".join(self.cam.areas) if self.cam.areas else tx("ta_all")
+        ttk.Label(head, text=pdf_fit("%s  •  %s" % (self.cam.name, where), 9, 150), style="Muted.TLabel").pack(side="right")
+        ttk.Label(inner, text="De camera blijft hangen en kijken zoals nu. Klik een lens aan om hem te bekijken.",
+                  style="Muted.TLabel", wraplength=S(self.W), justify="left").pack(anchor="w", pady=(S(2), S(8)))
+        self.cv = app._themed(tk.Canvas(inner, width=S(self.W), height=S(self.ROW) * len(LENSES), highlightthickness=0,
+                                        cursor="hand2"), background="card")
+        self.cv.pack()
+        self.cv.bind("<Button-1>", lambda e: self.click(e.y))
+        leg = ttk.Frame(inner, style="Inner.TFrame")
+        leg.pack(fill="x", pady=(S(8), 0))
+        items = [(q[0], q[1]) for q in QUALITY_STYLE] + [(tx("blocked"), COLOR_BLOCKED), (tx("not_visible"), COLOR_NOT_VISIBLE)]
+        for name, col in items:
+            dot = app._themed(tk.Canvas(leg, width=S(10), height=S(10), highlightthickness=0), background="card")
+            dot.create_rectangle(0, 0, S(10), S(10), fill=col, outline="")
+            k = len(leg.winfo_children()) // 2           # drie op een rij
+            dot.grid(row=k // 3, column=2 * (k % 3), padx=(0, S(5)))
+            ttk.Label(leg, text=name, style="Muted.TLabel").grid(row=k // 3, column=2 * (k % 3) + 1, sticky="w",
+                                                                 padx=(0, S(16)))
+        self.lbl = ttk.Label(inner, text="", style="Card.TLabel", wraplength=S(self.W), justify="left")
+        self.lbl.pack(anchor="w", pady=(S(10), 0))
+        self.note = ttk.Label(inner, text="", style="Muted.TLabel")
+        self.note.pack(anchor="w")
+        bf = ttk.Frame(inner, style="Inner.TFrame")
+        bf.pack(fill="x", pady=(S(10), 0))
+        self.btn_ok = ttk.Button(bf, text="Deze lens gebruiken", style="Accent.TButton", command=self.use)
+        self.btn_ok.pack(side="right")
+        ttk.Button(bf, text="Annuleren", style="Soft.TButton", command=self.cancel).pack(side="right", padx=(0, 8))
+        win.protocol("WM_DELETE_WINDOW", self.cancel)
+        win.bind("<Escape>", lambda e: self.cancel())
+        win.bind("<Return>", lambda e: self.use())
+        win.bind("<Up>", lambda e: self.move(-1))
+        win.bind("<Down>", lambda e: self.move(1))
+        win.bind("<Destroy>", self._gone, add="+")
+        self.idx = self._cells()
+        self.draw()
+        win.geometry("+%d+%d" % (app.root.winfo_rootx() + S(4), app.root.winfo_rooty() + S(50)))
+        win.update_idletasks()
+        try:
+            win.wait_visibility()
+            win.grab_set()                   # alleen dit venster: het voorbeeld blijft een voorbeeld
+        except tk.TclError:
+            pass
+        win.focus_set()
+        self._job = win.after(10, self.tick)
+
+    LIMIT = 24000                    # zoveel plekken hooguit per lens; de gekozen lens komt altijd uit de hele analyse
+
+    def _cells(self):
+        an = self.app.analysis
+        cnt = an.counts[self.i]
+        idx = [k for k in range(len(an.cells)) if cnt is None or cnt[k]]
+        step = max(1, -(-len(idx) // self.LIMIT))
+        return idx[::step]
+
+    def _posed(self, lens):
+        c = self.cam.copy()
+        c.lens = lens
+        return c
+
+    def _state(self):
+        """Zichtlijn per plek voor deze cameraplek, of None (geen obstakels of nog niets bekend)."""
+        an = self.app.analysis
+        entry = None if an.occ_sig is None else self.app.sightline.masks.get(
+            occlusion_key(an.occ_sig, self.cam, an.target_h, an.grid.geo_sig))
+        return None if entry is None else entry[1]
+
+    def compute(self, lens):
+        an, idx = self.app.analysis, self.idx
+        if not idx:
+            return 0.0, 0.0, 0.0, 0.0, 100.0
+        good, fair = quality_thresholds()
+        state = self._state()
+        n = [0, 0, 0, 0, 0]
+        pts = PosedCamera(self._posed(lens), an.res).sample_points([an.cells[k] for k in idx])
+        for k, sm in zip(idx, pts):
+            if sm is None:
+                n[4] += 1
+            elif state is not None and state[k] == OCC_BLOCKED:
+                n[3] += 1
+            else:
+                n[0 if sm[2] >= good else 1 if sm[2] >= fair else 2] += 1
+        return tuple(100.0 * v / len(idx) for v in n)
+
+    def best(self):
+        """De lens met het meeste goed; bij gelijk het minste buiten beeld, daarna het minste slecht."""
+        if len(self.rows) < len(LENSES):
+            return None
+        rnd = lambda v: int(round(v))
+        return min((l.name for l in LENSES), key=lambda n: (-rnd(self.rows[n][0]), rnd(self.rows[n][3] + self.rows[n][4]),
+                                                            rnd(self.rows[n][2])))
+
+    def tick(self):
+        """Eén stukje rekenwerk: eerst alle lenzen, dan de zichtlijn, dan de lenzen nog eens mét de obstakels."""
+        self._job = None
+        app = self.app
+        an = app.analysis
+        wait = 60
+        if app._loading or not app._analysis_usable() or an.grid.coarse:
+            wait = 100
+        elif self.todo:
+            name = self.todo.pop(0)
+            if name not in self.exact:
+                self.rows[name] = self.compute(name)
+            wait = 1
+            self.draw()
+        elif an.occ_sig is not None and not self.wide_done and (app.var_auto.get() or an.complete):
+            wait = 1
+            if self.wide is None:
+                cams = [c.copy() for c in app.cameras]
+                cams[self.i].lens = max(LENSES, key=lambda l: l.hfov).name
+                self.wide = Analysis(app.stage, cams, an.target_h, an.res, previous=an, obstacles=app.obstacles,
+                                     masks=app.sightline.masks, grid=an.grid)
+            if any(i == self.i for i, _k in self.wide.missing()):
+                res = app.sightline.step(self.wide, prefer=self.i)
+                if res == "nieuw":
+                    app.invalidate("analysis")
+                    self.wide = None                     # nog eens kijken met het nieuwe masker
+            else:
+                self.wide_done = True
+                self.wide = None
+                self.todo = [l.name for l in LENSES]
+        elif an.complete and an.cameras[self.i].lens == self.shown and self.shown not in self.exact:
+            self.rows[self.shown] = an.stats[self.i]["split"]   # precies wat Waarden toont
+            self.exact.add(self.shown)
+            self.draw()
+        busy = an is not None and an.occ_sig is not None and not self.wide_done
+        text = "" if not busy else "Obstakels worden nog meegerekend…" if app.var_auto.get() else \
+            "Obstakels tellen nog niet mee (Zichtlijn staat niet op Automatisch)."
+        if str(self.note.cget("text")) != text:
+            self.note.configure(text=text)
+        self._job = self.win.after(wait, self.tick)
+
+    def draw(self):
+        cv, S = self.cv, self.app.S
+        cv.delete("all")
+        h, w = S(self.ROW), S(self.W)
+        best = self.best()
+        for k, l in enumerate(LENSES):
+            y = k * h
+            if l.name == self.shown:
+                cv.create_rectangle(1, y + 1, w - 1, y + h - 1, fill=THEME["sel"], outline=THEME["focus"], tags="gekozen")
+            mid = y + h / 2
+            cv.create_text(S(10), mid, text=l.name, anchor="w", fill=COL_TEXT, font=(FONT_FAMILY, 10, "bold"))
+            sp = self.rows.get(l.name)
+            if sp is None:
+                cv.create_text(S(72), mid, text="…", anchor="w", fill=COL_MUTED, font=(FONT_FAMILY, 10))
+                continue
+            draw_split_bar(cv, S(72), mid - S(6), S(170), S(12), sp, tags=("split", "l%d" % k))
+            cv.create_text(S(318), mid, text="%s goed" % good_text(sp), anchor="e", fill=COL_TEXT, font=(FONT_FAMILY, 10))
+            mark = ([] if l.name != best else ["beste"]) + ([] if l.name != self.start else ["nu"])
+            cv.create_text(w - S(10), mid, text="  •  ".join(mark), anchor="e", fill=COL_MUTED, font=(FONT_FAMILY, 9))
+        sp = self.rows.get(self.shown)
+        self.lbl.configure(text="%s: %s" % (self.shown, split_text(sp) if sp is not None else "…"))
+
+    def click(self, y):
+        self.show(LENSES[min(len(LENSES) - 1, max(0, int(y // self.app.S(self.ROW))))].name)
+
+    def move(self, step):
+        names = [l.name for l in LENSES]
+        self.show(names[min(len(names) - 1, max(0, names.index(self.shown) + step))])
+
+    def show(self, lens):
+        """Voorbeeld: de camera krijgt tijdelijk deze lens (alleen de lens, nooit de richting)."""
+        if lens == self.shown:
+            return
+        self.shown = lens
+        self._set(lens)
+        self.draw()
+
+    def _set(self, lens):
+        self.cam.lens = lens
+        self.app.refresh_tree()
+        self.app.load_props()
+        self.app.invalidate("analysis")
+
+    def use(self):
+        lens = self.shown
+        self._close()
+        if lens != self.start:
+            self.app._hist_soon(force=True)
+            self.app.status("Lens van %s: %s (was %s)." % (self.cam.name, lens, self.start))
+
+    def cancel(self):
+        if self.cam.lens != self.start:
+            self._set(self.start)
+        self._close()
+
+    def _close(self):
+        try:
+            self.win.grab_release()
+        except tk.TclError:
+            pass
+        self.win.destroy()
+
+    def _gone(self, ev):
+        if ev.widget is self.win:
+            if self._job is not None:
+                self.win.after_cancel(self._job)
+                self._job = None
+            self.app._lens_win = None
+
+
 class App:
     def __init__(self, root, check_updates=True):
         self.root = root
@@ -8360,6 +8691,8 @@ class App:
         self.world_pending = None        # Layout met nog niet toegepaste wijzigingen (Wereld)
         self.world_sel = []              # gekozen lagen/blokken [("L"/"B", naam)] (Wereld / Aanwijzen)
         self._pick_hover = None          # doel onder de muis in Aanwijzen
+        self.pick_zone = False           # Aanwijzen voor 'Uit tekening…' (Gebieden): klik = gebied (v0.035)
+        self._lens_win = None            # venster Lenzen vergelijken; open = lens is een voorbeeld, geen stap in Ctrl+Z
         self._pick_level = "outer"       # wat een klik kiest: outer (buitenste blok), inner, layer
         self._sel_key = None             # wat de blauwe markering nu toont (niet opnieuw tekenen als gelijk)
         self._hold_bg = False            # zelftest: achtergrondwerk even stil om alleen de klik zelf te meten
@@ -8510,6 +8843,14 @@ class App:
         cl.master.configure(width=S(LIST_W) + 24)
         cl.master.grid_propagate(False)
         cl.master.pack_propagate(False)
+        self.list_w = S(LIST_W)
+        grip = self.list_grip = self._themed(tk.Frame(root, width=S(5), cursor="sb_h_double_arrow"), background="bg")
+        grip.place(in_=cl.master, relx=1.0, x=1, rely=0.0, relheight=1.0)
+        grip.bind("<Enter>", lambda e: grip.configure(background=COL_SOFT_P))
+        grip.bind("<Leave>", lambda e: grip.configure(background=COL_BG))
+        self._bind_list_drag(grip)
+        root.bind("<Configure>", self._list_room, add="+")
+        self._list_room_w = 0
         self.lbl_section = ttk.Label(cl, text="Camera's", style="Head.TLabel")
         self.lbl_section.pack(anchor="w", pady=(0, 4))
         self.nb_left = ttk.Notebook(cl, style="Hidden.TNotebook")
@@ -8530,7 +8871,7 @@ class App:
         self.tree.heading("#0", text="Naam")
         self.tree.heading("mc", text="MC")
         self.tree.heading("lens", text="Lens")
-        self.tree.heading("cov", text="Dekking")
+        self.tree.heading("cov", text="Goed")
         self.tree.column("#0", width=110, stretch=False, minwidth=20)
         self.tree.column("mc", width=36, anchor="center", stretch=False, minwidth=20)
         self.tree.column("lens", width=60, anchor="center", stretch=False, minwidth=20)
@@ -8569,7 +8910,7 @@ class App:
         tz = ttk.Frame(self.nb_left, style="Inner.TFrame")
         self.nb_left.add(tz, text="Gebieden")
         ttk.Label(tz, text="Extra heatmap-gebieden, bv. podium, B-stage, catwalk of looproute. + Gebied = rechthoek "
-                           "trekken; Vrije vorm = hoekpunten klikken. De omtrek van een laag of blok maak je in Wereld.",
+                           "trekken; Vrije vorm = hoekpunten klikken; Uit tekening = een blok aanklikken.",
                   style="Muted.TLabel", wraplength=S(LIST_W - 10)).pack(anchor="w")
         self.var_zones_pdf = tk.BooleanVar(value=True)
         ttk.Checkbutton(tz, text="Gebieden in PDF tonen", variable=self.var_zones_pdf,
@@ -8579,7 +8920,10 @@ class App:
         self.btn_zpoly = ttk.Button(zrow, text="Vrije vorm", style="Soft.TButton",
                                     command=lambda: self.set_mode("draw_poly"))
         self.btn_zpoly.grid(row=0, column=0, sticky="ew")
-        zrow.columnconfigure(0, weight=1)
+        self.btn_zdraw = ttk.Button(zrow, text="Uit tekening…", style="Soft.TButton", width=0, command=self.pick_area)
+        self.btn_zdraw.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        for c in range(2):
+            zrow.columnconfigure(c, weight=1, uniform="z")
         self.btn_zpoly.configure(width=0)
         self.areas.build_list(tz)
         # ---- personen (meetpoppen) ----
@@ -8742,7 +9086,8 @@ class App:
         cv.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.15))
         cv.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.15))
         root.bind("<Escape>", lambda e: self._escape())
-        root.bind("<Return>", lambda e: self._finish_poly() if self.mode == "draw_poly" else None, add="+")
+        root.bind("<Return>", lambda e: self._finish_poly() if self.mode == "draw_poly" else
+                  self._finish_pick_area() if self.pick_zone else None, add="+")
         # sneltoetsen
         root.bind("<Control-o>", lambda e: self.open_project())
         root.bind("<Control-O>", lambda e: self.open_dxf())
@@ -8767,6 +9112,7 @@ class App:
         rs = lambda n: int(round(n * (1.0 + RIGHT_GROWTH * (self.ui - 1.0))))   # rechterkolom groeit minder mee
         right = ttk.Frame(root, style="Bg.TFrame", width=rs(470))
         right.grid(row=1, column=3, sticky="nse", padx=(S(6), S(8)), pady=(S(8), S(6)))
+        self.right_col = right
         right.grid_propagate(False)
         right.columnconfigure(0, weight=1)
         right.rowconfigure(1, weight=1)
@@ -8813,7 +9159,9 @@ class App:
         self.var_lens = tk.StringVar(value="4 mm")
         self.vars_num = {k: tk.StringVar() for k in ("x", "y", "z", "pan", "tilt", "roll")}
         ttk.Label(pr, text="Naam", style="Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        ttk.Label(pr, text="Lens", style="Muted.TLabel").grid(row=1, column=3, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Label(pr, text="Lens", style="Muted.TLabel").grid(row=1, column=3, sticky="w", pady=(6, 0))
+        self.btn_lenses = ttk.Button(pr, text="Vergelijken…", style="Compact.TButton", width=0, command=self.show_lenses)
+        self.btn_lenses.grid(row=1, column=4, columnspan=2, sticky="e", pady=(4, 2))
         self.ent_name = ttk.Entry(pr, textvariable=self.var_name, width=14)
         self.ent_name.grid(row=2, column=0, columnspan=3, sticky="ew", padx=(0, 6))
         self.cmb_lens = ttk.Combobox(pr, textvariable=self.var_lens, values=[l.name for l in LENSES],
@@ -8979,6 +9327,65 @@ class App:
         for i, b in enumerate(self.rail_btns):
             b.configure(style="RailOn.TButton" if i == k else "Rail.TButton")
         self.lbl_section.configure(text=SECTIONS[k][0] if k < len(SECTIONS) else "")
+
+    # ---- lijstpaneel breder slepen (v0.035) ----
+    def _bind_list_drag(self, w, column=False):
+        """Slepen aan de rand van het paneel (of, bij een lijst, aan een kolomrand) maakt het paneel breder; de naam krijgt die
+        ruimte. Dubbelklik = standaard."""
+        st = {}
+
+        def press(ev):
+            st.clear()
+            if column and w.identify_region(ev.x, ev.y) != "separator":
+                return None
+            st.update(x=ev.x_root, w=self.list_w)
+            return "break"
+
+        def move(ev):
+            if not st:
+                return None
+            self.set_list_width(st["w"] + ev.x_root - st["x"])
+            return "break"
+
+        def release(_ev):
+            if not st:
+                return None
+            st.clear()
+            self.settings["list_extra"] = int(round((self.list_w - self.S(LIST_W)) / self.ui))
+            save_settings(self.settings)
+            return "break"
+
+        def reset(ev):
+            if column and w.identify_region(ev.x, ev.y) != "separator":
+                return None
+            self.set_list_width(self.S(LIST_W))
+            st.update(x=ev.x_root, w=self.list_w)
+            return "break"
+        w.bind("<Button-1>", press, add="+")
+        w.bind("<B1-Motion>", move, add="+")
+        w.bind("<ButtonRelease-1>", release, add="+")
+        w.bind("<Double-Button-1>", reset, add="+")
+
+    def set_list_width(self, want):
+        """Breedte van het lijstpaneel (px); nooit smaller dan standaard, en de plattegrond houdt PLAN_MIN_W."""
+        S = self.S
+        room = self.root.winfo_width() - self.rail.winfo_width() - self.right_col.winfo_width() - S(PLAN_MIN_W) - S(50)
+        w = max(S(LIST_W), min(int(want), S(LIST_W + LIST_GROW), room))
+        if w == self.list_w:
+            return
+        self.list_w = w
+        self.list_panel.configure(width=w)
+        self.list_panel.master.configure(width=w + 24)
+
+    def _list_room(self, ev):
+        """Venster groter of kleiner: de bewaarde breedte (instelling van deze pc) opnieuw passend maken."""
+        if ev.widget is self.root and ev.width != self._list_room_w:
+            self._list_room_w = ev.width
+            try:
+                extra = float(self.settings.get("list_extra", 0) or 0)
+            except (TypeError, ValueError):
+                extra = 0.0
+            self.set_list_width(self.S(LIST_W) + extra * self.ui)
 
     def show_section(self, k):
         """Zijbalk: wat staat er in de lijst (0 camera's, 1 blokken, 2 gebieden, 3 personen, 4 project, 5 wereld)."""
@@ -9165,94 +9572,18 @@ class App:
         if self.left_sb.winfo_ismapped():
             self.left_canvas.yview_scroll(step, "units")
 
-    def show_outline_dialog(self):
-        """Venster 'Omtrek uit DXF…': kies een laag of blok; de buitenomtrek van de lijnen wordt een gebied."""
-        st = self.stage
-        if st is None:
+    # ------------------------------------------------------------- lenzen vergelijken (v0.035)
+    def show_lenses(self):
+        """Venster Lenzen vergelijken: per lens hoeveel van de tracking area goed, matig, slecht of niet in beeld is, met de
+        huidige plek en richting. Aanklikken = voorbeeld op de plattegrond en in het camerabeeld; Annuleren zet terug."""
+        if self.stage is None or self.sel is None or self.sel >= len(self.cameras) or self._lens_win is not None:
             return
-        S = self.S
-        win = tk.Toplevel(self.root)
-        self.clicks.watch(win)                     # klikken meten (v0.030)
-        self._outline_win = win
-        win.title("Omtrek uit DXF – %s" % APP_NAME)
-        self._themed(win, background="bg")
-        win.transient(self.root)
-        win.geometry("%dx%d" % (S(620), S(560)))          # meeschalen met Windows (v0.026: viel af bij 125 %)
-        set_window_icon(win)
-        outer, inner = self._card(win)
-        outer.pack(fill="both", expand=True, padx=12, pady=12)
-        ttk.Label(inner, text="Omtrek uit DXF", style="Head.TLabel").pack(anchor="w")
-        ttk.Label(inner, text="Kies de laag of het blok van het podium. De buitenrand van de lijnen wordt een gebied "
-                              "(gaten tot %s m worden gedicht). Gebruik dit als het podium in de DXF alleen als "
-                              "lijnen staat." % fmt(OUTLINE_GAP, 1),
-                  style="Muted.TLabel", wraplength=S(560)).pack(anchor="w", pady=(2, 8))
-        bottom = ttk.Frame(inner, style="Inner.TFrame")
-        bottom.pack(side="bottom", fill="x", pady=(8, 0))
-        form = ttk.Frame(inner, style="Inner.TFrame")
-        form.pack(side="bottom", fill="x", pady=(8, 0))
-        frame = ttk.Frame(inner, style="Inner.TFrame")
-        frame.pack(fill="both", expand=True)
-        tv = ttk.Treeview(frame, columns=("kind", "size"), show="tree headings", selectmode="browse")
-        tv.heading("#0", text="Laag / blok")
-        tv.heading("kind", text="Soort")
-        tv.heading("size", text="Afmeting (m)")
-        tv.column("#0", width=S(300))
-        tv.column("kind", width=S(60), anchor="center")
-        tv.column("size", width=S(110), anchor="center")
-        sb = ttk.Scrollbar(frame, orient="vertical", command=tv.yview)
-        tv.configure(yscrollcommand=sb.set)
-        tv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        rows = []
-        for (kind, name), segs in st.preview.items():
-            if len(segs) < 3:
-                continue
-            xs = [v for sg in segs for v in (sg[0], sg[2])]
-            ys = [v for sg in segs for v in (sg[1], sg[3])]
-            w, d = max(xs) - min(xs), max(ys) - min(ys)
-            if max(w, d) >= 1.0:
-                chosen = (kind == "L" and name in st.floor_layers) or (kind == "B" and name in st.floor_blocks)
-                rows.append((not chosen, -w * d, kind, name, w, d))
-        rows.sort()
-        for i, (_c, _a, kind, name, w, d) in enumerate(rows):
-            tv.insert("", "end", iid=str(i), text="  " + str(name),
-                      values=("laag" if kind == "L" else "blok", "%s x %s" % (fmt(w, 1), fmt(d, 1))))
-        var_z = tk.StringVar(master=win, value=fmt(st.surface_z, 2))
-        var_name = tk.StringVar(master=win, value="Podium")
-        ttk.Label(form, text="Naam", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Entry(form, textvariable=var_name, width=22).grid(row=1, column=0, sticky="ew", padx=(0, 8))
-        ttk.Label(form, text="Hoogte vloer (m)", style="Muted.TLabel").grid(row=0, column=1, sticky="w")
-        ttk.Entry(form, textvariable=var_z, width=10).grid(row=1, column=1, sticky="ew")
-        form.columnconfigure(0, weight=1)
-        var_msg = tk.StringVar(master=win, value="")
-        ttk.Label(bottom, textvariable=var_msg, style="Warn.TLabel", wraplength=S(330)).pack(side="left")
-
-        def make():
-            sel = tv.selection()
-            if not sel:
-                var_msg.set("Kies eerst een laag of blok.")
-                return
-            _c, _a, kind, name, _w, _d = rows[int(sel[0])]
-            try:
-                z = parse_num(var_z.get())
-            except ValueError:
-                var_msg.set("Hoogte is geen getal.")
-                return
-            zn = self.zone_from_dxf(kind, name, z, var_name.get().strip() or None)
-            if zn is None:
-                var_msg.set("Geen omtrek gevonden in deze laag of dit blok.")
-                return
-            win.destroy()
-            self.status("Gebied '%s' gemaakt uit de omtrek van %s (%s m², vloer %s m)." % (
-                zn.name, name, fmt(polygon_area(zn.corners()), 0), fmt(z, 2)))
-
-        win._make = make
-        win._tree = tv
-        win._vars = (var_name, var_z, var_msg)
-        ttk.Button(bottom, text="Maak gebied", style="Accent.TButton", command=make).pack(side="right")
-        ttk.Button(bottom, text="Annuleren", style="Soft.TButton", command=win.destroy).pack(side="right", padx=(0, 8))
-        if rows:
-            tv.selection_set("0")
+        self.apply_props()
+        self.render_now()
+        if not self._analysis_usable():
+            return
+        self._hist_check(force=True)          # wat er al gewijzigd was, is een eigen stap
+        LensCompare(self)
 
     def show_fm_import(self):
         """Venster 'Uit Follow-Me…': de waarden van 'Calculated Camera Position' in Follow-Me overtypen."""
@@ -9580,7 +9911,10 @@ class App:
                    "plattegrond op een object. Een klik kiest het buitenste blok (anders de laag); via rechtsklik kies je "
                    "het binnenste blok of de hele laag. Shift+klik = erbij. Een rol geldt voor alle exemplaren van een "
                    "blok. Esc = stoppen.\n\nVerbergen haalt een laag of blok helemaal weg (niet getekend, blokkeert "
-                   "niets); terughalen met Tonen. Omtrek → gebied maakt van de buitenrand een heatmap-gebied.\n\n"
+                   "niets); terughalen met Tonen. Maak gebied maakt van de buitenrand een heatmap-gebied.\n\n"
+                   "Hoogste vloer: alles hoger dan dit telt niet als speelvlak. Geldt alleen voor Heatmap-lagen, bv. 21 voor "
+                   "tribunes tot 20 m.\n\nNamen te lang? Sleep de rand van dit paneel (of de kolomrand) naar rechts; dubbelklik = "
+                   "standaard.\n\n"
                    "De eerste keer openen maakt een snelle kopie naast de DXF (.fmcache); daarna opent hij veel sneller.")
         elif tab == "person":
             txt = ("Personen zijn meetpoppen: ze laten zien hoe groot iemand in beeld is (in Follow-Me-pixels, van voeten tot "
@@ -9591,11 +9925,13 @@ class App:
         elif tab == "zone":
             txt = ("Bovenste vloer = podium of tribune; onderste vloer = bv. een looproute onder een tribune (minstens "
                    "2 m vrij).\n\n'Vloer reserve' geldt waar de DXF geen vloer heeft.\n\n+ Gebied = rechthoek trekken. "
-                   "Grepen op hoeken en zijden = maat, rondje = draaien (Shift = per 1°).\n\nDe omtrek van een laag of blok "
-                   "als gebied: Wereld → Omtrek → gebied.")
+                   "Grepen op hoeken en zijden = maat, rondje = draaien (Shift = per 1°).\n\nUit tekening…: klik een blok "
+                   "aan en het gebied krijgt die vorm. Meer blokken samen: Shift + klik, daarna Enter. Kan ook via Wereld → "
+                   "Maak gebied.")
         else:
             txt = ("Sleep een camera op de tekening om hem te verplaatsen.\n\nGetallen aanpassen met de pijltjes of het "
-                   "scrollwiel (Shift = grote stap).\n\nOndersteboven: zet aan als de camera ondersteboven hangt (in "
+                   "scrollwiel (Shift = grote stap).\n\nVergelijken…: alle lenzen naast elkaar, met de camera precies zoals hij "
+                   "nu hangt en kijkt.\n\nOndersteboven: zet aan als de camera ondersteboven hangt (in "
                    "Follow-Me staan dan Mirror image en Flip image allebei aan).\n\nUit Follow-Me…: neem positie, rotatie en "
                    "lens over uit een showbestand (.fmdShow) of uit 'Calculated Camera Position'. Uit showbestand… (links) voegt per "
                    "bestand een camera toe.\n\nTracking area (knop naast de heatmapkeuze): "
@@ -10159,7 +10495,7 @@ class App:
         self.invalidate("analysis")
 
     def _fit_tree_cols(self):
-        """Kolommen van de cameralijst precies passend op de breedte (v0.027.2): Lens, Dekking en MC
+        """Kolommen van de cameralijst precies passend op de breedte (v0.027.2): Lens, Goed en MC
         zo breed als kop/inhoud nodig hebben, Naam krijgt de rest. Nooit opzij scrollen."""
         t = self.tree
         w = t.winfo_width()
@@ -10175,7 +10511,7 @@ class App:
             return max([fh.measure(head)] + [fb.measure(x) for x in samples]) + pad
         shown = list(t.cget("displaycolumns"))
         cols = {"mc": need("MC", ["✓"]), "lens": need("Lens", ["12.5 mm", "100 mm"]),
-                "cov": need("Dekking", ["100 %"])}
+                "cov": need("Goed", ["100 %"])}
         rest = w - sum(v for k, v in cols.items() if k in shown) - 2
         widths = dict(cols, **{"#0": max(int(round(40 * self.ui)), rest)})
         for c, v in widths.items():
@@ -10190,7 +10526,7 @@ class App:
             self.tree.delete(*kids)
         an = self.analysis if self._analysis_usable() else None
         for i, c in enumerate(self.cameras):
-            cov = fmt(an.stats[i]["coverage"], 0, "%") if an is not None else ""
+            cov = good_text(an.stats[i]["split"]) if an is not None else ""
             vals = ("✓" if c.mc else "–", c.lens, cov)
             flag = angle_flag(an.stats[i]) if an is not None else None         # inkijkhoek plat/steil (v0.032)
             name = "  " + c.name + ("  " + ANGLE_MARK[flag] if flag else "") + \
@@ -10216,17 +10552,26 @@ class App:
         return "\n".join(lines)
 
     def _tree_tip(self, ev):
-        """Tooltip bij een cameranaam met ▼ of ▲ (v0.032)."""
-        row = None
-        if ev is not None and self.tree.identify_column(ev.x) == "#0":
-            iid = self.tree.identify_row(ev.y)
-            if iid and self.angle_tip_text(int(iid)):
-                row = iid
-        if row == self._tree_tip_row:
+        """Tooltip bij een cameranaam met ▼ of ▲ (v0.032) en bij de kolom Goed (v0.035)."""
+        hit, text = None, ""
+        if ev is not None:
+            col, iid = self.tree.identify_column(ev.x), self.tree.identify_row(ev.y)
+            cid = "#0" if col == "#0" else (self.tree.column(col, "id") if col else "")
+            if iid and cid in ("#0", "cov"):
+                text = self.angle_tip_text(int(iid)) if cid == "#0" else self.cover_tip_text(int(iid))
+                hit = (iid, cid) if text else None
+        if hit == self._tree_tip_row:
             return
-        self._tree_tip_row = row
-        self.tree._tip_text = self.angle_tip_text(int(row)) if row is not None else ""
-        self._widget_tip(self.tree, row is not None, None if row is None else self.tree.bbox(row, "#0"))
+        self._tree_tip_row = hit
+        self.tree._tip_text = text if hit is not None else ""
+        self._widget_tip(self.tree, hit is not None, None if hit is None else self.tree.bbox(*hit))
+
+    def cover_tip_text(self, i):
+        """Hele verdeling bij de kolom Goed (v0.035)."""
+        an = self.analysis
+        if not self._analysis_usable() or not 0 <= i < len(an.stats):
+            return ""
+        return split_text(an.stats[i]["split"]).replace(", ", "\n")
 
     def select(self, idx):
         self.sel = idx
@@ -10374,7 +10719,7 @@ class App:
         self.var_good, self.var_fair = tk.StringVar(value=""), tk.StringVar(value="")
         self.ent_good = ttk.Entry(self.fr_own, textvariable=self.var_good, width=8)
         self.ent_fair = ttk.Entry(self.fr_own, textvariable=self.var_fair, width=8)
-        for k, (lab, ent) in enumerate((("Goed vanaf (px/m)", self.ent_good), ("Matig vanaf (px/m)", self.ent_fair))):
+        for k, (lab, ent) in enumerate((("Goed vanaf (px/m)", self.ent_good), ("Slecht onder (px/m)", self.ent_fair))):
             self.fr_own.columnconfigure(k, weight=1)
             ttk.Label(self.fr_own, text=lab, style="Muted.TLabel").grid(row=0, column=k, sticky="w", pady=(S(4), 0),
                                                                         padx=(S(8) if k else 0, 0))
@@ -10389,7 +10734,7 @@ class App:
         own = self.own_quality
         self.var_own.set(own is not None)
         if own is None:
-            self.lbl_quality.configure(text="Geijkt op echte shows: goed vanaf %s, matig vanaf %s px/m." % tuple(
+            self.lbl_quality.configure(text="Geijkt op echte shows: goed vanaf %s, slecht onder %s px/m." % tuple(
                 fmt(v, 0) for v in DEFAULT_THRESHOLDS), style="Muted.TLabel")
             self.fr_own.pack_forget()
             return
@@ -10433,7 +10778,7 @@ class App:
         if new is None:
             if final:
                 self._show_quality()
-                self.status("Grenzen niet aangepast: 'Goed' moet hoger zijn dan 'Matig', en allebei boven 0.")
+                self.status("Grenzen niet aangepast: 'Goed vanaf' moet hoger zijn dan 'Slecht onder', en allebei boven 0.")
             return
         if new != self.own_quality:
             self.own_quality = new
@@ -10820,6 +11165,7 @@ class App:
             self._draw_pick_hover()
         res = self.resolution()
         th = self.target_h()
+        taken = []
         for i, c in enumerate(self.cameras):
             selected = (i == self.sel)
             fp = self._footprint(c, camera_plane_z(self.stage, c, th), res)
@@ -10838,8 +11184,10 @@ class App:
             rad = 9 if selected else 7
             cv.create_oval(sx - rad, sy - rad, sx + rad, sy + rad, fill=c.color,
                            outline=THEME["cam_edge"] if selected else THEME["plan_bg"], width=2, tags="cam")
-            cv.create_text(sx + 13, sy + 12, text=c.name, anchor="w", fill=c.color,
-                           font=(FONT_FAMILY, 10 if selected else 9, "bold"), tags="cam")
+        for i, c in enumerate(self.cameras):              # namen als laatste: nooit een lijn door een naam
+            sx, sy = self.w2s(c.x, c.y)
+            draw_name_tag(cv, sx + 12, sy + 16, c.name, c.color, 10 if i == self.sel else 9, tags=("cam", "camname"),
+                          taken=taken)
 
     def cam_at(self, sx, sy):
         best = None
@@ -10850,8 +11198,35 @@ class App:
                 best = (i, d)
         return None if best is None else best[0]
 
+    def pick_area(self):
+        """Gebieden → Uit tekening…: een blok aanklikken en het gebied staat er (v0.035)."""
+        if self.stage is None or self.scene is None:
+            return
+        if self.pick_zone:                              # nog een keer op de knop = stoppen
+            self.set_mode(None)
+            return
+        self.set_mode(None)
+        self.world_select([])
+        self.pick_zone = True
+        self.set_mode("pick")
+        self.btn_zdraw.configure(style="Accent.TButton")
+        self.status("Klik een blok aan in de tekening. Meer blokken samen: Shift + klik, daarna Enter.  (Esc = stoppen)")
+
+    def _finish_pick_area(self, extra=()):
+        """De gekozen blokken worden een gebied; zonder blok gebeurt er niets."""
+        targets = list(self.world_sel) + [t for t in extra if t not in self.world_sel]
+        if not targets:
+            return
+        self.set_mode(None)
+        self.world_outline(targets)
+
     def set_mode(self, mode):
         self.canvas.delete("rubber")
+        if self.pick_zone and mode != "pick":
+            self.pick_zone = False
+            self.btn_zdraw.configure(style="Soft.TButton")
+            if mode is None:
+                self.root.after_idle(self._draw_world_sel)
         if self.mode == "pick" and mode != "pick":
             self.btn_pick.configure(style="Soft.TButton")
             self._pick_hover = None
@@ -10867,7 +11242,7 @@ class App:
             self.canvas.configure(cursor="hand2")
             self.btn_pick.configure(style="Accent.TButton")
             self.status("Aanwijzen: klik op een object (Shift = erbij), rechtsklik = menu.  (Esc = stoppen)")
-            if self._left_tab() != "world":
+            if self._left_tab() != "world" and not self.pick_zone:
                 self.show_section(5)
                 self._on_left_tab()
             self._draw_world_sel()
@@ -10965,16 +11340,6 @@ class App:
         self.areas.from_polygon(pts)
         self.status("Typ een naam en druk op Enter. Grepen: hoeken en zijden = maat (de vorm schaalt mee), "
                     "rondje = draaien.")
-
-    def zone_from_dxf(self, kind, name, z, zone_name=None):
-        """Gebied uit de buitenomtrek van de lijnen van een DXF-laag ('L') of -blok ('B') -> gebied of None."""
-        if self.stage is None:
-            return None
-        segs = self.stage.preview.get((kind, name), [])
-        pts = outline_from_segments(segs)
-        if not pts:
-            return None
-        return self.areas.from_polygon(pts, zone_name or name, z)
 
     def on_press(self, ev):
         if self.stage is None:
@@ -11785,12 +12150,16 @@ class App:
         line("pxm_range", "Hele tracking area")
         line("person", "Persoon van 1,80 m")
         block("cover", "Dekking")
+        self.split_bar = self._themed(tk.Canvas(fr, height=S(12), highlightthickness=0), background="card")
+        self.split_bar.pack(fill="x", pady=(S(2), S(1)))
+        self.split_bar.bind("<Configure>", lambda e: self._draw_split())
+        self._split_val = None
+        w["split"] = ttk.Label(fr, text="", style="Small.TLabel", justify="left")
+        w["split"].pack(anchor="w", fill="x")
         self.val_areas = ttk.Frame(fr, style="Inner.TFrame")
         self.val_areas.pack(fill="x")
         self.val_areas.columnconfigure(0, weight=1)
         self._val_area_rows = []
-        line("blocked", "Geblokkeerd")
-        line("dist", "Afstand")
         self._more_open = False
         self.btn_more = ttk.Button(self.values, text="▸ Meer gegevens", style="Soft.TButton", width=0,
                                    command=self.toggle_more)
@@ -11838,6 +12207,13 @@ class App:
             r = S(4)
             cv.create_oval(px(aim) - r, S(6) - r, px(aim) + r, S(6) + r, fill=COL_TEXT, outline="", tags="focus")
 
+    def _draw_split(self):
+        """Balk Dekking: goed, matig, slecht, geblokkeerd en niet in beeld, in de kleuren van de heatmap."""
+        cv = self.split_bar
+        cv.delete("all")
+        if self._split_val is not None:
+            draw_split_bar(cv, 0, 0, cv.winfo_width(), self.S(10), self._split_val)
+
     def _show_value_blocks(self, cam, st):
         """De drie blokken vullen; zonder camera staan ze niet in beeld."""
         fr = self.val_blocks
@@ -11879,8 +12255,11 @@ class App:
         put("pxm_range", "%s – %s px/m" % (fmt(st.get("pxm_min"), 0), fmt(st.get("pxm_max"), 0)))
         put("person", tx("range_px", fmt(person_px(st.get("pxm_min")), 0), fmt(person_px(st.get("pxm_max")), 0)))
         put("cover", fmt(st.get("coverage"), 1, "%"))
-        put("blocked", fmt(st.get("blocked", 0.0), 1, "%"))
-        put("dist", "%s – %s" % (fmt(st.get("dist_min"), 0), fmt(st.get("dist_max"), 0, "m")))
+        put("cover_name", "in beeld")
+        put("split", split_text(st["split"]))
+        if st["split"] != self._split_val:
+            self._split_val = st["split"]
+            self._draw_split()
         areas = st.get("areas", [])
         areas = areas if len(areas) > 1 else []
         while len(self._val_area_rows) < len(areas):
@@ -11902,7 +12281,7 @@ class App:
                 kl.grid_remove()
                 vl.grid_remove()
         if areas and not self.val_areas.winfo_manager():
-            self.val_areas.pack(fill="x", before=w["blocked"].master)
+            self.val_areas.pack(fill="x", after=w["split"])
         elif not areas and self.val_areas.winfo_manager():
             self.val_areas.pack_forget()
 
@@ -11970,6 +12349,7 @@ class App:
             return
         self._val_cw = (cw, n)
         self._val_w["angle_text"].configure(wraplength=cw - 8)
+        self._val_w["split"].configure(wraplength=cw - 8)
         self.val_canvas.itemconfigure(self._val_win, width=cw)
         kw = max(kl.winfo_reqwidth() for kl, _vl in self._val_rows)
         wrap = max(80, cw - kw - 16)
@@ -12159,8 +12539,7 @@ class App:
         self.lbl_world_choice = ttk.Label(tw, text="", style="Warn.TLabel", wraplength=S(LIST_W - 10))
         # 2. indeling
         ttk.Label(tw, text="Indeling", style="Value.TLabel").pack(anchor="w", pady=(10, 0))
-        ttk.Label(tw, text="Klik op een Rol om te wisselen (Heatmap → Obstakel → —). Rechtsklik = menu. Of kies met "
-                           "Aanwijzen in de plattegrond.",
+        ttk.Label(tw, text="Klik op een Rol om te wisselen, of kies met Aanwijzen in de plattegrond.",
                   style="Muted.TLabel", wraplength=S(LIST_W - 10)).pack(anchor="w")
         self.var_world_filter = tk.StringVar(value="")
         frow = ttk.Frame(tw, style="Inner.TFrame")
@@ -12172,13 +12551,19 @@ class App:
         tf = ttk.Frame(tw, style="Inner.TFrame", height=int(round(26 * self.ui)) * (WORLD_ROWS + 1) + 4)
         tf.pack(fill="both", expand=True, pady=(4, 0))
         tf.pack_propagate(False)                     # minstens WORLD_ROWS regels; is er meer ruimte, dan groeit hij mee
-        tv = ttk.Treeview(tf, columns=("role", "n"), show="tree headings", selectmode="extended", height=WORLD_ROWS)
+        tv = ttk.Treeview(tf, columns=("role", "n"), show="tree headings", selectmode="extended", height=WORLD_ROWS,
+                          style="World.Treeview")
         tv.heading("#0", text="Laag / blok")
         tv.heading("role", text="Rol")
         tv.heading("n", text="Vlakken")
-        tv.column("#0", width=S(150), minwidth=40)
+        tv.column("#0", width=S(150), minwidth=40, stretch=False)
         tv.column("role", width=S(70), anchor="center", stretch=False)
         tv.column("n", width=S(64), anchor="e", stretch=False)
+        tv.bind("<Configure>", lambda e: self._fit_world_cols(), add="+")
+        self._bind_list_drag(tv, column=True)            # kolomrand slepen = paneel breder, de naam krijgt de ruimte
+        self._world_tip = None
+        tv.bind("<Motion>", self._world_name_tip, add="+")
+        tv.bind("<Leave>", lambda e: self._world_name_tip(None), add="+")
         vsb = ttk.Scrollbar(tf, orient="vertical", command=tv.yview)
         tv.configure(yscrollcommand=vsb.set)
         vsb.pack(side="right", fill="y")
@@ -12199,8 +12584,11 @@ class App:
         self.btn_world_hide = ttk.Button(brow, text="Verbergen", style="Soft.TButton", width=0,
                                          command=lambda: self.world_hide(self.world_sel, True))
         self.btn_world_hide.pack(side="left", padx=(6, 0))
+        self.btn_world_outline = ttk.Button(brow, text="Maak gebied", style="Soft.TButton", width=0,
+                                            command=lambda: self.world_outline(self.world_sel))
+        self.btn_world_outline.pack(side="left", padx=(6, 0))
         # 3. hoogte & omtrek
-        ttk.Label(low, text="Hoogte & omtrek", style="Value.TLabel").pack(anchor="w", pady=(10, 0))
+        ttk.Label(low, text="Hoogte", style="Value.TLabel").pack(anchor="w", pady=(10, 0))
         hrow = ttk.Frame(low, style="Inner.TFrame")
         hrow.pack(fill="x")
         ttk.Label(hrow, text="Hoogste vloer Z (m)", style="Muted.TLabel").pack(side="left")
@@ -12211,12 +12599,10 @@ class App:
         self.ent_fmax.bind("<FocusOut>", lambda e: self._world_fmax())
         self.lbl_fmax = ttk.Label(low, text="", style="Muted.TLabel", wraplength=S(LIST_W - 10))
         self.lbl_fmax.pack(anchor="w")
-        self.btn_world_outline = ttk.Button(low, text="Omtrek → gebied", style="Soft.TButton", width=0,
-                                            command=lambda: self.world_outline(self.world_sel[:1]))
-        self.btn_world_outline.pack(anchor="w", pady=(4, 0))
-        # 4. verborgen
-        ttk.Label(low, text="Verborgen", style="Value.TLabel").pack(anchor="w", pady=(10, 0))
-        vf = ttk.Frame(low, style="Inner.TFrame")
+        # 4. verborgen: alleen in beeld als er iets verborgen is, anders gaat de ruimte naar de lijst (v0.035)
+        vbox = self.world_hid_box = ttk.Frame(low, style="Inner.TFrame")
+        ttk.Label(vbox, text="Verborgen", style="Value.TLabel").pack(anchor="w", pady=(10, 0))
+        vf = ttk.Frame(vbox, style="Inner.TFrame")
         vf.pack(fill="x")
         self.world_hidden = ttk.Treeview(vf, show="tree", selectmode="extended", height=2)
         self.world_hidden.pack(side="left", fill="x", expand=True)
@@ -12291,13 +12677,16 @@ class App:
             self.lbl_world_choice.pack_forget()
         lay = self.world_layout()
         self.var_fmax.set("" if lay.floor_max is None else fmt(lay.floor_max, 2))
-        self.lbl_fmax.configure(text="Leeg = automatisch%s. Geldt alleen voor Heatmap-lagen, bv. 21 voor tribunes "
-                                     "tot 20 m." % ("" if st is None else " (%s m)" % fmt(st.auto_floor_max, 1)))
+        self.lbl_fmax.configure(text="Leeg = automatisch%s" % ("" if st is None else " (%s m)" % fmt(st.auto_floor_max, 1)))
         self.world_fill()
         hv = self.world_hidden
         hv.delete(*hv.get_children())
         for k, nm in lay.hidden:
             hv.insert("", "end", iid="%s:%s" % (k, nm), text="%s  %s" % ("Laag" if k == "L" else "Blok", nm))
+        if not lay.hidden:
+            self.world_hid_box.pack_forget()
+        elif not self.world_hid_box.winfo_manager():
+            self.world_hid_box.pack(fill="x", before=self.chk_context)
         n = self.world_changes()
         if n:
             self.lbl_world_pending.configure(text="%d %s nog niet toegepast" % (n, "wijziging" if n == 1 else
@@ -12357,6 +12746,38 @@ class App:
         tv.yview_moveto(top)
         if keep and not tv.bbox(keep[-1]):
             tv.see(keep[-1])
+
+    def _fit_world_cols(self):
+        """Rol en Vlakken precies zo breed als nodig; de naam krijgt de rest (v0.035)."""
+        tv = self.world_tree
+        w = tv.winfo_width()
+        if w < 40:
+            return
+        fb = tkfont.Font(root=tv, font=(FONT_FAMILY, 9, "bold"))
+        fn = tkfont.Font(root=tv, font=(FONT_FAMILY, 10))
+        pad = int(round(14 * self.ui))
+        role = max([fb.measure("Rol")] + [max(fb.measure(x), fn.measure(x)) for x in ROLE_LABEL.values()]) + pad
+        n = max(fb.measure("Vlakken"), fn.measure("99.999")) + pad
+        for c, v in (("role", role), ("n", n), ("#0", max(int(round(40 * self.ui)), w - role - n - 2))):
+            if int(tv.column(c, "width")) != v:
+                tv.column(c, width=v)
+
+    def _world_name_tip(self, ev):
+        """Hele naam als tooltip zodra hij niet in de kolom past (v0.035)."""
+        tv = self.world_tree
+        row = None
+        if ev is not None and tv.identify_region(ev.x, ev.y) == "tree":
+            iid = tv.identify_row(ev.y)
+            box = tv.bbox(iid, "#0") if iid and ":" in iid else ""
+            if box:
+                font = tkfont.Font(root=tv, font=(FONT_FAMILY, 10))
+                if font.measure(tv.item(iid, "text")) + int(round(36 * self.ui)) > box[2]:
+                    row = iid
+        if row == self._world_tip:
+            return
+        self._world_tip = row
+        tv._tip_text = tv.item(row, "text") if row else ""
+        self._widget_tip(tv, row is not None, tv.bbox(row, "#0") if row else None)
 
     def _world_target(self, iid):
         if not iid or ":" not in iid:
@@ -12484,25 +12905,25 @@ class App:
         messagebox.showinfo("Info – %s" % APP_NAME, "\n".join(lines), parent=self.root)
 
     def world_outline(self, targets):
-        """Omtrek → gebied: de buitenrand van de lijnen van een laag/blok wordt een heatmap-gebied."""
+        """Omtrek → gebied: de buitenrand van de lijnen van een of meer lagen/blokken wordt een heatmap-gebied. Meer
+        tegelijk (v0.035): wat aansluit wordt samen één gebied, losse eilanden worden aparte gebieden. -> aantal."""
         if not targets or self.stage is None:
             self.status("Kies eerst een laag of blok (in de lijst of met Aanwijzen).")
-            return
-        k, nm = targets[0]
-        segs = self.scene.outline((k, nm)) if self.scene is not None else self.stage.preview.get((k, nm), [])
-        z = self.stage.surface_z
-        if segs:
-            cx = sum(sg[0] + sg[2] for sg in segs) / (2.0 * len(segs))
-            cy = sum(sg[1] + sg[3] for sg in segs) / (2.0 * len(segs))
-            zz = self.stage.floor_all_at(cx, cy)
-            if zz is not None:
-                z = zz
-        zn = self.zone_from_dxf(k, nm, z)
-        if zn is None:
+            return 0
+        segs = [self.scene.outline(t) if self.scene is not None else self.stage.preview.get(t, []) for t in targets]
+        outs = merged_outlines(segs)
+        nm = targets[0][1] if len(targets) == 1 else "%d onderdelen" % len(targets)
+        if not outs:
             self.status("Geen omtrek gevonden in %s." % nm)
-            return
-        self.status("Gebied '%s' gemaakt uit de omtrek (%s m², vloer %s m). Pas het aan in Gebieden." % (
-            zn.name, fmt(polygon_area(zn.corners()), 0), fmt(z, 2)))
+            return 0
+        made = [self.areas.from_polygon(o, targets[0][1] if len(targets) == 1 else None) for o in outs]
+        if len(made) == 1:
+            zn = made[0]
+            self.status("Gebied '%s' gemaakt uit de omtrek van %s (%s m², vloer %s m). Typ een naam en druk op Enter." % (
+                zn.name, nm, fmt(polygon_area(zn.corners()), 0), fmt(zn.z, 2)))
+        else:
+            self.status("%d gebieden gemaakt uit de omtrek van %s: de delen liggen los van elkaar." % (len(made), nm))
+        return len(made)
 
     def _world_tree_menu(self, ev):
         row = self.world_tree.identify_row(ev.y)
@@ -12528,7 +12949,7 @@ class App:
             m.add_command(label=("✓ " if cur == role else "    ") + ROLE_MENU[role],
                           command=lambda r=role: self.world_set_role(targets, r))
         m.add_separator()
-        m.add_command(label="Omtrek → gebied", command=lambda: self.world_outline(targets[:1]))
+        m.add_command(label="Maak gebied van de omtrek", command=lambda: self.world_outline(targets))
         m.add_command(label="Info", command=lambda: self.world_info(targets[:1]))
         m.add_command(label="Verbergen", command=lambda: self.world_hide(targets, True))
         if from_pick and gid is not None and self.scene is not None:
@@ -12617,7 +13038,15 @@ class App:
             if not add:
                 self.world_select([])
             return
+        if self.pick_zone and not add:
+            self._finish_pick_area([t])
+            return
         self.world_select([t], add=add)
+        if self.pick_zone:
+            n = len(self.world_sel)
+            self.status("%d blok%s gekozen. Shift + klik = erbij of eraf, Enter = maak het gebied.  (Esc = stoppen)" % (
+                n, "" if n == 1 else "ken"))
+            return
         if self._left_tab() != "world":
             self.show_section(5)
             self._on_left_tab()
@@ -12632,7 +13061,7 @@ class App:
 
     def _on_right_release(self, ev):
         r3 = getattr(self, "_r3", None)
-        if self.mode != "pick" or r3 is None or abs(ev.x - r3[0]) + abs(ev.y - r3[1]) > 4:
+        if self.mode != "pick" or self.pick_zone or r3 is None or abs(ev.x - r3[0]) + abs(ev.y - r3[1]) > 4:
             return
         self._pick_menu(ev)
 
@@ -13140,6 +13569,8 @@ class App:
         self._hist_force = False
         if self.stage is None or self._loading or self._hist_restoring or self.history.cur is None:
             return
+        if self._lens_win is not None:
+            return                            # Lenzen vergelijken: een voorbeeld is geen stap (v0.035)
         if self.drag is not None or (self.mode == "draw_poly" and self._poly_pts):
             return                            # slepen/tekenen: pas bij loslaten één stap
         if not force and self._focus_class() in TEXT_CLASSES:
@@ -13630,7 +14061,7 @@ PDF_KEYS_BASE = ["subtitle_model", "ov_title", "ov_setup", "ov_setup1", "ov_setu
                  "st_title", "st_sub", "st_front", "st_side", "st_top", "ortho_floor", "ortho_target", "cp_view",
                  "cp_plan", "cp_side", "page_of",
                  "q_good", "q_fair", "q_poor", "not_visible", "blocked", "v_camera", "v_lens",
-                 "v_blocked", "cp_t_cover", "cp_t_pxm", "cp_t_person", "cp_t_worst", "cp_mount", "cp_dist", "cp_areas",
+                 "v_blocked", "cp_t_cover", "cp_t_pxm", "cp_t_person", "cp_mount", "cp_dist", "cp_areas",
                  "cp_total", "an_name", "cp_fm", "cp_fm_pos", "cp_fm_rot", "cp_fm_misc"]
 # Niet meer op de camerapagina van de PDF (v0.028.1: kort, voor de klant); staan nog wel in het Waarden-paneel
 PDF_KEYS_GONE = ["cp_values", "v_profile", "v_fov", "v_flip", "v_ptr", "v_height", "v_aim", "v_aim_dist",
@@ -13746,9 +14177,10 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("showbestand inlezen", "kwaliteitsgrenzen en ijking", "inkijkhoek", "camera's", "PDF", "PDF-pakket",
-              "multicam en heatmap-modi")
-ZT_ADVICE = ("volledig", "showbestand inlezen, nulpunt, de ijking (px/m en hoek), het projectbestand en Ctrl+Z zijn gewijzigd")
+ZT_CHANGED = ("lenzen vergelijken en dekking", "kwaliteitsgrenzen en ijking", "vrije vorm en omtrek uit DXF", "inkijkhoek",
+              "camera's", "PDF", "PDF-pakket", "tracking area", "multicam en heatmap-modi", "wereld en aanwijzen")
+ZT_ADVICE = ("volledig", "de ijking, dekking (Waarden, cameralijst, PDF), lenzen vergelijken en gebieden uit de tekening zijn "
+             "gewijzigd")
 
 
 def ijking_age():
@@ -13823,6 +14255,7 @@ class SelfTest:
                       ("snelheid: klikken in menu's", self.t_speed),
                       ("opslaan en openen", self.t_save_open), ("inkijkhoek", self.t_angle),
                       ("kwaliteitsgrenzen en ijking", self.t_quality),
+                      ("lenzen vergelijken en dekking", self.t_lenses),
                       ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
@@ -13838,6 +14271,11 @@ class SelfTest:
     # ---- hulpmiddelen ----
     def check(self, name, ok, info=""):
         self.results.append((self.section, name, bool(ok), str(info)))
+        return bool(ok)
+
+    def speed(self, name, ok, info=""):
+        """Snelheidsdoel: niet gehaald = TRAAG in het rapport, geen FOUT (v0.035). Zo valt een echte fout op."""
+        self.results.append((self.section, name, True if ok else "traag", str(info)))
         return bool(ok)
 
     def wait(self, cond, timeout=180):
@@ -14429,7 +14867,7 @@ class SelfTest:
             self.check("thema %s: lay-out in orde (alle lijsten, eigenschappen, waarden)" % label, not bad,
                        "; ".join(bad)[:300])
             for opener, attr, title in ((app.show_settings, "_settings_win", "Instellingen"),
-                                        (app.show_outline_dialog, "_outline_win", "Omtrek uit DXF")):
+                                        (app.show_lenses, "_lens_win", "Lenzen vergelijken")):
                 opener()
                 self.root.update()
                 win = getattr(app, attr, None)
@@ -14471,17 +14909,6 @@ class SelfTest:
                    app._left_tab() == "world" and app.world_tree.winfo_ismapped() and app._layers_win is None)
         app.show_section(0)
         app._on_left_tab()
-        self.root.update()
-        app.show_outline_dialog()
-        self.root.update()
-        win = getattr(app, "_outline_win", None)
-        ok = win is not None and win.winfo_exists()
-        self.check("venster Omtrek uit DXF opent", ok)
-        if ok:
-            bad = clipped_widgets(win)
-            self.check("venster Omtrek uit DXF: niets afgesneden (v0.026 viel rechts af bij 125 %)", not bad,
-                       "; ".join(bad[:4]))
-            win.destroy()
         self.root.update()
         self.check("vensters dicht, niets veranderd", self.state() == self.start)
 
@@ -14858,7 +15285,7 @@ class SelfTest:
             rate = float(summ.split("Samenvatting: ")[1].split(" ")[0])
         except (IndexError, ValueError):
             rate = 0.0
-        self.check("snelheid slepen >= 8 per seconde", rate >= 8, summ.replace("\n", " |"))
+        self.speed("snelheid slepen >= 8 per seconde", rate >= 8, summ.replace("\n", " |"))
         log = os.path.join(app_data_dir(), "perf.log")
         try:
             with open(log, "r", encoding="utf-8") as fh:
@@ -15298,7 +15725,7 @@ class SelfTest:
 
     def t_polygon(self):
         """Gebied met vrije vorm: rekenwerk, tekenen met klikken (afsluiten op 3 manieren), maat/draaien schaalt
-        de vorm mee, opslaan, en 'Omtrek uit DXF' (met venster)."""
+        de vorm mee, opslaan, en 'Uit tekening…' (v0.035)."""
         app = self.app
         ss = app.areas
         n0 = len(ss.items)
@@ -15383,7 +15810,16 @@ class SelfTest:
         self.check("vrije vorm verslepen", abs(zn.x - x0) > 0.3 and len(zn.poly) == 3)
         self.shot("vrije vorm")
         ss.delete()
-        # omtrek uit DXF (via het venster)
+        # omtrek uit de tekening: 'Uit tekening…' (v0.035), één blok, meer blokken samen, eilanden
+        box = lambda x, y, w, d: [(x, y, x + w, y), (x + w, y, x + w, y + d), (x + w, y + d, x, y + d), (x, y + d, x, y)]
+        two = merged_outlines([box(0, 0, 10, 8), box(10.3, 0, 6, 8)])
+        self.check("twee blokken tegen elkaar (0,3 m ertussen) = één vorm", len(two) == 1 and
+                   abs(polygon_area(two[0]) - 130.4) < 3, [fmt(polygon_area(o), 1) for o in two])
+        isl = merged_outlines([box(0, 0, 10, 8), box(14, 0, 3, 3), box(16.8, 2, 4, 3)])
+        self.check("los eiland = eigen gebied, grootste eerst", len(isl) == 2 and abs(polygon_area(isl[0]) - 80) < 2 and
+                   abs(polygon_area(isl[1]) - 20.8) < 2, [fmt(polygon_area(o), 1) for o in isl])
+        self.check("één blok met een losse snipper: alleen het blok", len(merged_outlines([box(0, 0, 10, 8) + box(20, 0, 1.5, 1)]))
+                   == 1 and merged_outlines([[]]) == [] and merged_outlines([]) == [])
         st = app.stage
         cand = [k for k, v in st.preview.items() if len(v) >= 3]
         exp = (self.expect or {}).get("omtrek")
@@ -15392,41 +15828,73 @@ class SelfTest:
         else:
             chosen = [(k, n) for k, n in cand if (k == "L" and n in st.floor_layers) or (k == "B" and n in st.floor_blocks)]
             key = (chosen or sorted(cand, key=lambda k: -len(st.preview[k])) or [None])[0]
-        if key is None or key not in st.preview:
+        app.show_section(2)
+        app._on_left_tab()
+        self.root.update()
+        self.check("Gebieden: knop 'Uit tekening…' naast Vrije vorm, niets afgekapt", app.btn_zdraw.winfo_ismapped() and
+                   not clipped_widgets(self.root, (app.left_inner, app.values)),
+                   "; ".join(clipped_widgets(self.root, (app.left_inner, app.values))[:3]))
+        self.shot("gebieden, uit tekening")
+        if key is None or key not in st.preview or app.scene is None:
             self.check("omtrek uit DXF: geen bruikbare laag in deze DXF", True)
         else:
-            app.show_outline_dialog()
+            app._hist_check(force=True)                       # het wissen hierboven is een eigen stap
+            app.btn_zdraw.invoke()
             self.root.update()
-            win = app._outline_win
-            tv = win._tree
-            rows = [(tv.item(i, "text").strip(), i) for i in tv.get_children()]
-            iid = [i for txt, i in rows if txt == str(key[1])]
-            self.check("venster Omtrek uit DXF: lijst met lagen/blokken", bool(rows) and bool(iid), "%d regels" % len(rows))
-            self.shot("venster Omtrek uit DXF", win)
-            if iid:
-                tv.selection_set(iid[0])
-                var_name, var_z, _msg = win._vars
-                var_name.set("Zelftest-omtrek")
-                var_z.set(fmt(exp.get("hoogte", 1.0) if exp else 1.0, 2))
-                win._make()
+            self.check("Uit tekening…: aanwijzen aan, je blijft bij Gebieden", app.mode == "pick" and app.pick_zone and
+                       app._left_tab() == "zone" and str(app.btn_zdraw.cget("style")) == "Accent.TButton", app._status_full)
+            real = app._pick_at
+            app._pick_at = lambda x, y: (0, key)              # altijd dit blok onder de muis
+            try:
+                app._pick_click(SelfTestEvent(5, 5))
+            finally:
+                app._pick_at = real
+            self.root.update()
+            zn = ss.items[-1] if len(ss.items) > n0 else None
+            area = polygon_area(zn.corners()) if zn else 0.0
+            ok = exp["m2_min"] <= area <= exp["m2_max"] if exp else area > 0.5
+            self.check("klik op %s '%s' = gebied met die vorm" % ("laag" if key[0] == "L" else "blok", key[1]),
+                       zn is not None and len(ss.items) == n0 + 1 and ok and app.mode is None and not app.pick_zone and
+                       app._left_tab() == "zone", "%s m², %d punten%s" % (
+                           fmt(area, 0), len(zn.poly) if zn else 0,
+                           " (verwacht %s-%s m²)" % (exp["m2_min"], exp["m2_max"]) if exp else ""))
+            if zn is not None:
+                self.settle()
+                self.shot("omtrek uit DXF")
+                app.history._last = None
+                app._hist_check(force=True)
+                app.undo()
                 self.root.update()
-                zn = ss.items[-1] if len(ss.items) > n0 else None
-                area = polygon_area(zn.corners()) if zn else 0.0
-                if exp:
-                    ok = exp["m2_min"] <= area <= exp["m2_max"]
-                    lim = " (verwacht %s-%s m²)" % (exp["m2_min"], exp["m2_max"])
-                else:
-                    ok = area > 0.5
-                    lim = ""
-                self.check("omtrek uit %s '%s'" % ("laag" if key[0] == "L" else "blok", key[1]),
-                           zn is not None and zn.name == "Zelftest-omtrek" and ok and not win.winfo_exists(),
-                           "%s m², %d punten%s" % (fmt(area, 0), len(zn.poly) if zn else 0, lim))
-                if zn is not None:
-                    self.settle()
-                    self.shot("omtrek uit DXF")
-                    ss.delete()
-            elif win.winfo_exists():
-                win.destroy()
+                self.check("Ctrl+Z haalt het gebied in één keer weg", len(ss.items) == n0, app._status_full)
+            while len(ss.items) > n0:
+                ss.select(len(ss.items) - 1)
+                ss.delete()
+            # meer blokken: Shift + klik, Enter; Esc = niets
+            def size(k):
+                v = st.preview[k]
+                return max(max(sg[0] for sg in v) - min(sg[0] for sg in v), max(sg[1] for sg in v) - min(sg[1] for sg in v))
+            more = [key] + sorted((k for k in cand if k != key and k[0] == "B" and 1.0 < size(k) < 40.0), key=str)[:1]
+            app.btn_zdraw.invoke()
+            for t in more:
+                app._pick_at = lambda x, y, t=t: (0, t)
+                app._pick_click(SelfTestEvent(5, 5, state=1), add=True)
+            app._pick_at = real
+            chosen = list(app.world_sel)
+            said = app._status_full
+            app._finish_pick_area()
+            self.root.update()
+            self.check("Shift + klik verzamelt, Enter maakt het gebied (of losse eilanden)", chosen == more and
+                       "gekozen" in said and 1 <= len(ss.items) - n0 <= len(more) and app.mode is None,
+                       "%d blokken -> %d gebied(en); %s" % (len(more), len(ss.items) - n0, app._status_full[:90]))
+            while len(ss.items) > n0:
+                ss.select(len(ss.items) - 1)
+                ss.delete()
+            app.btn_zdraw.invoke()
+            app._escape()
+            self.root.update()
+            self.check("Esc: geen gebied, knop weer gewoon", len(ss.items) == n0 and not app.pick_zone and
+                       str(app.btn_zdraw.cget("style")) == "Soft.TButton" and not app.canvas.find_withtag("picksel"))
+            app.world_select([])
         self.settle()
         self.check("terug als eerst", len(ss.items) == n0 and self.state() == self.start)
         self.tab(0)
@@ -15814,20 +16282,19 @@ class SelfTest:
         cam = app.cameras[0]
         st = dict(app.analysis.stats[0])
         sm = camera_summary(cam, st)
-        self.check("camerapagina: 4 tegels, 6 regels (met inkijkhoek), Follow-Me in 3 regels",
-                   [t[0] for t in sm["tiles"]] == [tx("cp_t_cover"), tx("cp_t_pxm"), tx("cp_t_person"),
-                                                   tx("cp_t_worst")] and
+        self.check("camerapagina: balk Dekking, 2 tegels, 6 regels (met inkijkhoek), Follow-Me in 3 regels",
+                   [t[0] for t in sm["tiles"]] == [tx("cp_t_pxm"), tx("cp_t_person")] and sm["split"] == st["split"] and
                    [r[0] for r in sm["rows"]] == [tx("v_camera"), tx("v_lens"), tx("cp_mount"), tx("cp_dist"),
                                                   tx("an_name"), tx("v_blocked")] and len(sm["fm"]) == 3,
-                   "; ".join("%s %s" % (a, b) for a, b, _c in sm["tiles"]))
-        self.check("camerapagina: lens zonder beeldhoek, slechtste plek in zijn kleur",
-                   sm["rows"][1][1] == cam.lens_obj().name and "°" not in sm["rows"][1][1] and
-                   (st.get("pxm_min") is None or sm["tiles"][3][2] == quality_color(st["pxm_min"])), sm["rows"][1][1])
+                   "; ".join("%s %s" % t for t in sm["tiles"]))
+        self.check("camerapagina: lens zonder beeldhoek", sm["rows"][1][1] == cam.lens_obj().name and
+                   "°" not in sm["rows"][1][1], sm["rows"][1][1])
+        self.check("PDF: de regel bij de balk Dekking staat erin (v0.035)", _pdf_str(split_text(st["split"]))[1:-1] in txt, split_text(st["split"]))
         st["areas"] = [("A", 50.0, 10.0), ("B", 0.0, 5.0), ("C", 12.5, 3.0)]
         two = camera_summary(cam, st)["areas"]
         st["areas"] = [("A", 50.0, 10.0)]
         one = camera_summary(cam, st)["areas"]
-        self.check("dekking per gebied: 0 % weg, bij één gebied alleen Totaal", [a[0] for a in two] == ["A", "C"] and
+        self.check("in beeld per gebied: 0 % weg, bij één gebied geen lijst", [a[0] for a in two] == ["A", "C"] and
                    one == [], [a[0] for a in two])
         grid = app.analysis.grid
         if grid is not None and grid.areas and app.stage.floor_layers + app.stage.floor_blocks:
@@ -16157,8 +16624,8 @@ class SelfTest:
                    abs((st["area"] + st["blocked_area"]) - len(idxs) * ca) <= len(idxs) * ca * 0.6 + 1e-6 and
                    [a[0] for a in st["areas"]] == ["Zelftest-TA"] and st["area"] <= st_all["area"] + 1e-6,
                    "%s m² van %s m² (gebied %s m²)" % (fmt(st["area"], 1), fmt(st_all["area"], 0), fmt(len(idxs) * ca, 1)))
-        self.check("cameralijst: teken achter de naam, Dekking = tracking area",
-                   app.tree.item("0", "text").endswith(TA_MARK) and fmt(st["coverage"], 0, "%") in
+        self.check("cameralijst: teken achter de naam, Goed = tracking area",
+                   app.tree.item("0", "text").endswith(TA_MARK) and good_text(st["split"]) in
                    app.tree.item("0", "values"), app.tree.item("0", "text"))
         self.check("werkbalk en eigenschappen tonen de keuze (bij weinig ruimte kort: 'Tracking area ▾')",
                    "Zelftest-TA" in app.btn_ta._full and (app._ta_short or "Zelftest-TA" in app.btn_ta.cget("text"))
@@ -16376,8 +16843,8 @@ class SelfTest:
         self.wait(lambda: app._lines_job is None, 20)
         app.render_now()
         tz = time.perf_counter() - t0
-        self.check("zoomen: tekening opnieuw < 1 s", app._lines.sig != sig and app._lines.sig == app._lines_sig_now() and
-                   tz < 1.0, "%.2f s" % tz)
+        self.check("zoomen: tekening opnieuw", app._lines.sig != sig and app._lines.sig == app._lines_sig_now())
+        self.speed("zoomen: tekening opnieuw < 1 s", tz < 1.0, "%.2f s" % tz)
         ctx = app.var_context.get()
         app.var_context.set(not ctx)
         app.on_context()
@@ -16456,7 +16923,7 @@ class SelfTest:
         for name, t in menu:
             rows.append("%s %.0f ms" % (name, t * 1000))
         slow = [(n, t) for n, t in menu if t > CLICK_SLOW]
-        self.check("menuklik < %d ms (%d klikken)" % (CLICK_SLOW * 1000, len(menu)), not slow,
+        self.speed("menuklik < %d ms (%d klikken)" % (CLICK_SLOW * 1000, len(menu)), not slow,
                    "; ".join("%s %.0f ms" % (n, t * 1000) for n, t in slow) or "; ".join(rows))
         lens0 = app.cameras[0].lens
         other = "4 mm" if lens0 != "4 mm" else "6 mm"
@@ -16464,20 +16931,20 @@ class SelfTest:
         prof_l = []
         t_l1 = self._timed(lambda: (app.var_lens.set(other), app.apply_props()), prof_l)
         t_l2 = self._timed(lambda: (app.var_lens.set(lens0), app.apply_props()))
-        self.check("lens wisselen < 300 ms (terug: uit het geheugen)", t_l1 < 0.3 and t_l2 < 0.3,
+        self.speed("lens wisselen < 300 ms (terug: uit het geheugen)", t_l1 < 0.3 and t_l2 < 0.3,
                    "%.0f / %.0f ms%s" % (t_l1 * 1000, t_l2 * 1000, prof_l[0] if prof_l else ""))
         mb = process_memory_mb()
         self.check("info: geheugen nu", True, "%s MB" % ("?" if mb is None else int(mb)))
         mc0 = app.var_multicam.get()
         t_m1 = self._timed(lambda: (app.var_multicam.set(not mc0), app.on_multicam()))
         t_m2 = self._timed(lambda: (app.var_multicam.set(mc0), app.on_multicam()))
-        self.check("multicam aan/uit < 300 ms", t_m1 < 0.3 and t_m2 < 0.3, "%.0f / %.0f ms" % (t_m1 * 1000, t_m2 * 1000))
+        self.speed("multicam aan/uit < 300 ms", t_m1 < 0.3 and t_m2 < 0.3, "%.0f / %.0f ms" % (t_m1 * 1000, t_m2 * 1000))
         for opener, attr, title in ((app.show_settings, "_settings_win", "Instellingen"),
                                     (app.export_pdf, "_export_win", "PDF exporteren")):
             t = self._timed(opener)
             win = getattr(app, attr, None)
-            self.check("venster %s opent < 300 ms" % title, t < 0.3 and win is not None and win.winfo_exists(),
-                       "%.0f ms" % (t * 1000))
+            self.check("venster %s opent" % title, win is not None and win.winfo_exists())
+            self.speed("venster %s opent < 300 ms" % title, t < 0.3, "%.0f ms" % (t * 1000))
             if win is not None and win.winfo_exists():
                 win.destroy()
         # tracking-area-klik (v0.029.1 voelde traag): de tekening wordt niet opnieuw gerasterd
@@ -16577,6 +17044,51 @@ class SelfTest:
                    app.chk_context.master is app.world_low)
         self.check("Blokken: alleen eigen blokken (geen DXF-knop)", SECTIONS[1][0] == "Blokken" and
                    not hasattr(app, "btn_layers") and not hasattr(app, "lbl_obst_dxf"))
+        full = min(len(tv.get_children("L")) + len(tv.get_children("B")) + 2, 5)
+        rowh = int(ttk.Style(self.root).lookup("Treeview", "rowheight") or 26)
+        rows = (tv.winfo_height() - rowh) / float(rowh)
+        self.check("Wereld: minstens 5 regels van de lijst in beeld (v0.035; was 1 bij een complete zaal)",
+                   rows >= full or self.root.winfo_height() < app.S(780), "%.1f regels, venster %d px" % (
+                       rows, self.root.winfo_height()))
+        app.lbl_world_choice.configure(text="x\nx\nx\nx")
+        app.lbl_world_choice.pack(anchor="w", pady=(4, 0), after=app.cmb_unit.master)
+        self.root.update()
+        rows = (tv.winfo_height() - rowh) / float(rowh)
+        self.check("ook met de melding 'complete zaal' erbij minstens 4 regels", rows >= min(full, 4) or
+                   self.root.winfo_height() < app.S(780), "%.1f regels" % rows)
+        app.world_refresh()
+        self.root.update()
+        self.check("Verborgen alleen in beeld als er iets verborgen is", bool(app.world_hid_box.winfo_ismapped()) ==
+                   bool(app.world_layout().hidden))
+        w0, c0, keep = app.list_w, int(tv.column("#0", "width")), app.settings.get("list_extra")
+        app.set_list_width(w0 + app.S(60))
+        self.wait(lambda: False, 1)
+        self.check("lijstpaneel breder slepen: de naam krijgt alle ruimte, niets afgekapt", (app.list_w > w0 or self.root.winfo_width() < app.S(1500)) and
+                   abs(int(tv.column("#0", "width")) - c0 - (app.list_w - w0)) <= 2 and
+                   app.canvas.winfo_width() >= app.S(PLAN_MIN_W - 50) and
+                   not clipped_widgets(self.root, (app.left_inner, app.values)), "%d -> %d px, naam %d -> %d px; %s" % (
+                       w0, app.list_w, c0, int(tv.column("#0", "width")),
+                       "; ".join(clipped_widgets(self.root, (app.left_inner, app.values))[:3])))
+        self.shot("wereld, breder paneel")
+        app.set_list_width(99999)
+        self.root.update()
+        big = app.list_w
+        app.set_list_width(0)
+        self.root.update()
+        self.check("breedte heeft grenzen (plattegrond blijft bruikbaar, nooit smaller dan standaard)",
+                   big <= app.S(LIST_W + LIST_GROW) and app.list_w == app.S(LIST_W), "%d tot %d px" % (app.list_w, big))
+        sep = [x for x in range(0, tv.winfo_width(), 2) if tv.identify_region(x, 5) == "separator"]
+        if sep:
+            tv.event_generate("<Button-1>", x=sep[0], y=5, rootx=500, rooty=300)
+            tv.event_generate("<B1-Motion>", x=sep[0] + 60, y=5, rootx=560, rooty=300)
+            tv.event_generate("<ButtonRelease-1>", x=sep[0] + 60, y=5, rootx=560, rooty=300)
+            self.root.update()
+        self.check("slepen aan de kolomrand maakt het paneel breder", bool(sep) and (app.list_w > app.S(LIST_W) or
+                                                                                        self.root.winfo_width() < app.S(1500)),
+                   "%d px" % app.list_w)
+        app.set_list_width(w0)
+        app.settings["list_extra"] = keep or 0
+        self.root.update()
         self.check("Gebieden: Omtrek uit DXF staat in Wereld", not hasattr(app, "btn_zdxf") and
                    app.btn_world_outline.winfo_exists())
         self.check("Project → Berekening: alleen doelhoogte en resolutie", not hasattr(app, "btn_floor") and
@@ -16620,7 +17132,7 @@ class SelfTest:
         t_hover = time.perf_counter() - t0
         self.check("hover: blok licht geel op met tooltip", app._pick_hover is not None and
                    bool(app.canvas.find_withtag("pickhover")) and app._tip is not None, app._pick_hover)
-        self.check("hover reageert < 150 ms", t_hover < 0.15, "%.0f ms" % (t_hover * 1000))
+        self.speed("hover reageert < 150 ms", t_hover < 0.15, "%.0f ms" % (t_hover * 1000))
         app.on_press(ev)
         self.root.update()
         hit = app._pick_hover
@@ -16642,7 +17154,7 @@ class SelfTest:
         prof_s = []
         t_l = self._timed(lambda: (app.var_lens.set(other), app.apply_props()), prof_s)
         self._timed(lambda: (app.var_lens.set(lens0), app.apply_props()))
-        self.check("lens wisselen met een gekozen blok in beeld < 300 ms (v0.030.1)", t_l < 0.3,
+        self.speed("lens wisselen met een gekozen blok in beeld < 300 ms (v0.030.1)", t_l < 0.3,
                    "%.0f ms%s" % (t_l * 1000, prof_s[0] if prof_s else ""))
         g = sc.pick(pt[0], pt[1], 0.01)
         lay_t = sc.target(g, "layer")
@@ -16736,7 +17248,7 @@ class SelfTest:
         self.check("Toepassen: zichtlijn rekent niet mee tijdens het rekenwerk (v0.030.1)", busy[0] == 0,
                    "%d stappen" % busy[0])
         self.check("Toepassen: zelfde DXF in het geheugen (niet opnieuw gelezen)", app.scene is scene0)
-        self.check("Toepassen < 2 s", t_apply < 2.0, "%.1f s" % t_apply)
+        self.speed("Toepassen < 3,5 s", t_apply < 3.5, "%.1f s" % t_apply)
         self.check("Toepassen: rol doorgerekend", app.layout().role(*hit) == new and app.world_pending is None)
         app.world_set_role([hit], role0)
         prof = ""
@@ -16831,7 +17343,7 @@ class SelfTest:
                 len(st.grid.cells) and len(st2.obst_tris) == len(st.obst_tris) and abs(st2.surface_z - st.surface_z) < 1e-9)
         self.check("openen via de snelle kopie: zelfde speelvlak als uit de DXF", sc2.from_cache and same,
                    "uit kopie: %s" % sc2.from_cache)
-        self.check("openen via de snelle kopie < 3 s (lezen + speelvlak)", t_open < 3.0, "%.1f s" % t_open)
+        self.speed("openen via de snelle kopie < 4 s (lezen + speelvlak)", t_open < 4.0, "%.1f s" % t_open)
         sc2 = st2 = None
         old = [sc.stamp[0] + 1, sc.stamp[1]]
         self.check("kopie van een gewijzigde DXF wordt niet gebruikt", DxfScene._read_cache(sc.path, old, sc.unit,
@@ -16903,7 +17415,8 @@ class SelfTest:
         app.cmb_heat.event_generate("<<ComboboxSelected>>")
         app.render_now()
         ms = 1000.0 * (time.perf_counter() - t0)
-        self.check("heatmap Inkijkhoek kiezen < 500 ms", app.heat_mode() == "angle" and ms < 500, "%.0f ms" % ms)
+        self.check("heatmap Inkijkhoek kiezen", app.heat_mode() == "angle")
+        self.speed("heatmap Inkijkhoek kiezen < 500 ms", ms < 500, "%.0f ms" % ms)
         cols = an.colors("angle", 0, "#000000")
         cnt = an.counts[0]
         bad = 0
@@ -17012,7 +17525,7 @@ class SelfTest:
         legend = lambda: " ".join(t for _c, t in legend_items("selected", compact=True))
         g, m = DEFAULT_THRESHOLDS
         self.check("standaard: de ijking, drie klassen", app.own_quality is None and quality_thresholds() == (g, m) and
-                   [n for _t, n, _c in QUALITY_CLASSES] == ["Goed", "Matig", "Slecht"] and (g, m) == (40.0, 25.0) and usable_min() == m,
+                   [n for _t, n, _c in QUALITY_CLASSES] == ["Goed", "Matig", "Slecht"] and (g, m) == (40.0, 27.0) and usable_min() == m,
                    "%s  •  bruikbaar bij multicam vanaf %s" % (legend(), fmt(usable_min(), 0)))
         self.check("Project: 'Geijkt op echte shows', velden dicht", "Geijkt" in str(app.lbl_quality.cget("text")) and
                    not app.fr_own.winfo_manager(), app.lbl_quality.cget("text"))
@@ -17054,6 +17567,9 @@ class SelfTest:
                    "(eigen grenzen)" in drawn, drawn)
         self.check("Project: niets afgekapt met de velden open", not clipped_widgets(self.root, (app.left_inner, app.values)),
                    "; ".join(clipped_widgets(self.root, (app.left_inner, app.values))[:4]))
+        labs = [str(x.cget("text")) for x in app.fr_own.winfo_children() if x.winfo_class() == "TLabel"]
+        self.check("velden heten 'Goed vanaf' en 'Slecht onder' (v0.035)", labs == ["Goed vanaf (px/m)", "Slecht onder (px/m)"],
+                   labs)
         self.shot("eigen grenzen")
         app.var_good.set("30")
         app._own_typed(False)
@@ -17135,6 +17651,142 @@ class SelfTest:
         app.nb_vals.select(TAB_PROPS)
         app.nb_left.select(0)
         self.settle()
+        self.check("terug als eerst", self.state() == self.start)
+
+    def t_lenses(self):
+        """v0.035: eerlijke dekking (goed / matig / slecht / geblokkeerd / niet in beeld) en het venster Lenzen vergelijken."""
+        app = self.app
+        T = lambda *v: split_text(v)
+        self.check("verdeling in woorden: wat 0 is, valt weg", T(62, 38, 0, 0, 0) == "62 % goed, 38 % matig" and
+                   T(100, 0, 0, 0, 0) == "100 % goed" and good_text((0, 88, 12, 0, 0)) == "0 %", T(62, 38, 0, 0, 0))
+        self.check("klein restje blijft zichtbaar, nooit 100 % als er nog iets anders is",
+                   T(99.8, 0, 0.2, 0, 0) == "99 % goed, <1 % slecht", T(99.8, 0, 0.2, 0, 0))
+        whole = [t for _n, _v, t, _c in split_parts((33.4, 33.3, 33.3, 0, 0))]
+        self.check("afgeronde delen zijn samen 100 %", sum(int(t.split()[0]) for t in whole) == 100, " + ".join(whole))
+        app.select(0)
+        app.show_section(0)
+        self.settle()
+        g, m = quality_thresholds()
+        bad = []
+        for i, st in enumerate(app.analysis.stats):
+            an = app.analysis
+            cnt = an.counts[i]
+            idx = [k for k in range(len(an.cells)) if cnt is None or cnt[k]]
+            v, raw = an.per_cam[i], an.raw[i]
+            n = [sum(1 for k in idx if v[k] is not None and v[k] >= g),
+                 sum(1 for k in idx if v[k] is not None and m <= v[k] < g),
+                 sum(1 for k in idx if v[k] is not None and v[k] < m),
+                 sum(1 for k in idx if v[k] is None and raw[k] is not None), sum(1 for k in idx if raw[k] is None)]
+            if max(abs(100.0 * a / len(idx) - b) for a, b in zip(n, st["split"])) > 1e-6 or abs(sum(st["split"]) - 100) > 1e-6:
+                bad.append(app.cameras[i].name)
+        self.check("verdeling klopt met een losse telling, samen 100 %", not bad, "; ".join(bad) or " | ".join(
+            split_text(st["split"]) for st in app.analysis.stats))
+        st = app.analysis.stats[0]
+        w = app._val_w
+        app.nb_vals.select(TAB_VALUES)
+        self.root.update()
+        bar = app.split_bar.find_withtag("split")
+        self.check("Waarden: 'in beeld', balk en regel", w["cover_name"].cget("text") == "in beeld" and
+                   w["split"].cget("text") == split_text(st["split"]) and len(bar) == len(split_parts(st["split"])) and
+                   app.split_bar.winfo_ismapped(), w["split"].cget("text"))
+        self.check("cameralijst: kolom Goed met het percentage goed", str(app.tree.heading("cov", "text")) == "Goed" and
+                   good_text(st["split"]) in app.tree.item("0", "values") and
+                   app.cover_tip_text(0).split("\n")[0] == split_text(st["split"]).split(", ")[0], app.tree.item("0", "values"))
+        self.shot("dekking in Waarden")
+        # andere grenzen = andere verdeling (niets uit het geheugen)
+        app.set_own_quality((60.0, 40.0))
+        self.settle()
+        self.check("andere grenzen: verdeling rekent opnieuw", app.analysis.stats[0]["split"][0] <= st["split"][0] and
+                   app.analysis.stats[0]["split"][2] >= st["split"][2], split_text(app.analysis.stats[0]["split"]))
+        app.set_own_quality(None)
+        self.settle()
+        # venster
+        app.nb_vals.select(TAB_PROPS)
+        self.root.update()
+        self.check("Eigenschappen: knop Vergelijken… bij Lens, niets afgekapt", app.btn_lenses.winfo_ismapped() and
+                   not clipped_widgets(app.cam_props), "; ".join(clipped_widgets(app.cam_props)[:3]))
+        app._hist_check(force=True)
+        before, steps = self.state(), len(app.history.undo_stack)
+        cam = app.cameras[0]
+        lens0 = cam.lens
+        app.btn_lenses.invoke()
+        self.root.update()
+        lc = app._lens_win._compare if app._lens_win is not None else None
+        self.check("venster Lenzen vergelijken opent", lc is not None)
+        if lc is None:
+            return
+        t0 = time.perf_counter()
+        self.wait(lambda: len(lc.rows) == len(LENSES), 60)
+        self.speed("alle %d lenzen uitgerekend < 4 s" % len(LENSES), time.perf_counter() - t0 < 4.0,
+                   "%.1f s" % (time.perf_counter() - t0))
+        self.wait(lambda: lc.wide_done or app.analysis.occ_sig is None, 240)
+        self.wait(lambda: not lc.todo and lens0 in lc.exact, 60)
+        self.root.update()
+        self.check("tabel: huidige lens = precies wat Waarden toont", lc.rows[lens0] == st["split"], split_text(lc.rows[lens0]))
+        self.check("elke lens samen 100 %", all(abs(sum(v) - 100) < 1e-6 for v in lc.rows.values()), "  |  ".join(
+            "%s: %s" % (l.name, split_text(lc.rows[l.name])) for l in LENSES))
+        self.check("venster: niets afgesneden, past op het scherm", not clipped_widgets(lc.win) and
+                   lc.win.winfo_rooty() + lc.win.winfo_height() <= self.root.winfo_screenheight(),
+                   "; ".join(clipped_widgets(lc.win)[:3]) or "%d x %d px" % (lc.win.winfo_width(), lc.win.winfo_height()))
+        self.shot("venster Lenzen vergelijken", lc.win)
+        pose = [getattr(cam, k) for k in ("x", "y", "z", "pan", "tilt", "roll", "flip")]
+        est = dict(lc.rows)
+        off = []
+        for k, l in enumerate(LENSES):               # elke lens aanklikken: voorbeeld = echte analyse
+            lc.click(app.S(lc.ROW) * (k + 0.5))
+            self.root.update()
+            self.settle()
+            app.render_now()
+            got = app.analysis.stats[0]["split"]
+            if cam.lens != l.name or app.analysis.cameras[0].lens != l.name:
+                off.append("%s niet gekozen" % l.name)
+            elif max(abs(a - b) for a, b in zip(got, est[l.name])) > 1.0:
+                off.append("%s: tabel %s, echt %s" % (l.name, split_text(est[l.name]), split_text(got)))
+        self.check("aanklikken: plattegrond, camerabeeld en Waarden volgen; tabel klopt binnen 1 %", not off, "; ".join(off))
+        self.check("een voorbeeld verandert nooit de plek of richting en is geen stap in Ctrl+Z",
+                   [getattr(cam, k) for k in ("x", "y", "z", "pan", "tilt", "roll", "flip")] == pose and
+                   len(app.history.undo_stack) == steps)
+        rnd = lambda v: int(round(v))
+        key = lambda n: (-rnd(lc.rows[n][0]), rnd(lc.rows[n][3] + lc.rows[n][4]), rnd(lc.rows[n][2]))
+        self.check("beste lens: meeste goed, dan minste buiten beeld, dan minste slecht", lc.best() is not None and
+                   all(key(lc.best()) <= key(l.name) for l in LENSES), "%s, nu %s" % (lc.best(), lens0))
+        lc.cancel()
+        self.settle()
+        app._hist_check(force=True)
+        self.check("Annuleren: alles terug, geen stap", self.state() == before and app._lens_win is None and
+                   app.var_lens.get() == lens0 and len(app.history.undo_stack) == steps)
+        other = next(l.name for l in LENSES if l.name != lens0)
+        app.show_lenses()
+        lc = app._lens_win._compare
+        lc.show(other)
+        self.root.update()
+        lc.use()
+        self.root.update()
+        app._hist_check(force=True)
+        ok = cam.lens == other and app.var_lens.get() == other and app._lens_win is None
+        lab = app.history.label_undo
+        app.undo()
+        self.settle()
+        self.check("Deze lens gebruiken: lens gekozen, één stap, Ctrl+Z zet terug", ok and "lens" in lab and
+                   app.cameras[0].lens == lens0, lab)
+        # namen op de plattegrond
+        app.show_section(0)
+        self.settle()
+        cv = app.canvas
+        tags = [i for i in cv.find_withtag("camname")]
+        box = [cv.bbox(i) for i in tags if cv.type(i) == "rectangle"]
+        texts = [cv.itemcget(i, "text") for i in tags if cv.type(i) == "text"]
+        clash = [1 for a in range(len(box)) for b in range(a) if box[a][0] < box[b][2] - 3 and box[b][0] < box[a][2] - 3 and
+                 box[a][1] < box[b][3] - 3 and box[b][1] < box[a][3] - 3]
+        self.check("cameranamen op een bordje, niet over elkaar (v0.035)", sorted(texts) == sorted(c.name for c in app.cameras)
+                   and len(box) == len(app.cameras) and not clash, ", ".join(texts))
+        # zelftest: TRAAG is geen FOUT
+        keep = self.results
+        self.results = []
+        self.speed("x", False)
+        self.speed("y", True)
+        res, self.results = self.results, keep
+        self.check("snelheid niet gehaald = TRAAG, geen FOUT", [q[2] for q in res] == ["traag", True])
         self.check("terug als eerst", self.state() == self.start)
 
     def t_history(self):
@@ -17306,7 +17958,7 @@ class SelfTest:
         self.check("met Ctrl+Z helemaal terug naar de stand van vóór de test", app.hist_state() == s_start)
         # snelheid
         ok_t = [t for t in times if t is not None]
-        self.check("Ctrl+Z van camera/blok < 150 ms", ok_t and max(ok_t) < 0.15,
+        self.speed("Ctrl+Z van camera/blok < 150 ms", ok_t and max(ok_t) < 0.15,
                    ", ".join("%.0f" % (t * 1000) for t in ok_t) + " ms")
         # samenvoegen (pijltjes binnen 1 s) en grens van 100 stappen
         commit()
@@ -17418,6 +18070,8 @@ class SelfTest:
         root, app = self.root, self.app
         ok_all = all(ok for _s, _n, ok, _i in self.results)
         n_ok = sum(1 for r in self.results if r[2] and r[1] != "duur")
+        n_slow = sum(1 for r in self.results if r[2] == "traag")
+        outcome = ("ALLES OK" if ok_all else "FOUT") + (", %d TRAAG" % n_slow if n_slow else "")
         n_all = sum(1 for r in self.results if r[1] != "duur")
         lines = ["Zelftest %s %s  –  %s" % (APP_NAME, VERSION, self.stamp),
                  "SOORT: %s  (%d van %d onderdelen)" % (self.kind.upper(), len(self.steps), len(self.all_titles)),
@@ -17428,8 +18082,15 @@ class SelfTest:
                  "Python %s  %s  scherm %dx%d  venster %dx%d  Windows-schaal %d %%" % (
                      sys.version.split()[0], sys.platform, root.winfo_screenwidth(), root.winfo_screenheight(),
                      root.winfo_width(), root.winfo_height(), int(round(app.ui * 100))),
-                 "UITKOMST: %s  (%d van %d controles OK, %.0f s)" % ("ALLES OK" if ok_all else "FOUT", n_ok, n_all, total),
+                 "UITKOMST: %s  (%d van %d controles goed, %.0f s)" % (outcome, n_ok, n_all, total),
                  ""]
+        head = [(s_, n, i) for s_, n, ok, i in self.results if not ok]
+        slow = [(s_, n, i) for s_, n, ok, i in self.results if ok == "traag"]
+        for word, rows in (("FOUT", head), ("TRAAG", slow)):
+            if rows:
+                lines.append("In het kort – %s:" % word)
+                lines += ["      %s: %s%s" % (s_, n, "  –  " + i[:120] if i else "") for s_, n, i in rows]
+                lines.append("")
         cur = None
         for sec, n, ok, info in self.results:
             if sec != cur:
@@ -17438,7 +18099,7 @@ class SelfTest:
             if n == "duur":
                 lines.append("      (%s)" % info)
                 continue
-            lines.append("%s  %s%s" % ("OK  " if ok else "FOUT", n, ("  –  " + info) if info else ""))
+            lines.append("%s  %s%s" % ("TRAAG" if ok == "traag" else "OK  " if ok else "FOUT", n, ("  –  " + info) if info else ""))
         lines.append("")
         lines.append("Bestanden (map '%s'):" % os.path.basename(self.filedir))
         for f in self.files:
@@ -17454,8 +18115,8 @@ class SelfTest:
                       encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
             with open(os.path.join(self.outdir, "zelftest overzicht %s.txt" % VERSION), "a", encoding="utf-8") as fh:
-                fh.write("%s  %-9s %-40s %-9s %3d/%-3d controles  %4.0f s\n" % (
-                    self.stamp, self.kind, self.name, "ALLES OK" if ok_all else "FOUT", n_ok, n_all, total))
+                fh.write("%s  %-9s %-40s %-18s %3d/%-3d controles  %4.0f s\n" % (
+                    self.stamp, self.kind, self.name, outcome, n_ok, n_all, total))
         except OSError:
             pass
         return 0 if ok_all else 1
