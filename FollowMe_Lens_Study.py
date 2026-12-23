@@ -47,7 +47,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.032"
+VERSION = "v0.033"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -115,7 +115,6 @@ TEXTS = {
     "area": ("Gebied", None),
     "areas": ("Gebieden", None),
     "obstacles": ("Obstakels", None),
-    "q_excellent": ("Uitstekend", None),
     "q_good": ("Goed", None),
     "q_fair": ("Matig", None),
     "q_poor": ("Slecht", None),
@@ -166,6 +165,9 @@ TEXTS = {
     "hw_pxm_ex": ("Voorbeeld: een persoon van 1,80 m op een plek met %s px/m is 1,80 x %s = %s px hoog in beeld.",
                   None),
     "hw_col_h": ("Kleuren (grenzen bij deze export)", None),
+    "hw_cal": ("Deze grenzen zijn geijkt op echte shows.", None),
+    "hw_own": ("Dit project gebruikt eigen grenzen. Die wijken af van de ijking.", None),
+    "own_short": ("Eigen grenzen", None),
     "hw_blk_h": ("Geblokkeerd", None),
     "hw_blk1": ("Er staat iets tussen de camera en de plek, zoals truss, decor of een LED-wall. De camera ziet daar "
                 "niemand, hoe goed de lens ook is.", None),
@@ -1406,13 +1408,16 @@ RESOLUTIONS = {
     "3840 x 2160": (3840, 2160),
 }
 
-# Kwaliteitsklassen heatmap (pixels per meter op doelhoogte). De grenzen zijn instelbaar
-# (Instellingen); standaard 80 / 50 / 30 px/m. Nog niet geijkt aan een echte show.
-QUALITY_STYLE = [(tx("q_excellent"), "#1E9E5A"), (tx("q_good"), "#8BC34A"), (tx("q_fair"), "#F2B632"),
-                 (tx("q_poor"), "#E0533D")]
-DEFAULT_THRESHOLDS = (80.0, 50.0, 30.0)
-DEFAULT_OVERLAP_MIN = 30.0
-OVERLAP_MIN = [DEFAULT_OVERLAP_MIN]   # vanaf hier telt een camera als bruikbaar voor de overlap (instelbaar)
+# Kwaliteitsklassen heatmap (pixels per meter op doelhoogte). IJking (v0.033): geijkt op echte shows met het oordeel van
+# de operator. Goed = volgen gaat zonder moeite, Matig = het lukt maar je moet goed opletten, Slecht = regelmatig ernaast.
+# Het nummer is alleen voor onszelf (zelftestrapport), nooit in het programma of de PDF. Grenzen aanpassen = nummer
+# ophogen, hier EN in elke testcases/<show>/verwacht.json ("ijking"); anders wordt de zelftest rood.
+IJKING = 1
+DEFAULT_THRESHOLDS = (45.0, 35.0)       # Goed vanaf, Matig vanaf (px/m)
+IJKING_SHOWS = 2                        # aantal shows waar de ijking op rust
+IJKING_CHECKED = "v0.033"               # laatst nagelopen in deze versie
+IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
+QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
 COLOR_NOT_VISIBLE = "#D5DBE3"
 COLOR_BLOCKED = "#6E7887"           # in beeld, maar zicht geblokkeerd door een obstakel
@@ -1420,7 +1425,8 @@ PERSON_HEIGHT = 1.80
 
 
 # Inkijkhoek (v0.032): hoek waaronder de camera op een plek kijkt; 0° = plat over de vloer, 90° = recht van boven.
-# Vaste grenzen (geen instelling): ondergrens, naam, kleur. Onderbouwing: overdracht v0.032; ijken in v0.033.
+# Vaste grenzen (geen instelling): ondergrens, naam, kleur. Onderbouwing: overdracht v0.032; bij het ijken in v0.033
+# bevestigd voor 26-66° (goed) en 13-18° (te plat); boven 66° nog niet getoetst.
 ANGLE_CLASSES = ((80.0, tx("an_steep"), "#E0533D"), (65.0, tx("an_fair"), "#F2B632"), (25.0, tx("an_good"), "#4FA84F"),
                  (20.0, tx("an_weak"), "#D97A1E"), (-90.0, tx("an_flat"), "#E0533D"))
 ANGLE_FLAT, ANGLE_STEEP = 20.0, 80.0
@@ -1649,27 +1655,39 @@ DEFAULT_LENS = "4 mm"
 _Q_THRESH = []
 
 
-def set_quality_thresholds(thresholds):
-    """Grenzen (hoog, midden, laag) in px/m instellen; ongeldige invoer -> standaardwaarden."""
-    global QUALITY_CLASSES, _Q_THRESH
+def valid_thresholds(v):
+    """Eigen grenzen (Goed, Matig) uit een project -> tuple, of None als ze ontbreken of niet kunnen."""
     try:
-        t = [float(v) for v in thresholds]
-        ok = len(t) == 3 and t[0] > t[1] > t[2] > 0
+        good, fair = (float(x) for x in v)
     except (TypeError, ValueError):
-        ok = False
-    if not ok:
-        t = list(DEFAULT_THRESHOLDS)
-    QUALITY_CLASSES = [(t[0],) + QUALITY_STYLE[0], (t[1],) + QUALITY_STYLE[1], (t[2],) + QUALITY_STYLE[2],
-                       (0.0,) + QUALITY_STYLE[3]]
+        return None
+    return (good, fair) if 1000.0 >= good > fair > 0.0 else None
+
+
+def set_quality_thresholds(thresholds=None):
+    """Grenzen (Goed, Matig) zetten; None of ongeldig = de ijking."""
+    global QUALITY_CLASSES, _Q_THRESH
+    t = valid_thresholds(thresholds) or DEFAULT_THRESHOLDS
+    QUALITY_CLASSES = [(th,) + st for th, st in zip(t + (0.0,), QUALITY_STYLE)]
     _Q_THRESH = [(th, col) for th, _name, col in QUALITY_CLASSES]
-    return tuple(t)
+    return t
 
 
 def quality_thresholds():
-    return tuple(th for th, _n, _c in QUALITY_CLASSES[:3])
+    return tuple(th for th, _n, _c in QUALITY_CLASSES[:-1])
 
 
-set_quality_thresholds(DEFAULT_THRESHOLDS)
+def usable_min():
+    """Vanaf hier telt een camera als bruikbaar bij multicam (overlap, gedeeld, gaten): de grens van Matig."""
+    return quality_thresholds()[1]
+
+
+def own_thresholds():
+    """True als de grenzen nu afwijken van de ijking."""
+    return quality_thresholds() != DEFAULT_THRESHOLDS
+
+
+set_quality_thresholds()
 
 
 def quality_color(pxm):
@@ -3054,7 +3072,7 @@ class Analysis:
     colors(modus, sel), gaps(), group, group_stats, complete, missing(), key(i), view_key(i), matches()."""
 
     def __init__(self, stage, cameras, target_h, res, res_label="", previous=None, obstacles=(),
-                 masks=None, multicam=False, overlap_min=30.0, grid=None):
+                 masks=None, multicam=False, overlap_min=None, grid=None):
         self.stage = stage
         self.cameras = [c.copy() for c in cameras]
         self.obstacles = [o.copy() for o in obstacles]
@@ -3062,7 +3080,7 @@ class Analysis:
         self.res = tuple(res)
         self.res_label = res_label or ("%d x %d" % self.res)
         self.multicam = bool(multicam)
-        self.overlap_min = float(overlap_min)
+        self.overlap_min = usable_min() if overlap_min is None else float(overlap_min)
         grid = grid if grid is not None else stage.grid
         self.grid = grid
         self.cell_index, self.cells = grid_cells(grid, target_h)
@@ -3189,11 +3207,12 @@ class Analysis:
                 out.append((i, okey))
         return out
 
-    def matches(self, stage, cameras, target_h, res, obstacles=(), multicam=False, overlap_min=30.0):
+    def matches(self, stage, cameras, target_h, res, obstacles=(), multicam=False, overlap_min=None):
         """True als deze analyse precies bij de huidige toestand hoort (ook naam, kleur en MC)."""
         if stage is not self.stage or tuple(res) != self.res or abs(target_h - self.target_h) > 1e-9:
             return False
-        if bool(multicam) != self.multicam or abs(float(overlap_min) - self.overlap_min) > 1e-9:
+        if bool(multicam) != self.multicam or abs((usable_min() if overlap_min is None else
+                                                                      float(overlap_min)) - self.overlap_min) > 1e-9:
             return False
         if self.quality != quality_thresholds():
             return False
@@ -3431,7 +3450,7 @@ def legend_items(mode, compact=False):
     if mode == "overlap":
         items = list(zip(COUNT_COLORS, [tx("lg_none"), tx("lg_one"), tx("lg_two"), tx("lg_three")]))
         if compact:
-            items.append((None, tx("lg_usable_short", round(OVERLAP_MIN[0]))))
+            items.append((None, tx("lg_usable_short", round(usable_min()))))
         return items
     if mode == "angle":
         items = [(None, tx("an_unit"))]
@@ -3458,6 +3477,8 @@ def legend_items(mode, compact=False):
     items.append((COLOR_BLOCKED, tx("blocked")))
     if compact and mode == "shared":
         items.append((GAP_COLOR, tx("lg_gap_short")))
+    if compact and own_thresholds():
+        items.append((None, "(%s)" % tx("own_short").lower()))
     return items
 
 
@@ -4714,10 +4735,13 @@ def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True)
     if mode == "shared":
         pdf.rect(x, y - 8, 12, 9, fill="#FFFFFF", stroke=PDF_LINE, lw=0.4)
         _pdf_hatch(pdf, x, y - 8, 12, 9, GAP_COLOR, 2.5)
-        pdf.text(x + 18, y, tx("lg_gap", round(OVERLAP_MIN[0])), 8.5)
+        pdf.text(x + 18, y, tx("lg_gap", round(usable_min())), 8.5)
         y += 13
     if mode == "overlap":
-        pdf.text(x, y, tx("lg_usable", round(OVERLAP_MIN[0])), 7.5, False, PDF_MUTED)
+        pdf.text(x, y, tx("lg_usable", round(usable_min())), 7.5, False, PDF_MUTED)
+        y += 10
+    if own_thresholds() and mode != "angle":
+        pdf.text(x, y, tx("own_short"), 7.5, True, PDF_MUTED)
         y += 10
     if not footnote:
         return y
@@ -4875,7 +4899,7 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
     y = _pdf_section(pdf, lx, 80, tx("hw_pxm_h"), cw)
     y = _pdf_para(pdf, lx, y, tx("hw_pxm1"), cw)
     y = _pdf_para(pdf, lx, y, tx("hw_pxm2"), cw)
-    good = quality_thresholds()[1]
+    good = quality_thresholds()[0]
     ex = tx("hw_pxm_ex", fmt(good, 0), fmt(good, 0), fmt(good * PERSON_HEIGHT, 0))
     lines = pdf_wrap(ex, 9, cw - 20)
     pdf.rrect(lx, y - 2, cw, 10 + 12.4 * len(lines), 5, fill=PDF_ROW)
@@ -4889,6 +4913,7 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
         pdf.rect(lx, y - 8, 14, 10, fill=col)
         pdf.text(lx + 22, y, pdf_fit(text, 8.8, cw - 22), 8.8)
         y += 14
+    y = _pdf_para(pdf, lx, y + 1, tx("hw_own" if own_thresholds() else "hw_cal"), cw)
     y += 12
     y = _pdf_section(pdf, lx, y, tx("hw_blk_h"), cw)
     pdf.rect(lx, y - 8, 14, 10, fill=COLOR_BLOCKED)
@@ -4909,7 +4934,7 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
         pdf.rect(rx, y - 8, 14, 10, fill="#FFFFFF", stroke=PDF_LINE, lw=0.4)
         _pdf_hatch(pdf, rx, y - 8, 14, 10, GAP_COLOR, 2.5)
         pdf.text(rx + 22, y, tx("hw_gap_h"), 9, True)
-        y = _pdf_para(pdf, rx + 22, y + 13, tx("hw_gap1", round(OVERLAP_MIN[0])), cw - 22)
+        y = _pdf_para(pdf, rx + 22, y + 13, tx("hw_gap1", round(usable_min())), cw - 22)
         y += 12
     if any(c is not None for c in analysis.counts):            # een camera heeft een eigen tracking area
         y = _pdf_section(pdf, rx, y, tx("hw_ta_h"), cw)
@@ -4992,7 +5017,7 @@ def _pdf_tiles(pdf, x, y, tiles, width):
 
 def ta_legend_color(bg="#FFFFFF"):
     """Kleurblokje 'Buiten tracking area' in de legenda: de kleur 'Goed', vaag."""
-    return _mix(QUALITY_CLASSES[1][2], bg, 1.0 - TRACK_FADE)
+    return _mix(QUALITY_CLASSES[0][2], bg, 1.0 - TRACK_FADE)
 
 
 def _pdf_legend_line(pdf, x, y, maxw, ta=False):
@@ -6049,14 +6074,6 @@ PERSON_NUDGE = {"x": (0.1, 2), "y": (0.1, 2), "h": (0.05, 2), "rot": (5.0, 0)}
 PERSON_LABELS = [("x", "X (m)"), ("y", "Y (m)"), ("h", "Lengte (m)"), ("rot", "Kijkrichting (°)")]
 
 
-def valid_overlap(v):
-    try:
-        v = float(v)
-    except (TypeError, ValueError):
-        return DEFAULT_OVERLAP_MIN
-    return v if 0 < v < 10000 else DEFAULT_OVERLAP_MIN
-
-
 def load_settings():
     try:
         with open(SETTINGS_FILE, "r", encoding="utf-8") as fh:
@@ -6515,7 +6532,7 @@ def load_stage(path, unit=None, progress=None, obst_layers=(), obst_blocks=(), f
 
 def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, obstacles=(),
                     obst_layers=(), obst_blocks=(), multicam=False, floor_layers=(), floor_blocks=(), zones=(),
-                    context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=()):
+                    context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=(), quality=None):
     return {
         "app": APP_NAME,
         "version": VERSION,
@@ -6540,6 +6557,7 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "info": project_info(info),
         "pdf_parts": pdf_parts(parts),
         "hidden": [[k, n] for k, n in sorted(set((k, n) for k, n in hidden))],
+        "quality": None if quality is None else list(quality),     # v0.033: eigen grenzen [Goed, Matig]; None = ijking
     }
 
 
@@ -6584,6 +6602,7 @@ def project_from_dict(data):
         "persons": [Person.from_dict(p) for p in data.get("persons", []) if isinstance(p, dict)],
         "info": project_info(data.get("info")),              # v0.028; oud bestand: revisie 1, rest leeg
         "pdf_parts": pdf_parts(data.get("pdf_parts")),       # v0.028; oud bestand: alles aan
+        "quality": valid_thresholds(data.get("quality")),    # v0.033; oud bestand: de ijking
     }
 
 
@@ -7849,6 +7868,8 @@ def hist_label(before, after):
         return "Projectgegevens", ("info",), ("project", None)
     if a.get("target") != b.get("target") or a.get("res") != b.get("res"):
         return "Berekening (doelhoogte/resolutie)", ("calc",), ("project", None)
+    if a.get("quality") != b.get("quality"):
+        return "Kwaliteitsgrenzen", ("quality",), ("project", None)
     if a.get("multicam") != b.get("multicam"):
         return "Multicam %s" % ("aan" if b.get("multicam") else "uit"), None, ("cam", None)
     if a.get("pdf_parts") != b.get("pdf_parts") or a.get("zones_pdf") != b.get("zones_pdf"):
@@ -7977,8 +7998,11 @@ class App:
     def __init__(self, root, check_updates=True):
         self.root = root
         self.settings = load_settings()
-        set_quality_thresholds(self.settings.get("quality", DEFAULT_THRESHOLDS))
-        OVERLAP_MIN[0] = valid_overlap(self.settings.get("overlap_min", DEFAULT_OVERLAP_MIN))
+        for key in ("quality", "overlap_min"):         # tot v0.032 instelbaar per pc; nu geijkt, eigen grenzen per project
+            self.settings.pop(key, None)
+        self._quality_shown = DEFAULT_THRESHOLDS       # grenzen waarmee legenda en heatmap het laatst getekend zijn
+        self.own_quality = None                        # eigen grenzen van dit project (Goed, Matig) of None = de ijking
+        set_quality_thresholds()
         self.stage = None
         self.analysis = None
         self.cameras = []
@@ -8307,6 +8331,7 @@ class App:
         self.ent_target.bind("<KeyRelease>", lambda e: self._target_changed(500) if e.keysym not in NAV_KEYS else None,
                              add="+")
         rows[1][1].bind("<<ComboboxSelected>>", lambda e: self.invalidate("analysis"))
+        self._build_quality(st, 6)
         # ---- wereld: alles uit de DXF (v0.030) ----
         tw = ttk.Frame(self.nb_left, style="Inner.TFrame")
         self.nb_left.add(tw, text="Wereld")
@@ -8521,10 +8546,9 @@ class App:
         # ---- Waarden ----
         tv1 = ttk.Frame(self.nb_vals, style="Inner.TFrame", padding=(0, 6, 0, 0))
         self.nb_vals.add(tv1, text="Waarden")
-        self.lbl_total = ttk.Label(tv1, text="", style="Warn.TLabel")
-        self.lbl_total.pack(anchor="w")
+        self.lbl_total = ttk.Label(tv1, text="", style="Warn.TLabel")     # melding onderin, alleen als er iets is
         vf = ttk.Frame(tv1, style="Inner.TFrame")
-        vf.pack(fill="both", expand=True, pady=(2, 0))
+        vf.pack(fill="both", expand=True)
         self.val_canvas = self._themed(tk.Canvas(vf, highlightthickness=0), background="card")
         vsb = ttk.Scrollbar(vf, orient="vertical", command=self.val_canvas.yview)
         self.val_canvas.configure(yscrollcommand=vsb.set)
@@ -9235,7 +9259,7 @@ class App:
         x, y, line_h = 0, 2, 18
         items = list(legend_items(self.heat_mode(), compact=True))
         if self._ta_in_view():
-            good = ANGLE_CLASSES[2][2] if self.heat_mode() == "angle" else QUALITY_CLASSES[1][2]
+            good = ANGLE_CLASSES[2][2] if self.heat_mode() == "angle" else QUALITY_CLASSES[0][2]
             items.append((_mix(good, THEME["plan_bg"], 1.0 - TRACK_FADE), tx("ta_out")))
         for col, text in items:
             t = cv.create_text(0, 0, text=text, anchor="nw", font=font, fill=COL_MUTED)
@@ -9311,6 +9335,7 @@ class App:
         self.areas.refresh()
         self.persons.refresh()
         self.var_project.set(os.path.splitext(os.path.basename(path))[0])
+        self.set_own_quality(None)                       # nieuw project begint altijd op de ijking (v0.033)
         self.set_project_info(None)                      # nieuw project: revisie 1, rest leeg, alle onderdelen aan
         self.project_path = ""
         self.load_dxf(path, None, None)
@@ -9454,7 +9479,7 @@ class App:
                                self.obst_layers, self.obst_blocks, self.var_multicam.get(),
                                self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
                                self.floor_max, self.var_zones_pdf.get(), self.persons.items,
-                               self.project_info(), self.pdf_parts, self.hidden)
+                               self.project_info(), self.pdf_parts, self.hidden, self.own_quality)
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, indent=2, ensure_ascii=False)
@@ -9496,6 +9521,7 @@ class App:
         save_settings(self.settings)
         self.var_project.set(proj["project"])
         self.set_project_info(proj["info"], proj["pdf_parts"])
+        self.set_own_quality(proj["quality"])
         self.var_target.set(fmt(proj["target_h"], 2))
         self.var_res.set(proj["resolution"])
         self.var_multicam.set(proj["multicam"])
@@ -9787,6 +9813,88 @@ class App:
         if self.analysis is None or abs(self.target_h() - self.analysis.target_h) > 1e-9:
             self.invalidate("analysis", delay=delay)
 
+    # ------------------------------------------------------------- kwaliteitsgrenzen (v0.033)
+    def _build_quality(self, st, row):
+        """Project > Kwaliteitsgrenzen: vast op de ijking; eigen grenzen per project achter een vinkje met een vraag."""
+        S = self.S
+        fr = ttk.Frame(st, style="Inner.TFrame")
+        fr.grid(row=row, column=0, sticky="ew", pady=(S(12), 0))
+        ttk.Label(fr, text="Kwaliteitsgrenzen", style="Value.TLabel").pack(anchor="w")
+        self.lbl_quality = ttk.Label(fr, text="", style="Muted.TLabel", wraplength=S(LIST_W - 10), justify="left")
+        self.lbl_quality.pack(anchor="w", pady=(S(2), 0))
+        self.var_own = tk.BooleanVar(value=False)
+        self.chk_own = ttk.Checkbutton(fr, text=tx("own_short"), variable=self.var_own, style="Card.TCheckbutton",
+                                       command=self.on_own_quality)
+        self.chk_own.pack(anchor="w", pady=(S(4), 0))
+        self.fr_own = ttk.Frame(fr, style="Inner.TFrame")
+        self.var_good, self.var_fair = tk.StringVar(value=""), tk.StringVar(value="")
+        self.ent_good = ttk.Entry(self.fr_own, textvariable=self.var_good, width=8)
+        self.ent_fair = ttk.Entry(self.fr_own, textvariable=self.var_fair, width=8)
+        for k, (lab, ent) in enumerate((("Goed vanaf (px/m)", self.ent_good), ("Matig vanaf (px/m)", self.ent_fair))):
+            self.fr_own.columnconfigure(k, weight=1)
+            ttk.Label(self.fr_own, text=lab, style="Muted.TLabel").grid(row=0, column=k, sticky="w", pady=(S(4), 0),
+                                                                        padx=(S(8) if k else 0, 0))
+            ent.grid(row=1, column=k, sticky="ew", padx=(S(8) if k else 0, 0))
+            ent.bind("<Return>", lambda e: self._own_typed(True))
+            ent.bind("<FocusOut>", lambda e: self._own_typed(True))
+            ent.bind("<KeyRelease>", lambda e: self._own_typed(False) if e.keysym not in NAV_KEYS else None, add="+")
+        self._show_quality()
+
+    def _show_quality(self):
+        """Tekst en velden gelijk zetten met self.own_quality."""
+        own = self.own_quality
+        self.var_own.set(own is not None)
+        if own is None:
+            self.lbl_quality.configure(text="Geijkt op echte shows: goed vanaf %s, matig vanaf %s px/m." % tuple(
+                fmt(v, 0) for v in DEFAULT_THRESHOLDS), style="Muted.TLabel")
+            self.fr_own.pack_forget()
+            return
+        self.lbl_quality.configure(text="Eigen grenzen, op eigen risico.", style="Warn.TLabel")
+        for var, v in ((self.var_good, own[0]), (self.var_fair, own[1])):
+            var.set(fmt(v, 0 if abs(v - round(v)) < 1e-9 else 1))
+        self.fr_own.pack(fill="x")
+
+    def set_own_quality(self, own):
+        """Grenzen van dit project: (Goed, Matig) of None = de ijking. Zet ook de velden, legenda en heatmap."""
+        self.own_quality = valid_thresholds(own)
+        self._show_quality()
+        self._apply_quality()
+
+    def _apply_quality(self):
+        if set_quality_thresholds(self.own_quality) == self._quality_shown:
+            return
+        self._quality_shown = quality_thresholds()
+        self._build_legend()
+        self._mc_sig = None
+        self.invalidate("analysis")
+
+    def on_own_quality(self):
+        """Vinkje Eigen grenzen: eerst vragen; uit = terug naar de ijking."""
+        if self.var_own.get() and not messagebox.askyesno(
+                "Eigen grenzen gebruiken?", "De standaard is geijkt op echte shows.\n\n"
+                "Weet je zeker dat je eigen waarden wilt invullen?", default="no", icon="warning", parent=self.root):
+            self.var_own.set(False)
+            return
+        self.set_own_quality(DEFAULT_THRESHOLDS if self.var_own.get() else None)
+        self._hist_soon(force=True)
+
+    def _own_typed(self, final):
+        """Getypte grenzen toepassen zodra ze kloppen (Goed > Matig > 0); bij verlaten met een foute waarde terug."""
+        if self.own_quality is None:
+            return
+        try:
+            new = valid_thresholds((parse_num(self.var_good.get()), parse_num(self.var_fair.get())))
+        except ValueError:
+            new = None
+        if new is None:
+            if final:
+                self._show_quality()
+                self.status("Grenzen niet aangepast: 'Goed' moet hoger zijn dan 'Matig', en allebei boven 0.")
+            return
+        if new != self.own_quality:
+            self.own_quality = new
+            self._apply_quality()
+
     # ------------------------------------------------------------- projectgegevens (v0.028)
     def revision(self):
         """Revisienummer uit het veld (getal >= 1; ongeldig = 1)."""
@@ -9920,7 +10028,7 @@ class App:
             self.analysis = Analysis(self.stage, self.cameras, self.target_h(), self.resolution(),
                                      self.var_res.get(), previous=prev, obstacles=self.obstacles,
                                      masks=self.sightline.masks, multicam=self.var_multicam.get(),
-                                     overlap_min=OVERLAP_MIN[0], grid=grid)
+                                     grid=grid)
             if not grid.coarse:
                 self._last_fine = self.analysis
             d.update(("tree", "heat", "cameras", "values", "view", "obst"))
@@ -11104,9 +11212,12 @@ class App:
             big = ttk.Frame(fr, style="Inner.TFrame")
             big.pack(fill="x")
             f = (FONT_HEAD, 17)              # los gezet: een lettertype uit de stijl komt niet door op een ttk.Label
-            w[key + "_dot"] = ttk.Label(big, text="", style="Big.TLabel", font=(FONT_FAMILY, 11))
-            if key != "cover":
-                w[key + "_dot"].pack(side="left", padx=(0, S(5)))
+            if key != "cover":               # getekend: het teken ● is per lettertype anders (klein op Windows, v0.033)
+                d = S(13)
+                dot = w[key + "_dot"] = self._themed(tk.Canvas(big, width=d, height=d, highlightthickness=0),
+                                                     background="card")
+                dot.create_oval(0, 0, d - 1, d - 1, fill=COL_MUTED, outline="", tags="stip")
+                dot.pack(side="left", padx=(0, S(7)))
             w[key] = ttk.Label(big, text="", style="Big.TLabel", font=f)
             w[key].pack(side="left")
             w[key + "_name"] = ttk.Label(big, text="", style="Value.TLabel")
@@ -11199,15 +11310,13 @@ class App:
                 self.val_more.pack(fill="x")
         w = self._val_w
 
-        def put(key, text, color=None):
+        def put(key, text):
             lb = w[key]
             if str(lb.cget("text")) != text:
                 lb.configure(text=text)
-            if color is not None and str(lb.cget("foreground")) != color:
-                lb.configure(foreground=color)
         aim = st.get("angle_aim")
         name, col = angle_class(aim) if aim is not None else ("camera kijkt niet omlaag", COL_MUTED)
-        put("angle_dot", "●", col)
+        w["angle_dot"].itemconfigure("stip", fill=col)
         put("angle", fmt(aim, 1, "°"))
         put("angle_name", name.lower())
         put("angle_avg", fmt(st.get("angle_avg"), 1, "°"))
@@ -11221,7 +11330,7 @@ class App:
             self._angle_vals = (aim, st.get("angle_avg"))
             self._draw_angle_scale()
         q = st.get("aim_pxm")
-        put("pxm_dot", "●", quality_color(q) if q is not None else COL_MUTED)
+        w["pxm_dot"].itemconfigure("stip", fill=quality_color(q) if q is not None else COL_MUTED)
         put("pxm", "%s px/m" % fmt(q, 0) if q is not None else "–")
         put("pxm_name", quality_name(q).lower() if q is not None else "")
         put("pxm_range", "%s – %s px/m" % (fmt(st.get("pxm_min"), 0), fmt(st.get("pxm_max"), 0)))
@@ -11254,18 +11363,29 @@ class App:
         elif not areas and self.val_areas.winfo_manager():
             self.val_areas.pack_forget()
 
+    def _values_note(self, note):
+        """Melding onderin Waarden; neemt geen plek in (geen lege regel, de waarden verspringen niet; v0.033)."""
+        lb = self.lbl_total
+        if lb.cget("text") == note:
+            return
+        lb.configure(text=note)
+        if note:
+            lb.place(relx=0.0, rely=1.0, anchor="sw")
+            lb.lift()
+        else:
+            lb.place_forget()
+
     def _update_values(self):
         an = self.analysis
         rows, cam, st = [], None, None
         if not self._analysis_usable():
-            self.lbl_total.configure(text="")
+            self._values_note("")
         else:
             if an.grid.coarse:
                 note = "Voorlopige waarden (grof raster tijdens slepen) – exact na loslaten."
             else:
                 note = "" if an.complete else "Obstakels nog niet helemaal meegerekend – zichtlijn volgt."
-            if self.lbl_total.cget("text") != note:
-                self.lbl_total.configure(text=note)
+            self._values_note(note)
             self._update_multicam_values()
             if self.sel is not None and self.sel < len(self.cameras):
                 cam, st = an.cameras[self.sel], an.stats[self.sel]
@@ -12088,21 +12208,8 @@ class App:
         outer, inner = self._card(win)
         outer.pack(fill="both", expand=True, padx=12, pady=12)
         ttk.Label(inner, text="Instellingen", style="Head.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(inner, text="Gelden voor het hele programma en staan ook in de PDF.", style="Muted.TLabel").grid(
+        ttk.Label(inner, text="Gelden voor het hele programma, op deze pc.", style="Muted.TLabel").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(2, 8))
-        th = quality_thresholds()
-        fields = [("Uitstekend vanaf (px/m)", th[0]), ("Goed vanaf (px/m)", th[1]), ("Matig vanaf (px/m)", th[2]),
-                  ("Overlap: camera telt vanaf (px/m)", OVERLAP_MIN[0])]
-        vars_ = []
-        for r, (lab, val) in enumerate(fields, start=2):
-            v = tk.StringVar(master=win, value=fmt(val, 0))
-            vars_.append(v)
-            ttk.Label(inner, text=lab, style="Muted.TLabel").grid(row=r, column=0, sticky="w", pady=3)
-            ttk.Entry(inner, textvariable=v, width=8).grid(row=r, column=1, sticky="e", padx=(16, 0), pady=3)
-        win._vars = vars_
-        ttk.Label(inner, text="Onder 'Matig' is 'Slecht'. De grenzen zijn nog niet geijkt aan een echte show.",
-                  style="Muted.TLabel", wraplength=self.S(330)).grid(row=6, column=0, columnspan=2, sticky="w",
-                                                                    pady=(6, 0))
         var_theme = tk.StringVar(master=win, value=THEME_NAMES[THEME_KEY[0]])
         win._var_theme = var_theme
         ttk.Label(inner, text="Thema (alleen op deze pc)", style="Muted.TLabel").grid(row=7, column=0, sticky="w",
@@ -12128,36 +12235,16 @@ class App:
         bf = ttk.Frame(inner, style="Inner.TFrame")
         bf.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(12, 0))
 
-        def defaults():
-            for v, val in zip(vars_, list(DEFAULT_THRESHOLDS) + [DEFAULT_OVERLAP_MIN]):
-                v.set(fmt(val, 0))
-
         def save():
-            try:
-                vals = [parse_num(v.get()) for v in vars_]
-            except ValueError:
-                messagebox.showerror(APP_NAME, "Vul overal een getal in.", parent=win)
-                return
-            if not (vals[0] > vals[1] > vals[2] > 0) or vals[3] <= 0:
-                messagebox.showerror(APP_NAME, "De grenzen moeten aflopen (Uitstekend > Goed > Matig > 0) en de "
-                                               "overlapgrens moet groter dan 0 zijn.", parent=win)
-                return
-            self.settings["quality"] = list(set_quality_thresholds(vals[:3]))
-            OVERLAP_MIN[0] = vals[3]
-            self.settings["overlap_min"] = vals[3]
             self.settings["author"] = var_author.get().strip()
             save_settings(self.settings)
             win.destroy()
             want = "light" if var_theme.get() == THEME_NAMES["light"] else "dark"
             if want != THEME_KEY[0]:
                 self.set_theme(want)
-            self._build_legend()
-            self._mc_sig = None
-            self.invalidate("analysis")
 
         ttk.Button(bf, text="Opslaan", style="Accent.TButton", command=save).pack(side="right")
         ttk.Button(bf, text="Annuleren", style="Soft.TButton", command=win.destroy).pack(side="right", padx=(0, 8))
-        ttk.Button(bf, text="Standaard", style="Soft.TButton", command=defaults).pack(side="left")
 
     # ------------------------------------------------------------- zichtlijn
     def _occ_schedule(self, delay=250):
@@ -12469,6 +12556,7 @@ class App:
         d = {"project": self.var_project.get(), "info": self.project_info(), "pdf_parts": self.pdf_parts,
              "zones_pdf": bool(self.var_zones_pdf.get()), "target": self.var_target.get(), "res": self.var_res.get(),
              "multicam": bool(self.var_multicam.get()), "unit": self.unit,
+             "quality": None if self.own_quality is None else list(self.own_quality),
              "cameras": [c.to_dict() for c in self.cameras], "obstacles": [o.to_dict() for o in self.obstacles],
              "zones": [z.to_dict() for z in self.zones], "persons": [p.to_dict() for p in self.persons.items],
              "layout": [lay.heat_layers, lay.heat_blocks, lay.obst_layers, lay.obst_blocks,
@@ -12612,6 +12700,7 @@ class App:
         try:
             self.var_project.set(d["project"])
             self.set_project_info(d["info"], d["pdf_parts"])
+            self.set_own_quality(d["quality"])
             self.var_zones_pdf.set(d["zones_pdf"])
             self.var_target.set(d["target"])
             self.var_res.set(d["res"])
@@ -12996,7 +13085,7 @@ PDF_KEYS_BASE = ["subtitle_model", "ov_title", "ov_setup", "ov_setup1", "ov_setu
                  "col_camera", "col_lens", "col_hv", "col_pos", "col_pantilt", "col_cover", "col_pxm", "col_person",
                  "st_title", "st_sub", "st_front", "st_side", "st_top", "ortho_floor", "ortho_target", "cp_view",
                  "cp_plan", "cp_side", "page_of",
-                 "q_excellent", "q_good", "q_fair", "q_poor", "not_visible", "blocked", "v_camera", "v_lens",
+                 "q_good", "q_fair", "q_poor", "not_visible", "blocked", "v_camera", "v_lens",
                  "v_blocked", "cp_t_cover", "cp_t_pxm", "cp_t_person", "cp_t_worst", "cp_mount", "cp_dist", "cp_areas",
                  "cp_total", "an_name", "cp_fm", "cp_fm_pos", "cp_fm_rot", "cp_fm_misc"]
 # Niet meer op de camerapagina van de PDF (v0.028.1: kort, voor de klant); staan nog wel in het Waarden-paneel
@@ -13005,7 +13094,7 @@ PDF_KEYS_GONE = ["cp_values", "v_profile", "v_fov", "v_flip", "v_ptr", "v_height
 # Teksten van het PDF-pakket (v0.028) die in een PDF met alle onderdelen, een persoon en multicam staan
 PDF_KEYS_PKG = ["cv_venue", "cv_client", "cv_date", "cv_author", "cv_rev", "cv_export", "cv_note",
                 "cv_cams", "cv_made", "ft_export", "hw_title", "hw_sub", "hw_pxm_h", "hw_pxm1", "hw_pxm2", "hw_pxm_ex",
-                "hw_col_h", "hw_blk_h", "hw_blk1", "hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_cam_h",
+                "hw_col_h", "hw_cal", "hw_blk_h", "hw_blk1", "hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_cam_h",
                 "hw_cam1", "hw_cam2", "hw_cam3", "hw_cam4", "hw_angle", "hw_fm_h", "hw_fm1", "hw_prj_h", "hw_prj_target",
                 "hw_prj_target_v", "hw_prj_res", "hw_prj_model", "hw_prj_overlap", "hw_prj_grid", "fm_title", "fm_sub",
                 "fm_xp", "fm_yp", "fm_zp", "fm_xr", "fm_yr", "fm_zr", "fm_hfov", "fm_vfov", "fm_mirror", "fm_flip",
@@ -13060,8 +13149,22 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("inkijkhoek", "camera's", "tracking area", "PDF", "PDF-pakket", "multicam en heatmap-modi")
-ZT_ADVICE = ("volledig", "de berekening, de heatmap, het camerabeeld, Waarden en de PDF zijn gewijzigd")
+ZT_CHANGED = ("kwaliteitsgrenzen en ijking", "inkijkhoek", "tracking area", "PDF", "PDF-pakket", "multicam en heatmap-modi")
+ZT_ADVICE = ("volledig", "de kleurgrenzen, multicam, het projectbestand, Ctrl+Z, Waarden en de PDF zijn gewijzigd")
+
+
+def ijking_age():
+    """Aantal versies sinds de ijking is nagelopen (vX.NNN telt; opschoonversies niet)."""
+    now, then = version_tuple(VERSION), version_tuple(IJKING_CHECKED)
+    return (now[0] - then[0]) * 1000 + now[1] - then[1]
+
+
+def ijking_text():
+    """Regel bovenin het zelftestrapport: op welke ijking we zitten (alleen voor onszelf)."""
+    age = ijking_age()
+    return "ijking: IJking %d (goed %s, matig %s px/m), %d shows, nagelopen in %s%s" % (
+        IJKING, fmt(DEFAULT_THRESHOLDS[0], 0), fmt(DEFAULT_THRESHOLDS[1], 0), IJKING_SHOWS, IJKING_CHECKED,
+        "  –  LET OP: %d versies geleden, ijking nalopen" % age if age >= IJKING_MAX_AGE else "")
 
 
 def selftest_titles(titles, kind, changed=ZT_CHANGED, only=()):
@@ -13120,6 +13223,7 @@ class SelfTest:
                       ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg), ("tracking area", self.t_tracking),
                       ("snelheid: klikken in menu's", self.t_speed),
                       ("opslaan en openen", self.t_save_open), ("inkijkhoek", self.t_angle),
+                      ("kwaliteitsgrenzen en ijking", self.t_quality),
                       ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
@@ -13377,6 +13481,26 @@ class SelfTest:
             self.check("anker %s: px/m en dekking zoals vastgelegd (speling %s %%)" % (cname, fmt(tol * 100, 0)),
                        not bad, "; ".join(bad) or "aim %s px/m, min-max %s-%s" % (
                            fmt(st.get("aim_pxm"), 1), fmt(st.get("pxm_min"), 1), fmt(st.get("pxm_max"), 1)))
+        # ijking (v0.033): nummer en grenzen in de testcase = die in de code, en elk oordeel van de operator klopt nog
+        ij = ex.get("ijking") or {}
+        self.check("ijking: nummer en grenzen in de testcase gelijk aan het programma",
+                   (ij.get("nummer"), ij.get("goed"), ij.get("matig")) == (IJKING,) + DEFAULT_THRESHOLDS,
+                   "testcase %s, programma IJking %d %s" % (ij or "geen", IJKING, DEFAULT_THRESHOLDS))
+        oord = ex.get("oordelen", [])
+        self.check("ijking: testcase heeft oordelen van de operator", bool(oord), "%d plekken" % len(oord))
+        for o in oord:
+            cam = next((c for c in app.cameras if c.name == o.get("camera")), None)
+            sm = None if cam is None else PosedCamera(cam, (1920, 1080)).sample_points([tuple(o["xyz"])])[0]
+            if sm is None:
+                self.check("oordeel %s, %s: in beeld" % (o.get("camera"), o.get("plek")), False)
+                continue
+            deg = view_angle(cam, *o["xyz"])
+            cls = next(st[0] for th, st in zip(DEFAULT_THRESHOLDS + (0.0,), QUALITY_STYLE) if sm[2] >= th)
+            flat = angle_class(deg)[0]
+            self.check("oordeel %s, %s: %s" % (o["camera"], o["plek"], o["oordeel"].lower()),
+                       cls == o["oordeel"] and ("hoek" not in o or flat == o["hoek"]),
+                       "programma: %s (%s px/m), hoek %s (%s)  •  bron: %s" % (
+                           cls.lower(), fmt(sm[2], 1), fmt(deg, 0, "°"), flat.lower(), o.get("bron", "-")))
         for note in ex.get("notities", []):
             self.check("notitie", True, note)
 
@@ -13386,7 +13510,8 @@ class SelfTest:
                            "persons": [p.to_dict() for p in app.persons.items],
                            "obst": [o.to_dict() for o in app.obstacles], "mc": app.var_multicam.get(),
                            "zpdf": app.var_zones_pdf.get(), "ctx": app.var_context.get(),
-                           "info": app.project_info(), "show": app.var_project.get(), "parts": app.pdf_parts},
+                           "info": app.project_info(), "show": app.var_project.get(), "parts": app.pdf_parts,
+                           "quality": app.own_quality},
                           sort_keys=True)
 
     def t_fixed(self):
@@ -15334,7 +15459,8 @@ class SelfTest:
         again = project_to_dict(pr["project"], pr["dxf"], pr["unit"], pr["target_h"], pr["resolution"],
                                 pr["heatmap"], pr["cameras"], pr["obstacles"], pr["obst_layers"], pr["obst_blocks"],
                                 pr["multicam"], pr["floor_layers"], pr["floor_blocks"], pr["zones"], pr["context"],
-                                pr["floor_max"], pr["zones_pdf"], pr["persons"], pr["info"], pr["pdf_parts"])
+                                pr["floor_max"], pr["zones_pdf"], pr["persons"], pr["info"], pr["pdf_parts"],
+                                quality=pr["quality"])
         self.check("lezen en opnieuw schrijven geeft hetzelfde", json.dumps(again, sort_keys=True) == json.dumps(
             d, sort_keys=True))
         old = json.loads(json.dumps(d))
@@ -16071,6 +16197,141 @@ class SelfTest:
                    row == tx("an_val", fmt(st["angle_aim"], 1, "°"), angle_class(st["angle_aim"])[0].lower()), row)
         self.check("terug als eerst", self.state() == self.start)
 
+    def t_quality(self):
+        """v0.033: vaste ijking (Goed / Matig / Slecht), eigen grenzen per project met een vraag, zichtbaar in legenda
+        en PDF, opslaan/openen, Ctrl+Z; en de drie kleine punten in Waarden."""
+        app = self.app
+        app.select(0)
+        app.nb_left.select(4)
+        self.settle()
+        legend = lambda: " ".join(t for _c, t in legend_items("selected", compact=True))
+        g, m = DEFAULT_THRESHOLDS
+        self.check("standaard: de ijking, drie klassen", app.own_quality is None and quality_thresholds() == (g, m) and
+                   [n for _t, n, _c in QUALITY_CLASSES] == ["Goed", "Matig", "Slecht"] and usable_min() == m,
+                   "%s  •  bruikbaar bij multicam vanaf %s" % (legend(), fmt(usable_min(), 0)))
+        self.check("Project: 'Geijkt op echte shows', velden dicht", "Geijkt" in str(app.lbl_quality.cget("text")) and
+                   not app.fr_own.winfo_manager(), app.lbl_quality.cget("text"))
+        shown = " ".join([legend(), str(app.lbl_quality.cget("text")), legend_person_text()] + [nl for nl, _e in TEXTS.values()])
+        self.check("ijknummer staat nergens in beeld of in de PDF-teksten", re.search(r"ijking\s*\d", shown, re.I) is None)
+        self.check("grenzen: onzin wordt geweigerd", valid_thresholds((60, 40)) == (60.0, 40.0) and all(
+            valid_thresholds(v) is None for v in (None, (30, 40), (40, 0), (40,), ("a", 1), "x", 5, (float("nan"), 3))))
+        old = project_from_dict({"cameras": [], "quality": [35, 45]})
+        self.check("projectbestand zonder (geldige) grenzen: de ijking", old["quality"] is None and
+                   project_from_dict({})["quality"] is None)
+        # de vraag: Nee = niets, Ja = velden open
+        asked = []
+        keep_ask = messagebox.askyesno
+        messagebox.askyesno = lambda *a, **k: asked.append(a) and False
+        app.chk_own.invoke()
+        self.check("Eigen grenzen: eerst een vraag; Nee = niets veranderd", len(asked) == 1 and app.own_quality is None and
+                   not app.var_own.get() and "geijkt" in asked[0][1], asked[0][1].replace("\n", " ") if asked else "")
+        messagebox.askyesno = lambda *a, **k: True
+        app._hist_check(force=True)
+        app.chk_own.invoke()
+        self.root.update()
+        self.check("Ja: velden open met de ijking erin, 'op eigen risico'", app.own_quality == (g, m) and
+                   app.fr_own.winfo_ismapped() and app.var_good.get() == fmt(g, 0) and app.var_fair.get() == fmt(m, 0) and
+                   "eigen risico" in app.lbl_quality.cget("text"), app.lbl_quality.cget("text"))
+        self.check("zelfde waarden als de ijking: legenda noemt geen eigen grenzen", tx("own_short").lower() not in legend())
+        app.var_good.set("60")
+        app.var_fair.set("40")
+        app._own_typed(True)
+        app.render_now()
+        an = app.analysis
+        cols = an.colors("selected", 0, "#000000")
+        bad = sum(1 for k, v in enumerate(an.per_cam[0]) if v is not None and (an.counts[0] is None or an.counts[0][k]) and
+                  cols[k] != ("#4FA84F" if v >= 60 else "#F2B632" if v >= 40 else "#E0533D"))
+        self.check("eigen grenzen 60/40: heatmap rekent ermee", an.quality == (60.0, 40.0) and bad == 0 and
+                   an.overlap_min == 40.0, "%d van %d plekken fout" % (bad, len(cols)))
+        drawn = " ".join(str(app.legend.itemcget(i, "text")) for i in app.legend.find_all()
+                         if app.legend.type(i) == "text")
+        self.check("legenda op het scherm: nieuwe grenzen en '(eigen grenzen)'", "≥60" in drawn and "40–60" in drawn and
+                   "(eigen grenzen)" in drawn, drawn)
+        self.check("Project: niets afgekapt met de velden open", not clipped_widgets(self.root, (app.left_inner, app.values)),
+                   "; ".join(clipped_widgets(self.root, (app.left_inner, app.values))[:4]))
+        self.shot("eigen grenzen")
+        app.var_good.set("30")
+        app._own_typed(False)
+        still = app.own_quality
+        app._own_typed(True)
+        self.check("Goed lager dan Matig: niet overgenomen, veld springt terug", still == (60.0, 40.0) and
+                   app.own_quality == (60.0, 40.0) and app.var_good.get() == "60", app.var_good.get())
+        # PDF
+        out = os.path.join(self.tmp, "eigen grenzen.pdf")
+        keep_save = filedialog.asksaveasfilename
+        filedialog.asksaveasfilename = lambda *a, **k: out
+        keep_parts = app.pdf_parts
+        app.pdf_parts = pdf_parts()
+        app.run_export_pdf()
+        txt = pdf_plain(pdf_text(out)[1])
+        has = lambda t, key: all(_pdf_str(w)[1:-1] in t for w in tx(key).split(". "))
+        self.check("PDF met eigen grenzen zegt dat ze afwijken", has(txt, "hw_own") and not has(txt, "hw_cal"))
+        # opslaan en openen
+        keep_path = app.project_path
+        app.project_path = os.path.join(self.tmp, "grenzen.fmls")
+        app.save_project()
+        with open(app.project_path, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        app.project_path = keep_path
+        self.check("eigen grenzen staan in het project en komen terug", d.get("quality") == [60.0, 40.0] and
+                   project_from_dict(d)["quality"] == (60.0, 40.0), d.get("quality"))
+        self.check("eigen grenzen staan niet in de instellingen van de pc", not {"quality", "overlap_min"} & set(app.settings))
+        # Ctrl+Z
+        app._hist_check(force=True)
+        app.history._last = None
+        app.set_own_quality(None)
+        app.render_now()
+        app._hist_check(force=True)
+        lab = app.history.label_undo
+        app.undo()
+        app.render_now()
+        back = app.own_quality == (60.0, 40.0) and quality_thresholds() == (60.0, 40.0) and app.fr_own.winfo_manager() != ""
+        app.redo()
+        app.render_now()
+        self.check("Ctrl+Z / Ctrl+Y van de grenzen", back and app.own_quality is None and quality_thresholds() == (g, m),
+                   lab)
+        app.run_export_pdf()
+        txt = pdf_plain(pdf_text(out)[1])
+        self.check("PDF met de ijking zegt 'geijkt op echte shows'", has(txt, "hw_cal") and not has(txt, "hw_own") and
+                   re.search(rb"ijking\s*\d", txt, re.I) is None)
+        app.pdf_parts = keep_parts
+        filedialog.asksaveasfilename = keep_save
+        messagebox.askyesno = keep_ask
+        # Waarden: stip, geen lege regel, Meer gegevens in beeld
+        app.nb_vals.select(TAB_VALUES)
+        self.settle()
+        self.root.update()
+        w = app._val_w
+        dots = [w[k + "_dot"] for k in ("angle", "pxm")]
+        q = app.analysis.stats[0]["aim_pxm"]
+        self.check("Waarden: kwaliteitsstip getekend, zo hoog als een letter", all(
+            d.winfo_width() >= app.S(12) and d.find_withtag("stip") for d in dots) and (
+                q is None or str(dots[1].itemcget("stip", "fill")) == quality_color(q)), "%d px" % dots[0].winfo_width())
+        self.check("Waarden: geen lege regel bovenin (melding alleen als er iets is)", not app.lbl_total.winfo_ismapped() and
+                   app.val_canvas.master.winfo_y() <= app.S(8), "%d px" % app.val_canvas.master.winfo_y())
+        app._values_note("Test")
+        self.root.update()
+        y0 = app.val_canvas.master.winfo_y()
+        shown = app.lbl_total.winfo_ismapped()
+        app._values_note("")
+        self.root.update()
+        self.check("Waarden: melding laat de waarden niet verspringen", shown and
+                   app.val_canvas.master.winfo_y() == y0 and not app.lbl_total.winfo_ismapped())
+        app.val_canvas.yview_moveto(0.0)
+        self.root.update()
+        end = app.btn_more.winfo_rooty() + app.btn_more.winfo_height()
+        lim = app.val_canvas.winfo_rooty() + app.val_canvas.winfo_height()
+        many = len(app.analysis.stats[0].get("areas", [])) > 1 or bool(w["angle_text"].cget("text"))
+        room = self.root.winfo_height() >= app.S(860)
+        self.check("Waarden: 'Meer gegevens' zonder scrollen in beeld", end <= lim or many or not room,
+                   "onderkant %d, zichtbaar tot %d px%s" % (end, lim, "" if room and not many else
+                                                             " (extra regels of laag venster: scrollen mag)"))
+        self.shot("waarden")
+        app.nb_vals.select(TAB_PROPS)
+        app.nb_left.select(0)
+        self.settle()
+        self.check("terug als eerst", self.state() == self.start)
+
     def t_history(self):
         """v0.031: Ctrl+Z / Ctrl+Y voor elke projectwijziging, 100 stappen, ster in de titel en vragen bij
         afsluiten, Ctrl+Z in een veld, knoppen met tooltip, snelheid."""
@@ -16199,6 +16460,7 @@ class SelfTest:
         def info():
             app.var_venue.set((app.var_venue.get() or "") + " test")
         roundtrip("projectgegevens", info)
+        roundtrip("eigen grenzen", lambda: app.set_own_quality((55.0, 25.0)))
         mc0 = app.var_multicam.get()
         roundtrip("multicam aan/uit", lambda: (app.var_multicam.set(not mc0), app.on_multicam()))
         names = app.area_names()
@@ -16355,6 +16617,7 @@ class SelfTest:
                  "SOORT: %s  (%d van %d onderdelen)" % (self.kind.upper(), len(self.steps), len(self.all_titles)),
                  "advies bij deze versie: %s – %s" % ZT_ADVICE,
                  "overgeslagen: %s" % (", ".join(self.skipped) or "niets"),
+                 ijking_text(),
                  "project: %s" % self.fmls,
                  "Python %s  %s  scherm %dx%d  venster %dx%d  Windows-schaal %d %%" % (
                      sys.version.split()[0], sys.platform, root.winfo_screenwidth(), root.winfo_screenheight(),
