@@ -48,7 +48,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.035"
+VERSION = "v0.036"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -131,6 +131,8 @@ TEXTS = {
     "lg_three": ("3 of meer", None),
     "lg_usable_short": ("(bruikbaar = ≥ %d px/m)", None),
     "lg_gap_short": ("Gat (gearceerd)", None),
+    "lg_miss": ("Mist (gearceerd)", None),
+    "miss": ("mist %s", None),
     "lg_pxm": ("(px/m; tussen haakjes: persoon 1,80 m in beeld)", None),
     "lg_gap": ("Gat: geen camera >= %d px/m (gearceerd)", None),
     "lg_usable": ("Bruikbaar = zicht vrij en >= %d px/m", None),
@@ -169,6 +171,9 @@ TEXTS = {
     "hw_cal": ("Deze grenzen zijn geijkt op echte shows.", None),
     "hw_own": ("Dit project gebruikt eigen grenzen. Die wijken af van de ijking.", None),
     "own_short": ("Eigen grenzen", None),
+    "hw_miss_h": ("Mist", None),
+    "hw_miss1": ("Het deel van de tracking area dat de camera niet ziet: het valt buiten beeld of er staat iets voor. Vanaf 5 % "
+                 "staat het erbij, in het rood. De gekleurde rand op de plattegrond is de tracking area.", None),
     "hw_blk_h": ("Geblokkeerd", None),
     "hw_blk1": ("Er staat iets tussen de camera en de plek, zoals truss, decor of een LED-wall. De camera ziet daar "
                 "niemand, hoe goed de lens ook is.", None),
@@ -271,7 +276,7 @@ TEXTS = {
     "col_hv": ("H x V", None),
     "col_pos": ("Positie X / Y / Z (m)", None),
     "col_pantilt": ("Pan / Tilt", None),
-    "col_cover": ("Goed", None),
+    "col_cover": ("Dekking", None),
     "col_pxm": ("Px/m min–max", None),
     "col_person": ("Persoon 1,80 m", None),
     "range_px": ("%s – %s px", None),
@@ -375,6 +380,10 @@ def version_tuple(v):
 
 DXF_KEEP_TYPES = {"INSERT", "LINE", "LWPOLYLINE", "ARC", "CIRCLE", "POLYLINE",
                   "VERTEX", "SEQEND", "3DFACE"}
+DXF_SOLID_TYPES = {"3DSOLID", "BODY", "REGION", "SURFACE", "PLANESURFACE", "EXTRUDEDSURFACE", "LOFTEDSURFACE",
+                   "REVOLVEDSURFACE", "SWEPTSURFACE"}        # vorm staat als binaire ACIS-data achteraan de DXF
+DXF_KEEP_TYPES |= DXF_SOLID_TYPES
+DXF_SOLID_CODES = {"5", "8", "67"}
 DXF_KEEP_CODES = {"2", "8", "10", "20", "30", "11", "21", "31", "12", "22", "32",
                   "13", "23", "33", "38", "40", "41", "42", "43", "50", "51",
                   "67", "70", "71", "72", "73", "74", "210", "220", "230"}
@@ -395,6 +404,7 @@ class DxfData:
         self.insunits = None
         self.blocks = {}      # naam -> (basispunt, [entiteiten])
         self.model = []       # entiteiten in model space
+        self.solids = {}      # handle -> binaire ACIS-data (SAB) van een 3D-solid
         self.path = ""
 
 
@@ -413,7 +423,19 @@ def dxf_read(path, progress=None):
     header_var = None
     cur_block = None          # [naam, [bx, by, bz], ents]
     ent = None                # [type, [(code, waarde), ...]] of None (overslaan)
+    keep_solid = DXF_SOLID_CODES
+    sab = None                # [handle, [hex, ...]] van de solid-data die nu gelezen wordt
     count = 0
+
+    def sab_done():
+        if sab is not None and sab[0] and sab[1]:
+            try:
+                raw = bytes.fromhex("".join(sab[1]))
+            except ValueError:
+                return
+            if raw[:4] in (b"ASM ", b"ACIS"):
+                data.solids[sab[0]] = raw
+
     with open(path, "r", encoding="cp1252", errors="replace") as fh:
         for code_line, val_line in zip(fh, fh):
             code = code_line.strip()
@@ -421,6 +443,12 @@ def dxf_read(path, progress=None):
                 if ent is not None:
                     if code in keep_codes:
                         ent[1].append((code, val_line.rstrip("\r\n")))
+                    continue
+                if sab is not None:
+                    if code == "310":
+                        sab[1].append(val_line.strip())
+                    elif code == "320":
+                        sab[0] = val_line.strip()
                     continue
                 if pending is None:
                     continue
@@ -475,6 +503,7 @@ def dxf_read(path, progress=None):
                 pending = None
                 if cur_block is not None and val in keep_types:
                     ent = (val, [])
+                    keep_codes = keep_solid if val in DXF_SOLID_TYPES else DXF_KEEP_CODES
                     cur_block[2].append(ent)
                 else:
                     ent = None
@@ -486,9 +515,18 @@ def dxf_read(path, progress=None):
                     continue
                 if val in keep_types:
                     ent = (val, [])
+                    keep_codes = keep_solid if val in DXF_SOLID_TYPES else DXF_KEEP_CODES
                     model.append(ent)
                 else:
                     ent = None
+                continue
+            if section == "ACDSDATA":
+                sab_done()
+                sab = None
+                if val == "ACDSRECORD":
+                    sab = [None, []]
+                elif val == "ENDSEC":
+                    section = None
                 continue
             ent = None
             if val == "SECTION":
@@ -568,6 +606,549 @@ class FlatGeometry:
         self.seg_g = []
         self.tri_g = []
         self.groups = []          # gid -> (laag, (bloknaam, ...))
+        self.solid_n = 0          # 3D-solids in de tekening
+        self.solid_bad = {}       # groep -> aantal solids dat niet (helemaal) gelezen is
+
+
+# ---------------------------------------------------------------------------
+#  3D-SOLIDS (v0.036): de vorm staat als binaire ACIS-data (SAB) in de DXF. Alleen lezen wat nodig is om er
+#  driehoeken van te maken: vlakken, randen, hoekpunten en de verplaatsing van het geheel.
+# ---------------------------------------------------------------------------
+
+SOLID_MIN_FACE = 0.10      # m; kleinere vlakjes (boutgaten, koppelingen) overslaan
+SOLID_MIN_WIDTH = 0.06     # m; smallere vlakken (kokers, randen van platen) overslaan
+SOLID_SKIP = 0.25          # m; kleinere voorwerpen (koppelingen, magneten) helemaal overslaan
+SOLID_BOX = 1.5            # m; kleinere voorwerpen met veel details (lampen, led-panelen) worden een doos
+SOLID_BOX_TRIS = 60        # vanaf zoveel driehoeken
+SOLID_MIN_RADIUS = 0.10    # m; dunnere buizen overslaan: steigerwerk zou miljoenen vlakken geven
+
+
+class SolidError(ValueError):
+    pass
+
+
+def sab_records(b):
+    """SAB -> ([(naam, [(soort, waarde), ...]), ...], gedeelde krommen).
+    soort: p = verwijzing, i = getal, d = kommagetal, v = punt/richting, b = ja/nee, t = tekst."""
+    unpack = struct.unpack_from
+    wide = b[:15] == b"ASM BinaryFile8"          # 8 bytes per getal/verwijzing in plaats van 4
+    isz, ifm = (8, "<q") if wide else (4, "<i")
+    i = 15 + 4 * isz
+    n = len(b)
+    for _ in range(3):                           # programma, versie, datum
+        i += 2 + b[i + 1]
+    i += 27                                      # schaal en toleranties
+    recs = []
+    subs = []                                    # gedeelde krommen/vlakken: [recordnummer, eerste waarde, naamdeel]
+    cur = []
+    name = []
+    opened = False
+    while i < n:
+        t = b[i]
+        i += 1
+        if t == 12:
+            cur.append(("p", unpack(ifm, b, i)[0]))
+            i += isz
+        elif t == 6:
+            cur.append(("d", unpack("<d", b, i)[0]))
+            i += 8
+        elif t == 4 or t == 21:
+            cur.append(("i", unpack(ifm, b, i)[0]))
+            i += isz
+        elif t == 10 or t == 11:
+            cur.append(("b", t == 10))
+        elif t == 13 or t == 14:
+            ln = b[i]
+            part = b[i + 1:i + 1 + ln].decode("latin-1")
+            if opened:
+                if part != "ref":
+                    subs.append((len(recs), len(cur), len(name)))
+                opened = False
+            name.append(part)
+            i += 1 + ln
+            if part.startswith("End-of"):
+                break
+        elif t == 17:
+            recs.append(("-".join(name), cur, name))
+            cur = []
+            name = []
+        elif t == 19 or t == 20:
+            cur.append(("v", unpack("<3d", b, i)))
+            i += 24
+        elif t == 15:
+            opened = True
+        elif t == 16:
+            opened = False
+        elif t == 7:
+            i += 1 + b[i]
+        elif t == 8:
+            i += 2 + unpack("<H", b, i)[0]
+        elif t == 9 or t == 18:
+            ln = unpack("<I", b, i)[0]
+            cur.append(("t", b[i + 4:i + 4 + ln]))
+            i += 4 + ln
+        elif t == 2:
+            i += 1
+        elif t == 3:
+            i += 2
+        elif t == 5:
+            i += 4
+        elif t == 22:
+            i += 16
+        elif t == 23:
+            i += 8
+        else:
+            raise SolidError("onbekend onderdeel %d" % t)
+    return recs, subs
+
+
+def _bspline_points(deg, knots, ctrl, rational, t0, t1, n):
+    """n + 1 punten van een B-spline tussen t0 en t1 (De Boor)."""
+    out = []
+    last = len(ctrl) - 1
+    for s in range(n + 1):
+        t = min(max(t0 + (t1 - t0) * s / n, knots[deg]), knots[last + 1])
+        k = deg
+        while k < last and t >= knots[k + 1]:
+            k += 1
+        d = [ctrl[j + k - deg] for j in range(deg + 1)]
+        for r in range(1, deg + 1):
+            for j in range(deg, r - 1, -1):
+                lo, hi = knots[j + k - deg], knots[j + 1 + k - r]
+                a = (t - lo) / (hi - lo) if hi > lo else 0.0
+                d[j] = tuple((1.0 - a) * u + a * v for u, v in zip(d[j - 1], d[j]))
+        p = d[deg]
+        out.append((p[0] / p[3], p[1] / p[3], p[2] / p[3]) if rational else p)
+    return out
+
+
+def _dist2(a, b):
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
+
+
+class SolidReader:
+    """Eén 3D-solid: van SAB naar punten en driehoeken (in tekeningeenheden)."""
+
+    def __init__(self, raw, scale):
+        self.recs, self.subs = sab_records(raw)
+        self.scale = scale                       # tekeningeenheid -> meter
+        self.eps = 0.001 / scale                 # 1 mm
+        self.kind = ["surface" if ("-surface" in r[0]) else "curve" if "-curve" in r[0] and "coedge" not in r[0]
+                     else r[2][-1] if r[2] and r[2][-1] in ("vertex", "edge", "point", "loop", "face", "coedge") else
+                     "coedge" if "coedge" in r[2] else r[0] for r in self.recs]
+        self.edges = {}
+        self.points = []
+        self.index = {}
+        self.tris = []
+        self.missed = 0                          # vlakke delen die niet gelukt zijn
+
+    def ptr(self, k, kind):
+        kinds = self.kind
+        n = len(kinds)
+        return [v for q, v in self.recs[k][1] if q == "p" and 0 <= v < n and kinds[v] == kind]
+
+    def vertex(self, k):
+        pt = self.ptr(k, "point")
+        for q, v in self.recs[pt[0]][1]:
+            if q == "v":
+                return v
+        raise SolidError("hoekpunt zonder plaats")
+
+    def steps(self, radius, span):
+        """Aantal lijnstukken voor een boog: dunne buizen grof, grote rondingen fijn."""
+        r = radius * self.scale
+        per = 6 if r < 0.1 else 12 if r < 0.5 else 32 if r < 5.0 else 64
+        return max(1, int(math.ceil(per * abs(span) / (2.0 * math.pi) - 1e-6)))
+
+    def curve(self, k, t0, t1):
+        """Punten op kromme k van t0 naar t1, of None als deze soort niet te lezen is."""
+        name, args, parts = self.recs[k]
+        if name.startswith("ellipse"):
+            c, nrm, maj = [v for q, v in args if q == "v"][:3]
+            ratio = next(v for q, v in args if q == "d")
+            r = math.sqrt(maj[0] ** 2 + maj[1] ** 2 + maj[2] ** 2)
+            mnr = ((nrm[1] * maj[2] - nrm[2] * maj[1]) * ratio, (nrm[2] * maj[0] - nrm[0] * maj[2]) * ratio,
+                   (nrm[0] * maj[1] - nrm[1] * maj[0]) * ratio)
+            n = self.steps(r, t1 - t0)
+            out = []
+            for s in range(n + 1):
+                a = t0 + (t1 - t0) * s / n
+                ca, sa = math.cos(a), math.sin(a)
+                out.append((c[0] + ca * maj[0] + sa * mnr[0], c[1] + ca * maj[1] + sa * mnr[1],
+                            c[2] + ca * maj[2] + sa * mnr[2]))
+            return out
+        if not name.startswith("intcurve"):
+            return None
+        first = 0
+        if len(parts) > 2 and parts[2] == "ref":      # verwijst naar een kromme die al eerder in het bestand staat
+            ref = next((v for q, v in args[1:] if q == "i" and v >= 0), -1)
+            if not 0 <= ref < len(self.subs):
+                return None
+            rk, first, np = self.subs[ref]
+            _n, args, parts = self.recs[rk]
+            parts = parts[np:]
+        else:
+            first = next((j for j, (q, _v) in enumerate(args) if q == "b"), 2) + 1
+            parts = parts[2:]
+        form = next((p for p in parts if p in ("nubs", "nurbs")), None)
+        if form is None:
+            return None
+        a = args[first:]
+        if len(a) < 6 or [q for q, _v in a[:5]] != ["i"] * 5:
+            return None
+        deg, nk = a[2][1], a[4][1]
+        if not 1 <= deg <= 9 or not 2 <= nk <= 5000:
+            return None
+        knots = []
+        for j in range(nk):
+            knots.extend([a[5 + 2 * j][1]] * a[6 + 2 * j][1])
+        knots = [knots[0]] + knots + [knots[-1]]
+        nc = len(knots) - deg - 1
+        dim = 4 if form == "nurbs" else 3
+        vals = a[5 + 2 * nk:5 + 2 * nk + nc * dim]
+        if nc <= deg or len(vals) < nc * dim or any(q != "d" for q, _v in vals):
+            return None
+        vals = [v for _q, v in vals]
+        ctrl = [tuple(vals[j * dim:j * dim + dim]) for j in range(nc)]
+        if dim == 4:
+            ctrl = [(x * w, y * w, z * w, w) for x, y, z, w in ctrl]
+        if deg == 1 and nc == 2:
+            n = 1
+        else:
+            ln = math.sqrt(sum(_dist2([c / (p[3] if dim == 4 else 1.0) for c in p[:3]],
+                                      [c / (q[3] if dim == 4 else 1.0) for c in q[:3]])
+                               for p, q in zip(ctrl, ctrl[1:]))) * self.scale
+            n = 6 if ln < 0.3 else min(64, max(12, 2 * (nk - 1)))
+        return _bspline_points(deg, knots, ctrl, dim == 4, t0, t1, n)
+
+    def edge(self, k):
+        """Punten van rand k, van begin- naar eindpunt."""
+        got = self.edges.get(k)
+        if got is not None:
+            return got
+        vs = self.ptr(k, "vertex")
+        if not vs:
+            raise SolidError("rand zonder hoekpunten")
+        p0 = self.vertex(vs[0])
+        p1 = self.vertex(vs[-1])
+        out = [p0, p1]
+        cv = self.ptr(k, "curve")
+        ts = [v for q, v in self.recs[k][1] if q == "d"][:2]
+        if cv and len(ts) == 2 and not self.recs[cv[0]][0].startswith("straight"):
+            lim = max(self.eps * 4.0, 1e-6) ** 2
+            pts = None
+            for sg in (1.0, -1.0):                    # kromme kan omgekeerd doorlopen worden
+                c = self.curve(cv[0], sg * ts[0], sg * ts[1])
+                if c is None:
+                    break
+                if _dist2(c[0], p0) <= lim and _dist2(c[-1], p1) <= lim:
+                    pts = c
+                    break
+            if pts is not None:
+                out = [p0] + pts[1:-1] + [p1]
+        self.edges[k] = out
+        return out
+
+    def loops(self, face):
+        """Randen per gat/omtrek van een vlak: [[rand (puntenlijst), ...], ...]."""
+        out = []
+        lp = self.ptr(face, "loop")
+        seen = set()
+        while lp and lp[0] not in seen:
+            k = lp[0]
+            seen.add(k)
+            ce = self.ptr(k, "coedge")
+            edges = []
+            c = ce[0] if ce else None
+            done = set()
+            while c is not None and c not in done:
+                done.add(c)
+                ed = self.ptr(c, "edge")
+                if ed:
+                    pts = self.edge(ed[0])
+                    rev = next((v for q, v in self.recs[c][1] if q == "b"), False)
+                    edges.append(pts[::-1] if rev else pts)
+                nxt = self.recs[c][1][3]
+                c = nxt[1] if nxt[0] == "p" and 0 <= nxt[1] < len(self.kind) and self.kind[nxt[1]] == "coedge" else None
+            if edges:
+                out.append(edges)
+            lp = self.ptr(k, "loop")
+        return out
+
+    def ring(self, edges):
+        """Randen achter elkaar -> gesloten puntenlijst (zonder dubbele punten), of None als hij niet sluit."""
+        lim = (self.eps * 4.0) ** 2
+        out = []
+        for pts in edges:
+            if out and _dist2(out[-1], pts[0]) > lim:
+                if _dist2(out[-1], pts[-1]) > lim:
+                    return None
+                pts = pts[::-1]
+            for p in pts:
+                if not out or _dist2(out[-1], p) > 1e-12:
+                    out.append(p)
+        if len(out) > 1:
+            if _dist2(out[0], out[-1]) > lim:
+                return None
+            out.pop()
+        return out
+
+    def add(self, a, b, c):
+        if a is b or b is c or a is c:
+            return
+        idx = []
+        for p in (a, b, c):
+            k = self.index.get(p)
+            if k is None:
+                k = self.index[p] = len(self.points)
+                self.points.append(p)
+            idx.append(k)
+        if idx[0] != idx[1] and idx[1] != idx[2] and idx[0] != idx[2]:
+            self.tris.append(tuple(idx))
+
+    def flat(self, rings, surface):
+        """Vlakke omtrek met gaten -> driehoeken. False als de punten niet in één vlak liggen."""
+        big = max(rings, key=len)
+        nx = ny = nz = 0.0
+        for (ax, ay, az), (bx, by, bz) in zip(big, big[1:] + big[:1]):     # Newell: normaal van een willekeurige veelhoek
+            nx += (ay - by) * (az + bz)
+            ny += (az - bz) * (ax + bx)
+            nz += (ax - bx) * (ay + by)
+        ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if ln < 1e-9:
+            return False
+        nx, ny, nz = nx / ln, ny / ln, nz / ln
+        o = big[0]
+        if not surface.startswith("plane"):
+            for r in rings:
+                for p in r:
+                    if abs((p[0] - o[0]) * nx + (p[1] - o[1]) * ny + (p[2] - o[2]) * nz) > self.eps:
+                        return False
+        drop = 0 if abs(nx) >= max(abs(ny), abs(nz)) else 1 if abs(ny) >= abs(nz) else 2
+        i, j = ((1, 2), (0, 2), (0, 1))[drop]
+        polys = [[(p[i], p[j], p) for p in r] for r in rings if len(r) >= 3]
+        if not polys:
+            return False
+        around = sum(math.sqrt(_dist2(p, q)) for p, q in zip(big, big[1:] + big[:1]))
+        if ln / max(around, 1e-9) < SOLID_MIN_WIDTH / self.scale:      # ln = 2 x oppervlak; / omtrek = breedte
+            return True
+        for a, b, c in polygon_triangles(polys):
+            self.add(a[2], b[2], c[2])
+        return True
+
+    def strip(self, a, b):
+        """Vlak tussen twee randen (puntenlijsten in dezelfde richting)."""
+        i = j = 0
+        na, nb = len(a) - 1, len(b) - 1
+        while i < na or j < nb:
+            if j >= nb or (i < na and (i + 1) * nb <= (j + 1) * na):
+                self.add(a[i], a[i + 1], b[j])
+                i += 1
+            else:
+                self.add(a[i], b[j + 1], b[j])
+                j += 1
+
+    def curved(self, loops, rings, surface):
+        """Gebogen vlak benaderen: tussen twee randen, of vanuit het midden van de omtrek."""
+        if len(rings) >= 2:
+            a, b = sorted(rings, key=len)[-2:]
+            k = min(range(len(b)), key=lambda q: _dist2(a[0], b[q]))
+            b = b[k:] + b[:k]
+            q = len(b) // 4 or 1
+            pa = a[len(a) // 4 or 1 if len(a) > 1 else 0]
+            if _dist2(pa, b[-q]) < _dist2(pa, b[q % len(b)]):
+                b = [b[0]] + b[1:][::-1]
+            self.strip(a + a[:1], b + b[:1])
+            return
+        edges = [e for e in loops[0] if len(e) > 1 and any(_dist2(e[0], p) > 1e-12 for p in e[1:])]
+        if len(edges) == 4:
+            k = 0 if len(edges[0]) + len(edges[2]) >= len(edges[1]) + len(edges[3]) else 1
+            self.strip(edges[k], edges[k + 2][::-1])
+            return
+        r = rings[0]
+        mid = (sum(p[0] for p in r) / len(r), sum(p[1] for p in r) / len(r), sum(p[2] for p in r) / len(r))
+        for a, b in zip(r, r[1:] + r[:1]):
+            self.add(a, b, mid)
+
+    def thin(self, k, surface):
+        """Dunne buis of kleine afronding?"""
+        args = self.recs[k][1]
+        if surface.startswith("cone"):
+            maj = [v for q, v in args if q == "v"][2]
+            r = math.sqrt(maj[0] ** 2 + maj[1] ** 2 + maj[2] ** 2)
+        else:
+            r = [abs(v) for q, v in args if q == "d"][1]
+        return r * self.scale < SOLID_MIN_RADIUS
+
+    def sphere(self, k):
+        args = self.recs[k][1]
+        c = next(v for q, v in args if q == "v")
+        r = abs(next(v for q, v in args if q == "d"))
+        if r * self.scale < SOLID_MIN_RADIUS:
+            return
+        rows = []
+        for a in range(5):
+            la = math.pi * (a / 4.0 - 0.5)
+            rows.append([(c[0] + r * math.cos(la) * math.cos(q * math.pi / 4), c[1] + r * math.cos(la) *
+                          math.sin(q * math.pi / 4), c[2] + r * math.sin(la)) for q in range(9)])
+        for a, b in zip(rows, rows[1:]):
+            self.strip(a, b)
+
+    def transform(self):
+        for k, (name, args, _parts) in enumerate(self.recs):
+            if name == "body":
+                for v in self.ptr(k, "transform"):
+                    raw = next((x for q, x in self.recs[v][1] if q == "t"), None)
+                    if raw is not None:
+                        m = [float(x) for x in raw.split()[:13]]
+                    else:
+                        m = [x for q, y in self.recs[v][1] if q in "dv" for x in (y if q == "v" else (y,))][:13]
+                    if len(m) == 13:
+                        return m
+        return None
+
+    def simplify(self):
+        """Kleine voorwerpen: weglaten of een doos ervan maken. Zo blijft een zaal vol lampen klein genoeg."""
+        if not self.points:
+            return
+        lo = [min(p[a] for p in self.points) for a in (0, 1, 2)]
+        hi = [max(p[a] for p in self.points) for a in (0, 1, 2)]
+        size = max(h - v for v, h in zip(lo, hi)) * self.scale
+        if size < SOLID_SKIP:
+            self.points, self.tris = [], []
+        elif size < SOLID_BOX and len(self.tris) > SOLID_BOX_TRIS:
+            self.points = [((lo, hi)[k & 1][0], (lo, hi)[k >> 1 & 1][1], (lo, hi)[k >> 2][2]) for k in range(8)]
+            self.tris = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
+                         (2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+
+    def mesh(self):
+        faces = 0
+        small = SOLID_MIN_FACE / self.scale
+        for k, kind in enumerate(self.kind):
+            if kind != "face":
+                continue
+            faces += 1
+            su = self.ptr(k, "surface")
+            surface = self.recs[su[0]][0] if su else ""
+            try:
+                loops = self.loops(k)
+                if not loops:
+                    if surface.startswith("sphere"):
+                        self.sphere(su[0])
+                    continue
+                rings = [self.ring(e) for e in loops]
+                pts = [p for e in loops for ed in e for p in ed]
+                if max(max(p[a] for p in pts) - min(p[a] for p in pts) for a in (0, 1, 2)) < small:
+                    continue
+                if None in rings:
+                    raise SolidError("rand niet gesloten")
+                rings = [r for r in rings if len(r) >= 2]
+                if not rings:
+                    continue
+                if surface.startswith(("plane", "spline")) or not surface:
+                    if self.flat(rings, surface):
+                        continue
+                    if surface.startswith("plane"):
+                        if max(len(r) for r in rings) >= 3:
+                            raise SolidError("vlak zonder oppervlak")
+                        continue
+                if surface.startswith(("cone", "torus")) and self.thin(su[0], surface):
+                    continue
+                self.curved(loops, rings, surface)
+            except (SolidError, IndexError, StopIteration, ValueError, ZeroDivisionError, OverflowError):
+                self.missed += 1
+        self.simplify()
+        m = self.transform()
+        pts = self.points
+        if m is not None:
+            s = m[12]
+            pts = [((x * m[0] + y * m[3] + z * m[6]) * s + m[9], (x * m[1] + y * m[4] + z * m[7]) * s + m[10],
+                    (x * m[2] + y * m[5] + z * m[8]) * s + m[11]) for x, y, z in pts]
+        return pts, self.tris, faces > 0 and self.missed == 0
+
+
+def solid_mesh(raw, scale):
+    """Binaire data van één 3D-solid -> (punten, driehoeken als indexen, helemaal gelezen)."""
+    if not raw:
+        return [], [], False
+    try:
+        return SolidReader(raw, scale).mesh()
+    except (SolidError, struct.error, IndexError, StopIteration, ValueError, ZeroDivisionError, OverflowError):
+        return [], [], False
+
+
+def polygon_triangles(polys):
+    """Veelhoek met gaten -> driehoeken. polys: lijsten van (x, y, ...); de grootste is de omtrek, de rest gaten."""
+    def area(r):
+        return sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(r, r[1:] + r[:1])) / 2.0
+    order = sorted(polys, key=lambda r: abs(area(r)), reverse=True)
+    out = order[0] if area(order[0]) > 0 else order[0][::-1]
+    holes = [h if area(h) < 0 else h[::-1] for h in order[1:]]
+
+    def crosses(p, q, ring):
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            if a is p or a is q or b is p or b is q:
+                continue
+            d1 = (q[0] - p[0]) * (a[1] - p[1]) - (q[1] - p[1]) * (a[0] - p[0])
+            d2 = (q[0] - p[0]) * (b[1] - p[1]) - (q[1] - p[1]) * (b[0] - p[0])
+            d3 = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+            d4 = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])
+            if ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)):
+                return True
+        return False
+    holes.sort(key=lambda h: max(p[0] for p in h), reverse=True)
+    for n, h in enumerate(holes):                    # gat met een snede aan de omtrek vastmaken
+        k = max(range(len(h)), key=lambda q: h[q][0])
+        hp = h[k]
+        best = None
+        for j in sorted(range(len(out)), key=lambda q: (out[q][0] - hp[0]) ** 2 + (out[q][1] - hp[1]) ** 2):
+            if not crosses(hp, out[j], out) and not any(crosses(hp, out[j], g) for g in holes[n:]):
+                best = j
+                break
+        if best is None:
+            continue
+        out = out[:best + 1] + h[k:] + h[:k + 1] + out[best:]
+    n = len(out)
+    if n < 3:
+        return []
+
+    def turn(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    turns = [turn(out[j - 1], out[j], out[(j + 1) % n]) for j in range(n)]
+    if len(polys) == 1 and min(turns) >= -1e-9 and n <= 4:
+        return [(out[0], out[j], out[j + 1]) for j in range(1, n - 1)]
+    res = []
+    idx = list(range(n))
+    j = 0
+    stuck = 0
+    while len(idx) > 3:
+        m = len(idx)
+        j %= m
+        a, b, c = out[idx[j - 1]], out[idx[j]], out[idx[(j + 1) % m]]
+        t = turn(a, b, c)
+        ear = t > 0.0
+        if ear:
+            x0, x1 = min(a[0], b[0], c[0]), max(a[0], b[0], c[0])
+            y0, y1 = min(a[1], b[1], c[1]), max(a[1], b[1], c[1])
+            for q in idx:
+                p = out[q]
+                if x0 <= p[0] <= x1 and y0 <= p[1] <= y1 and p[:2] != a[:2] and p[:2] != b[:2] and p[:2] != c[:2]:
+                    if turn(a, b, p) >= 0 and turn(b, c, p) >= 0 and turn(c, a, p) >= 0:
+                        ear = False
+                        break
+        if ear or abs(t) < 1e-12 or stuck > m:       # punt op een rechte lijn: weglaten; vastgelopen: toch door
+            if t > 0.0:
+                res.append((a, b, c))
+            idx.pop(j)
+            stuck = 0
+            j -= 1 if j else 0
+        else:
+            j += 1
+            stuck += 1
+    a, b, c = (out[q] for q in idx)
+    if turn(a, b, c) > 0:
+        res.append((a, b, c))
+    return res
 
 
 def dxf_flatten(data, unit_scale):
@@ -582,6 +1163,8 @@ def dxf_flatten(data, unit_scale):
     blocks = data.blocks
     root = _m_ident()
     root[0][0] = root[1][1] = root[2][2] = unit_scale
+    solids = {}               # (handle, schaal) -> (punten, driehoeken, gelezen): elke solid één keer ontleden
+    handles = set()
 
     def gid_of(layer, path):
         key = (layer, path)
@@ -735,6 +1318,23 @@ def dxf_flatten(data, unit_scale):
                     if (flags & 1) and len(pts) > 2:
                         segs.append((pts[-1], pts[0]))
                 continue
+            if etype in DXF_SOLID_TYPES:
+                h = d.get("5", "").strip()
+                # echte maat: een blok kan in centimeters getekend zijn en 10 x vergroot in de tekening staan
+                f = max(math.sqrt(m[0][c] ** 2 + m[1][c] ** 2 + m[2][c] ** 2) for c in (0, 1, 2))
+                key = (h, float("%.3g" % f))
+                sol = solids.get(key)
+                if sol is None:
+                    sol = solids[key] = solid_mesh(data.solids.get(h), key[1] or unit_scale)
+                    new = h not in handles
+                    handles.add(h)
+                    if new and not sol[2]:
+                        geo.solid_bad[g] = geo.solid_bad.get(g, 0) + 1
+                if sol[1]:
+                    pts = [_xf(m, x, y, z) for x, y, z in sol[0]]
+                    tris.extend([(pts[a], pts[b], pts[c]) for a, b, c in sol[1]])
+                k += 1
+                continue
             if etype == "3DFACE":
                 ps = [_xf(m, _num(d.get("1%d" % q)), _num(d.get("2%d" % q)), _num(d.get("3%d" % q)))
                       for q in range(4)]
@@ -750,6 +1350,7 @@ def dxf_flatten(data, unit_scale):
             tri_g.extend([g] * (len(tris) - len(tri_g)))
 
     walk(data.model, root, 0, None, ())
+    geo.solid_n = len(handles)
     return geo
 
 
@@ -988,6 +1589,8 @@ def geometry_index(geo):
 
 
 CONTOUR_ANGLE = 30.0       # graden; knik tussen vlakken vanaf deze hoek wordt een contourlijn
+UNDER_DECK = 0.10          # m; zoveel onder het dek ligt een lijn eronder
+CONTOUR_MANY = 15000       # zoveel contourlijnen bij speelvlak en obstakels: dan alleen de lange
 CONTOUR_MIN_LEN = 0.5      # m; kortere contourranden (details van armaturen) alleen bij speelvlak en obstakels
 
 
@@ -1117,10 +1720,28 @@ def _heightmap(tris, x0, y0, nx, ny, zmax, mode="max", base=None, wide_only=True
         i1 = min(nx - 1, int((max(txs) - x0) / res))
         j0 = max(0, int((min(tys) - y0) / res))
         j1 = min(ny - 1, int((max(tys) - y0) / res))
+        a1, a2 = (p2[1] - p3[1]) / den, (p3[1] - p1[1]) / den        # l1, l2 en l3 langs een rij: a * cx + b
+        wide = i1 - i0 > 6
         for j in range(j0, j1 + 1):
             cy = y0 + (j + 0.5) * res
             row = hm[j]
-            for i in range(i0, i1 + 1):
+            k0, k1 = i0, i1
+            if wide:                             # v0.036: alleen het stuk van de rij dat in de driehoek ligt (plus 1 cel speling)
+                b1 = (p3[0] - p2[0]) * (cy - p3[1]) / den - a1 * p3[0]
+                b2 = (p1[0] - p3[0]) * (cy - p3[1]) / den - a2 * p3[0]
+                lo, hi = -1e30, 1e30
+                for a, b in ((a1, b1), (a2, b2), (-a1 - a2, 1.0 - b1 - b2)):
+                    if a > 1e-9:
+                        lo = max(lo, -b / a)
+                    elif a < -1e-9:
+                        hi = min(hi, -b / a)
+                    elif b < -1e-3:
+                        hi = -1e30
+                if hi < lo - res:
+                    continue
+                k0 = max(i0, int((lo - x0) / res) - 2)
+                k1 = min(i1, int((hi - x0) / res) + 2)
+            for i in range(k0, k1 + 1):
                 cx = x0 + (i + 0.5) * res
                 l1 = ((p2[1] - p3[1]) * (cx - p3[0]) + (p3[0] - p2[0]) * (cy - p3[1])) / den
                 l2 = ((p3[1] - p1[1]) * (cx - p3[0]) + (p1[0] - p3[0]) * (cy - p3[1])) / den
@@ -1187,6 +1808,28 @@ def stage_prep(geo, contours=None, keep_s=None, keep_t=None, hz=None, gstat=None
     return {"ext": ext, "keep_s": keep_s, "keep_t": keep_t, "contours": contours, "counts": counts,
             "dropped": list(keep_s).count(False) + list(keep_t).count(False), "hz": hz, "gstat": gstat,
             "preview": layer_previews(geo, keep_s, contours)}
+
+
+FLOOR_MIN_AREA = 5.0       # m²; zoveel vlak moet er minstens liggen voordat een hoogte als laagste vloer telt
+
+
+def lowest_floor(tris_h, zmin):
+    """Laagste hoogte waar echt vloer ligt (minstens FLOOR_MIN_AREA). Een los voorwerp ver onder de vloer telt niet mee:
+    anders zou de hoogste vloer te laag uitkomen en het podium wegvallen (v0.036). zmin: laagste punt van alles."""
+    if zmin is None:
+        return None
+    area = {}
+    for (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) in tris_h:
+        k = int(math.floor(min(z1, z2, z3) * 4.0))
+        area[k] = area.get(k, 0.0) + abs((x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)) / 2.0
+    ks = [k for k, a in area.items() if a >= FLOOR_MIN_AREA]
+    if not ks:
+        return zmin
+    k = min(ks)
+    if zmin >= (k - 1) / 4.0:                    # niets ver eronder: gewoon het laagste punt
+        return zmin
+    return max(zmin, min(min(t[0][2], t[1][2], t[2][2]) for t in tris_h
+                         if int(math.floor(min(t[0][2], t[1][2], t[2][2]) * 4.0)) == k))
 
 
 def tri_flags(tris):
@@ -1264,6 +1907,8 @@ def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_bloc
     chosen_floor = bool(st.floor_layers or st.floor_blocks)
     is_floor = obstacle_groups(geo.groups, st.floor_layers, st.floor_blocks) if chosen_floor else None
     st.contour_count = len(contours)
+    # heel veel contourlijnen (steigerwerk als 3D-solids): de korte weglaten, ook bij het speelvlak en obstakels (v0.036)
+    many = sum(1 for _sg, g in contours if is_obst[g] or (is_floor is not None and is_floor[g])) > CONTOUR_MANY
     lim2 = CONTOUR_MIN_LEN * CONTOUR_MIN_LEN
 
     def long_enough(sg):
@@ -1273,14 +1918,15 @@ def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_bloc
     # hoofdlijnen (speelvlak) en context (zaal, rig, decor): context wordt lichter getekend
     segs = []
     ctx_segs = []
+    floor_con = []                     # contourlijnen van het speelvlak zelf
     for sg, g, k in zip(geo.segs, geo.seg_g, keep_s):
         if k and not is_obst[g]:
             (segs if is_floor is None or is_floor[g] else ctx_segs).append(sg)
     for sg, g in contours:
         if is_obst[g]:
             continue
-        if is_floor is not None and is_floor[g]:
-            segs.append(sg)
+        if is_floor is not None and is_floor[g] and (not many or long_enough(sg)):
+            floor_con.append(sg)
         elif long_enough(sg):
             (segs if is_floor is None else ctx_segs).append(sg)
     hz = pre["hz"]
@@ -1292,7 +1938,7 @@ def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_bloc
     floor_h = tris_h if is_floor is None else [t for t, g, k, h in zip(geo.tris, geo.tri_g, keep_t, hz)
                                                if k and h and not is_obst[g] and is_floor[g]]
     obst_segs = [sg for sg, g, k in zip(geo.segs, geo.seg_g, keep_s) if k and is_obst[g]]
-    obst_segs += [sg for sg, g in contours if is_obst[g]]
+    obst_segs += [sg for sg, g in contours if is_obst[g] and (not many or long_enough(sg))]
     st.obst_tris = [t for t, g, k in zip(geo.tris, geo.tri_g, keep_t) if k and is_obst[g]]
     # --- lijnen voor plattegrond (2D) en camerabeeld (3D), ontdubbeld ---
     seen2 = set()
@@ -1326,7 +1972,8 @@ def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_bloc
     st.hm_ny = max(1, int(math.ceil((y1 - y0) / HEIGHTMAP_RES)) + 1)
     res = HEIGHTMAP_RES
     zs_all = []
-    zfloor_max = (zmin_t + MAX_FLOOR_HEIGHT) if (tris and zmin_t is not None) else 0.0
+    zlow = lowest_floor(tris_h, zmin_t)
+    zfloor_max = (zlow + MAX_FLOOR_HEIGHT) if (tris and zlow is not None) else 0.0
     st.floor_max = floor_max
     st.auto_floor_max = zfloor_max
     # vloerkaart van álle geometrie (voor getekende heatmap-gebieden) en van het gekozen speelvlak;
@@ -1344,6 +1991,15 @@ def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_bloc
             hm = [[None] * st.hm_nx for _ in range(st.hm_ny)]
     st.hm_all = hm_all
     st.hm = hm
+    # contourlijnen van het speelvlak: wat onder het dek zit (balken, steigerwerk) niet tekenen: dat zou de
+    # heatmap en de punten in het camerabeeld onleesbaar maken (v0.036)
+    top = []
+    for sg in floor_con:
+        (ax, ay, az), (bx, by, bz) = sg
+        z = st.height_at((ax + bx) / 2.0, (ay + by) / 2.0)
+        if z is None or (az + bz) / 2.0 > z - UNDER_DECK:
+            top.append(sg)
+    _dedup_lines(st.plan_segs, st.segs3d, top, seen2, seen3)
     # voor 'onderste vloer' van gebieden: horizontale vlakken bewaren, kaart pas maken als het nodig is
     st.hz_tris = tris_h + [t for t, g, k, h in zip(geo.tris, geo.tri_g, keep_t, hz) if k and h and is_obst[g]]
     # heatmap-geometrie (podium, tribune) blokkeert ook het zicht
@@ -1416,7 +2072,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.035"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.036"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -1683,6 +2339,33 @@ def split_text(split):
 def good_text(split):
     """Alleen het deel goed, voor de cameralijst en de tabellen."""
     return next((t for n, _v, t, _c in split_parts(split) if n == QUALITY_STYLE[0][0].lower()), "0 %")
+
+
+MISS_MIN = 5.0               # %; mist een lens meer dan dit van de tracking area, dan staat dat voorop (v0.036)
+SPLIT_NEAR = 5.0             # %-punt; lenzen die zo dicht bij de meeste bruikbare dekking zitten doen mee voor 'beste'
+
+
+def miss_text(split, hall=False):
+    """'mist 30 %' als deze camera meer dan MISS_MIN van de tracking area niet ziet (niet in beeld of geblokkeerd), anders
+    leeg. hall = een hele zaal zonder tracking area: dan zegt het niets, want geen camera hoort alles te zien."""
+    if hall or split[3] + split[4] <= MISS_MIN + 1e-9:
+        return ""
+    seen = 0
+    for name, _v, t, _c in split_parts(split):
+        if name not in (tx("sp_blocked"), tx("sp_out")):
+            seen += int(t.split()[0]) if t[0] != "<" else 0
+    return tx("miss", fmt(100 - seen, 0, "%"))
+
+
+def cover_short(split, hall=False):
+    """Eén ding, het belangrijkste: wat hij mist of hoeveel slecht is (het grootste), anders hoeveel goed is (v0.036)."""
+    m = miss_text(split, hall)
+    if m and split[3] + split[4] >= split[2]:
+        return m
+    if split[2] > MISS_MIN:
+        name = QUALITY_STYLE[2][0].lower()
+        return "%s %s" % (next(t for n, _v, t, _c in split_parts(split) if n == name), name)
+    return "%s %s" % (good_text(split), QUALITY_STYLE[0][0].lower())
 
 
 def valid_thresholds(v):
@@ -2564,6 +3247,24 @@ def outline_from_segments(segs, gap=OUTLINE_GAP):
     return out[0] if out else None
 
 
+OUTLINE_GAPS = (0.6, 1.2, 2.2)       # m; een podium van losse delen heeft soms een groter gat nodig
+
+
+def fitting_outlines(groups):
+    """Zoals merged_outlines, maar zoekt zelf het gat dat past (v0.036): het kleinste waarbij groter dichten de vorm niet veel
+    groter meer maakt. Zo wordt een podium dat alleen uit lijnen van losse delen bestaat toch één vlak."""
+    outs = []
+    segs = [sg for g in groups for sg in g]
+    for gap in OUTLINE_GAPS:
+        got = outlines_from_segments(segs, gap)
+        big = sum(polygon_area(o) for o in got[:1])
+        outs.append((big, got))
+    top = max(a for a, _o in outs)
+    if top <= 0.0:
+        return []
+    return next(o for a, o in outs if a >= 0.85 * top)
+
+
 def merged_outlines(groups, gap=OUTLINE_GAP):
     """Omtrek van een paar lagen/blokken samen (v0.035): groups = [lijnen per laag/blok]. Van elk eerst de eigen omtrek
     (losse snippers vallen weg), daarna samen: wat aansluit wordt één vorm, losse eilanden blijven apart. Grootste eerst."""
@@ -3248,6 +3949,35 @@ DRAG_UI_INTERVAL = 0.25   # s; lijst en waarden tijdens slepen hooguit zo vaak b
 DRAG_DELAY = 30      # ms; tijdens slepen hooguit zo lang wachten met verversen (meer muisbewegingen per ververs-stap)
 
 
+FLOOR_SNIPPET = 3.0        # m²; kleinere losse stukjes vloer (steigervoeten, plateaus in een decor) zijn geen speelvlak
+
+
+def without_snippets(cells, found, res):
+    """Losse stukjes kleiner dan FLOOR_SNIPPET uit het speelvlak halen (v0.036: sinds 3D-solids gelezen worden, zitten ook
+    de plateautjes van steigerwerk erin). Een getekend gebied erop werkt gewoon. found: (i, j) -> index, wordt bijgewerkt."""
+    need = FLOOR_SNIPPET / (res * res)
+    if len(cells) < need:
+        return cells
+    left = set(found)
+    small = set()
+    while left:
+        part = [left.pop()]
+        for i, j in part:                        # lijst groeit tijdens het lopen: alle buren erbij
+            for nb in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+                if nb in left:
+                    left.discard(nb)
+                    part.append(nb)
+        if len(part) < need:
+            small.update(part)
+    if not small or len(small) == len(cells):
+        return cells
+    out = [c for c in cells if (c[0], c[1]) not in small]
+    found.clear()
+    for k, c in enumerate(out):
+        found[(c[0], c[1])] = k
+    return out
+
+
 class StageGrid:
     """Raster van de heatmap: het heatmap-deel uit de DXF plus de getekende gebieden.
     cells: [(i, j, x, y, vloer_z)] in vaste volgorde; alle cel-lijsten (analyse, kleuren, heatmap) volgen
@@ -3259,8 +3989,19 @@ class StageGrid:
         cells = []
         nx = max(1, int(math.ceil((x1 - x0) / res)))
         ny = max(1, int(math.ceil((y1 - y0) / res)))
-        for j in range(ny):
-            for i in range(nx):
+        # alleen rijen en kolommen waar in de hoogtekaart iets ligt (v0.036): in een grote zaal is bijna alles leeg
+        rows = [k for k, row in enumerate(stage.hm) if any(z is not None for z in row)]
+        if rows:
+            c0 = min(next(k for k, z in enumerate(stage.hm[r]) if z is not None) for r in rows)
+            c1 = max(len(stage.hm[r]) - 1 - next(k for k, z in enumerate(reversed(stage.hm[r])) if z is not None) for r in rows)
+            f = HEIGHTMAP_RES / res
+            ox, oy = (stage.hm_x0 - x0) / res, (stage.hm_y0 - y0) / res
+            i_rng = range(max(0, int(c0 * f + ox) - 2), min(nx, int((c1 + 1) * f + ox) + 3))
+            j_rng = range(max(0, int(rows[0] * f + oy) - 2), min(ny, int((rows[-1] + 1) * f + oy) + 3))
+        else:
+            i_rng = j_rng = range(0)
+        for j in j_rng:
+            for i in i_rng:
                 cx = x0 + (i + 0.5) * res
                 cy = y0 + (j + 0.5) * res
                 z = _floor_sample(stage.height_at, cx, cy)
@@ -3268,6 +4009,7 @@ class StageGrid:
                     continue
                 found[(i, j)] = len(cells)
                 cells.append((i, j, cx, cy, z))
+        cells = without_snippets(cells, found, res)
         areas = [(dxf_name, list(range(len(cells))))] if cells else []
         imin, jmin, imax, jmax = 0, 0, nx - 1, ny - 1
         for zn in zones:
@@ -3328,6 +4070,9 @@ class StageGrid:
         self.sig = (id(stage), tuple(zn.key() + (zn.name,) for zn in zones), dxf_name, round(res, 4))
         self.geo_sig = (id(stage), tuple(zn.key() for zn in zones), round(res, 4))   # zonder namen (zichtlijn)
         self.coarse = res > GRID_RES + 1e-9
+        self.outline_cache = {}
+        self.zone_n = len(zones)
+        self.dxf_n = len(areas[0][1]) if areas and areas[0][0] == dxf_name else 0      # cellen uit de tekening zelf
 
     @property
     def cell_area(self):
@@ -3583,6 +4328,37 @@ class Analysis:
             return False
         return all(a.to_dict() == b.to_dict() for a, b in zip(cameras, self.cameras))
 
+    def missed(self, i):
+        """1 per plek van de tracking area die camera i niet ziet (v0.036), of None als hij hooguit MISS_MIN mist."""
+        if not 0 <= i < len(self.stats) or not miss_text(self.stats[i]["split"], self.stats[i]["hall"]):
+            return None
+        out = self._colors.get(("mist", i))
+        if out is None:
+            cnt = self.counts[i]
+            eff = self.per_cam[i]
+            out = bytes(1 if v is None else 0 for v in eff) if cnt is None else \
+                bytes(1 if v is None and c else 0 for v, c in zip(eff, cnt))
+            self._colors[("mist", i)] = out
+        return out
+
+    def track_outline(self, i):
+        """Omtrek van het deel van de tracking area dat uit de tekening komt -> polylijnen [(x, y), ...]; gebieden hebben
+        hun eigen rand. Leeg bij een hele zaal zonder keuze."""
+        if not 0 <= i < len(self.stats) or self.stats[i]["hall"] or not self.grid.dxf_n:
+            return []
+        cnt = self.counts[i]
+        key = ("rand", cnt is None)
+        out = self.grid.outline_cache.get(key if cnt is None else ("rand", bytes(cnt)))
+        if out is None:
+            nd = self.grid.dxf_n
+            flags = [k < nd and (cnt is None or bool(cnt[k])) for k in range(len(self.cells))]
+            segs = region_outline(self.grid, flags)
+            out = [[p[:2] for p in pts] for pts in chain_segments([((a, b, 0.0), (c, d, 0.0)) for a, b, c, d in segs], 2)]
+            if len(self.grid.outline_cache) > 16:
+                self.grid.outline_cache.clear()
+            self.grid.outline_cache[key if cnt is None else ("rand", bytes(cnt))] = out
+        return out
+
     def _blocked_at(self, i, idx):
         mask = self.masks[i]
         return mask is not None and mask[idx] and self.raw[i][idx] is not None
@@ -3764,6 +4540,7 @@ class Analysis:
             "coverage": (100.0 * vis / n) if n else 0.0,
             "split": tuple(100.0 * v / n if n else 0.0 for v in (n_good, vis - n_good - n_poor, n_poor, blocked,
                                                                  n - vis - blocked)),
+            "hall": count is None and not self.grid.zone_n and n * ca > HALL_AREA,      # hele zaal, niets gekozen
             "area": vis * ca,
             "blocked": (100.0 * blocked / n) if n else 0.0,
             "blocked_area": blocked * ca,
@@ -4614,6 +5391,12 @@ def no_heatmap_text(stage):
 SMALL_HEAT_SHARE = 0.10   # heatmap kleiner dan 10 % van wat de gekozen lagen beslaan -> waarschuwen
 
 
+def solids_text(bad, total):
+    """Melding in Wereld als er 3D-solids niet gelezen zijn."""
+    dots = lambda n: "{:,}".format(n).replace(",", ".")
+    return "%s van de %s solids niet gelezen. Klik om te zien welke." % (dots(bad), dots(total))
+
+
 def small_heatmap_text(stage):
     """Waarschuwing als de gekozen Heatmap-lagen/-blokken een groot vlak beslaan (lijnen), maar er bijna geen
     vlakke vloer in zit (het podium is dan als lijnen getekend). None = niets aan de hand."""
@@ -4981,10 +5764,23 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
         pdf.polylines(chains_pl(stage.ctx_plan_chains), PLAN_CTX_LINE, 0.2)
     pdf.polylines(chains_pl(stage.plan_chains), PLAN_LINE, 0.25)
     pdf.polylines(chains_pl(stage.obst_plan_chains), PLAN_OBST_LINE, 0.35)
-    tcam = analysis.cameras[only_cam] if only_cam is not None and analysis.counts[only_cam] is not None else None
+    single = analysis.cameras[sel] if mode in HEAT_SINGLE and sel is not None else None
+    if single is not None:                                      # rand van de tracking area en wat hij mist (v0.036)
+        miss = analysis.missed(sel)
+        if miss is not None:
+            for rx0, ry0, rx1, ry1, col in heat_runs(analysis.grid, miss):
+                if col:
+                    a = P(rx0, ry1)
+                    b = P(rx1, ry0)
+                    _pdf_hatch(pdf, a[0], a[1], b[0] - a[0], b[1] - a[1], GAP_COLOR)
+        rim = chains_pl(analysis.track_outline(sel))
+        pdf.polylines(rim, "#FFFFFF", 3.2)
+        pdf.polylines(rim, single.color, 1.6)
     for zn in getattr(pdf, "zones", ()):
-        if tcam is not None and zn.name in tcam.areas:          # hoort bij de tracking area: rand in camerakleur
-            pdf.polygon([P(x, y) for x, y in zn.corners()], stroke=tcam.color, lw=1.8)
+        if single is not None and (not single.areas or zn.name in single.areas):      # hoort bij de tracking area
+            pts = [P(x, y) for x, y in zn.corners()]
+            pdf.polygon(pts, stroke="#FFFFFF", lw=3.4)
+            pdf.polygon(pts, stroke=single.color, lw=1.8)
         else:
             pdf.polygon([P(x, y) for x, y in zn.corners()], stroke=KIND_COLOR["floor"], lw=1.0, dash=(4, 2))
         if zn.pdf_name:
@@ -5084,7 +5880,7 @@ def _pdf_ortho(pdf, box, stage, analysis, view, cam_index=None):
 def _pdf_hatch(pdf, x, y, w, h, col, step=3.0, lw=0.5):
     """Schuine arcering in een rechthoek (de kleur eronder blijft zichtbaar)."""
     segs = []
-    c = -h
+    c = -h + (-(x + y)) % step                   # strepen lopen door van het ene vakje in het andere
     while c < w:
         vmin = max(0.0, -c)
         vmax = min(h, w - c)
@@ -5094,7 +5890,7 @@ def _pdf_hatch(pdf, x, y, w, h, col, step=3.0, lw=0.5):
     pdf.polylines(segs, col, lw)
 
 
-def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True):
+def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True, miss=False):
     pdf.text(x, y, title or tx("lg_title"), 9.5, True)
     y += 14
     for col, text in legend_items(mode):
@@ -5105,6 +5901,11 @@ def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True)
         pdf.rect(x, y - 8, 12, 9, fill="#FFFFFF", stroke=PDF_LINE, lw=0.4)
         _pdf_hatch(pdf, x, y - 8, 12, 9, GAP_COLOR, 2.5)
         pdf.text(x + 18, y, tx("lg_gap", round(usable_min())), 8.5)
+        y += 13
+    if miss:
+        pdf.rect(x, y - 8, 12, 9, fill=COLOR_NOT_VISIBLE)
+        _pdf_hatch(pdf, x, y - 8, 12, 9, GAP_COLOR, 2.5, 0.7)
+        pdf.text(x + 18, y, tx("lg_miss"), 8.5)
         y += 13
     if mode == "overlap":
         pdf.text(x, y, tx("lg_usable", round(usable_min())), 7.5, False, PDF_MUTED)
@@ -5287,6 +6088,10 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
     y = _pdf_section(pdf, lx, y, tx("hw_blk_h"), cw)
     pdf.rect(lx, y - 8, 14, 10, fill=COLOR_BLOCKED)
     y = _pdf_para(pdf, lx + 22, y, tx("hw_blk1"), cw - 22)
+    y = _pdf_section(pdf, lx, y + 12, tx("hw_miss_h"), cw)
+    pdf.rect(lx, y - 8, 14, 10, fill=COLOR_NOT_VISIBLE)
+    _pdf_hatch(pdf, lx, y - 8, 14, 10, GAP_COLOR, 2.5, 0.7)
+    y = _pdf_para(pdf, lx + 22, y, tx("hw_miss1"), cw - 22)
     y += 12
     y = _pdf_section(pdf, lx, y, tx("an_name"), cw)
     y = _pdf_para(pdf, lx, y, tx("hw_angle"), cw)
@@ -5364,19 +6169,23 @@ def camera_summary(cam, st):
     fm = [(tx("cp_fm_pos"), "%s / %s / %s" % (fmt(v["x"], 2), fmt(v["y"], 2), fmt(v["z"], 2))),
           (tx("cp_fm_rot"), "%s / %s / %s" % (fmt(v["rx"], 2), fmt(v["ry"], 2), fmt(v["rz"], 2))),
           (tx("cp_fm_misc"), "%s  •  %s / %s" % (fmt(v["hfov"], 2, "°"), onoff(v["mirror"]), onoff(v["flip"])))]
-    return {"split": st["split"], "tiles": tiles, "rows": rows, "areas": areas, "total": (st.get("coverage"), st.get("area")), "fm": fm,
+    return {"split": st["split"], "miss": miss_text(st["split"], st["hall"]), "tiles": tiles, "rows": rows, "areas": areas, "total": (st.get("coverage"), st.get("area")), "fm": fm,
             "marks": {} if aim is None else {tx("an_name"): angle_class(aim)[1]}}
 
 
-def _pdf_tiles(pdf, x, y, split, tiles, width):
+def _pdf_tiles(pdf, x, y, split, tiles, width, miss=""):
     """Dekking als één balk met één regel eronder (v0.035), en daaronder twee kerncijfers naast elkaar -> y eronder."""
     gap, th = 8.0, 46.0
     pdf.rrect(x, y, width, th, 5, fill=PDF_ROW)
     pdf.text(x + 12, y + 13, tx("cp_t_cover"), 7.5, False, PDF_MUTED)
     bx, bw = x + 12, width - 24
-    for _n, v, _t, col in split_parts(split):
+    if miss:                                     # voorop en in het rood (v0.036)
+        pdf.text(x + width - 12, y + 13, miss, 10.0, True, GAP_COLOR, "right")
+    for name, v, _t, col in split_parts(split):
         w = bw * v / 100.0
         pdf.rect(bx, y + 18, w, 8, fill=col)
+        if miss and name in (tx("sp_blocked"), tx("sp_out")):
+            _pdf_hatch(pdf, bx, y + 18, w, 8, GAP_COLOR, 2.5, 0.7)
         bx += w
     text = split_text(split)
     size = next((z for z in (9.5, 9.0, 8.5, 8.0, 7.5, 7.0) if text_width(text, z, True) <= bw), 6.5)
@@ -5396,19 +6205,25 @@ def ta_legend_color(bg="#FFFFFF"):
     return _mix(QUALITY_CLASSES[0][2], bg, 1.0 - TRACK_FADE)
 
 
-def _pdf_legend_line(pdf, x, y, maxw, ta=False):
+def _pdf_legend_line(pdf, x, y, maxw, ta=False, miss=False):
     """Legenda op één regel (zoals onder de plattegrond op het scherm): kleurblokje + korte tekst.
-    ta = ook 'Buiten tracking area'."""
+    ta = ook 'Buiten tracking area', miss = ook 'Mist (gearceerd)'."""
     items = list(legend_items("selected", compact=True))
     if ta:
         items.append((ta_legend_color(), tx("ta_out")))
+    if miss:
+        items.append((GAP_COLOR, tx("lg_miss")))
     for size in (7.5, 7.0, 6.5, 6.0):
         need = sum((9 if c else 0) + text_width(t, size) + 10 for c, t in items)
         if need <= maxw:
             break
     for col, text in items:
         if col:
-            pdf.rect(x, y - 6.5, 7, 7, fill=col)
+            if col == GAP_COLOR:
+                pdf.rect(x, y - 6.5, 7, 7, fill=COLOR_NOT_VISIBLE)
+                _pdf_hatch(pdf, x, y - 6.5, 7, 7, GAP_COLOR, 2.5, 0.7)
+            else:
+                pdf.rect(x, y - 6.5, 7, 7, fill=col)
             x += 9
         pdf.text(x, y, text, size, False, PDF_TEXT)
         x += text_width(text, size) + 10
@@ -5639,7 +6454,7 @@ def multicam_table(analysis):
     row(tx("mc_xyz"), lambda i: "%s / %s / %s" % (fmt(analysis.cameras[i].x, 1), fmt(analysis.cameras[i].y, 1),
                                                      fmt(analysis.cameras[i].z, 1)))
     row(tx("col_pantilt"), lambda i: "%s / %s" % (fmt(analysis.cameras[i].pan, 0, "°"), fmt(analysis.cameras[i].tilt, 0, "°")))
-    row(tx("col_cover"), lambda i: good_text(analysis.stats[i]["split"]))
+    row(tx("col_cover"), lambda i: cover_short(analysis.stats[i]["split"], analysis.stats[i]["hall"]))
     row(tx("blocked"), lambda i: fmt(analysis.stats[i].get("blocked", 0.0), 0, "%"))
     row(tx("mc_pxm"), lambda i: "%s – %s" % (fmt(analysis.stats[i].get("pxm_min"), 0),
                                                  fmt(analysis.stats[i].get("pxm_max"), 0)))
@@ -5804,7 +6619,8 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
             pdf.text(x, 98, tx("ov_setup2"), 8.0, False, PDF_MUTED)
             y = 116
         else:
-            y = _pdf_legend(pdf, x, 74, om, analysis.res_label, analysis.target_h)
+            y = _pdf_legend(pdf, x, 74, om, analysis.res_label, analysis.target_h,
+                            miss=om == "selected" and analysis.missed(0) is not None)
         if analysis.obstacles or stage.obst_tris:
             nb = len(analysis.obstacles)
             pdf.text(x, y + 4, tx("ov_obst", tx("n_block" if nb == 1 else "n_blocks", nb),
@@ -5829,13 +6645,15 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
                     "%s x %s" % (fmt(lens.hfov, 0, "°"), fmt(lens.vfov, 0, "°")),
                     "%s / %s / %s" % (fmt(cam.x, 1), fmt(cam.y, 1), fmt(cam.z, 1)),
                     "%s / %s" % (fmt(cam.pan, 0, "°"), fmt(cam.tilt, 0, "°")),
-                    good_text(st["split"]),
+                    cover_short(st["split"], st["hall"]),
                     "%s – %s" % (fmt(st.get("pxm_min"), 0), fmt(st.get("pxm_max"), 0)),
                     tx("range_px", fmt(person_px(st.get("pxm_min")), 0), fmt(person_px(st.get("pxm_max")), 0))]
             pdf.circle(31, yy - 3, 3, fill=cam.color)
+            miss = miss_text(st["split"], st["hall"])
             for (cx, _), v in zip(cols, vals):
+                red = bool(miss) and v == miss
                 pdf.text(cx + (10 if cx == 28 else 4), yy, pdf_fit(v, 8.0, 110, cx == 28) if cx == 28 else v, 8.0,
-                         cx == 28)
+                         cx == 28 or red, GAP_COLOR if red else PDF_TEXT)
             yy += 12
 
     def page_setup():
@@ -5893,10 +6711,11 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
         _pdf_plan(pdf, (vx, 372, 236, 184), stage, analysis, "selected", ci, ci)
         pdf.text(vx + 244, 366, tx("cp_side"), 9.5, True)
         _pdf_ortho(pdf, (vx + 244, 372, 236, 184), stage, analysis, "camside", ci)
-        _pdf_legend_line(pdf, vx, 568, 480, ta=analysis.counts[ci] is not None)
+        _pdf_legend_line(pdf, vx, 568, 480, ta=analysis.counts[ci] is not None,
+                         miss=analysis.missed(ci) is not None)
         x, w = 530.0, 284.0
         sm = camera_summary(cam, analysis.stats[ci])
-        y = _pdf_tiles(pdf, x, 64, sm["split"], sm["tiles"], w) + 16
+        y = _pdf_tiles(pdf, x, 64, sm["split"], sm["tiles"], w, sm["miss"]) + 16
         people = people_by_cam.get(ci) or []
         y = _pdf_value_table(pdf, x + 4, y, sm["rows"], w, 14.0, label_w=130, marks=sm["marks"]) + 6
         ppl_rows = min(len(people), 6)
@@ -5973,7 +6792,7 @@ THEMES = {
         "prim": "#D4D8DD", "prim_h": "#ECEEF1", "prim_p": "#BCC2C9", "prim_text": "#121417", "focus": "#9AA1AA",
         "chk_on": "#D4D8DD", "chk_mark": "#121417",
         "plan_line": "#8A94A0", "plan_ctx": "#373D45", "plan_obst": "#C27A4C", "ortho_line": "#7C8794",
-        "warn": "#FF7A6E", "zone_text": "#6CD99A", "handle": "#17191C", "cam_edge": "#E4E7EB", "empty_bar": "#0B0D10",
+        "warn": "#FF7A6E", "miss": "#FF7A6E", "zone_text": "#6CD99A", "handle": "#17191C", "cam_edge": "#E4E7EB", "empty_bar": "#0B0D10",
     },
     "light": {
         "bg": "#E9ECEF", "menu": "#F7F8F9", "card": "#FFFFFF", "card2": "#F4F6F8", "border": "#D8DCE1",
@@ -5983,7 +6802,7 @@ THEMES = {
         "prim": "#3A4048", "prim_h": "#4C545E", "prim_p": "#2A2F35", "prim_text": "#FFFFFF", "focus": "#677180",
         "chk_on": "#3A4048", "chk_mark": "#FFFFFF",
         "plan_line": "#5B6675", "plan_ctx": "#C3CAD4", "plan_obst": "#D08A5C", "ortho_line": "#9AA5B4",
-        "warn": "#C0392B", "zone_text": "#14703F", "handle": "#FFFFFF", "cam_edge": "#1E2A38", "empty_bar": "#FFFFFF",
+        "warn": "#C0392B", "miss": "#B3001B", "zone_text": "#14703F", "handle": "#FFFFFF", "cam_edge": "#1E2A38", "empty_bar": "#FFFFFF",
     },
 }
 THEME_NAMES = {"dark": "Donker", "light": "Licht"}
@@ -6160,6 +6979,7 @@ def setup_style(root, scale=1.0):
     style.configure("Big.TLabel", background=COL_CARD, foreground=COL_TEXT, font=(FONT_HEAD, 16))
     style.configure("Small.TLabel", background=COL_CARD, foreground=COL_TEXT, font=(FONT_FAMILY, 9))
     style.configure("Warn.TLabel", background=COL_CARD, foreground=t["warn"], font=(FONT_FAMILY, 9))
+    style.configure("Miss.TLabel", background=COL_CARD, foreground=t["miss"], font=(FONT_FAMILY, 10, "bold"))
     style.configure("Title.TLabel", background=t["menu"], foreground=COL_TEXT, font=(FONT_HEAD, 12))
     style.configure("Version.TLabel", background=t["menu"], foreground=t["accent_text"], font=(FONT_FAMILY, 9, "bold"))
     style.configure("MenuMuted.TLabel", background=t["menu"], foreground=COL_MUTED, font=(FONT_FAMILY, 9))
@@ -6502,7 +7322,7 @@ def set_window_icon(win):
 #  STAGE LADEN, PROJECTBESTAND, ACHTERGRONDTAKEN (los van de interface)
 # ===========================================================================
 
-CACHE_VERSION = 1          # ophogen als de inhoud van de snelle kopie verandert (oude kopieën worden genegeerd)
+CACHE_VERSION = 2          # ophogen als de inhoud van de snelle kopie verandert (oude kopieën worden genegeerd)
 CACHE_EXT = ".fmcache"
 CACHE_MAGIC = b"FMLS-CACHE\n"
 PICK_BUCKET = 1.0          # m; vakgrootte van de zoekindex voor Aanwijzen
@@ -6630,8 +7450,10 @@ class DxfScene:
         data = None
         report("Geometrie opbouwen", 0.68)
         packed = _pack_geo(geo)                  # gedeelde hoekpunten
+        solids = (geo.solid_n, geo.solid_bad)
         geo = None                               # eerst vrijgeven: anders twee keer de geometrie in het geheugen
         geo = _unpack_geo(packed)
+        geo.solid_n, geo.solid_bad = solids
         report("Contouren", 0.72)
         pre = stage_prep(geo)
         scene = cls(path, unit, geo, pre)
@@ -6667,6 +7489,8 @@ class DxfScene:
                 packed = (secs["verts"], secs["seg_i"], secs["seg_g"], secs["tri_i"], secs["tri_g"],
                           [(lay, tuple(pth)) for lay, pth in meta["groups"]])
                 geo = _unpack_geo(packed)
+                geo.solid_n = int(meta["solids"][0])
+                geo.solid_bad = {int(g): int(n) for g, n in meta["solids"][1]}
                 c = secs["con"]
                 it = iter(c)
                 cons = [(((a1, a2, a3), (b1, b2, b3)), g)
@@ -6692,7 +7516,8 @@ class DxfScene:
         keep_t = array.array("B", [1 if k else 0 for k in self.pre["keep_t"]])
         hz = array.array("B", bytes(self.pre["hz"]))
         meta = {"version": CACHE_VERSION, "stamp": stamp, "unit": self.unit, "byteorder": sys.byteorder,
-                "groups": [[lay, list(pth)] for lay, pth in groups], "gstat": self.pre["gstat"], "app": VERSION}
+                "groups": [[lay, list(pth)] for lay, pth in groups], "gstat": self.pre["gstat"], "app": VERSION,
+                "solids": [self.geo.solid_n, sorted(self.geo.solid_bad.items())]}
         mb = json.dumps(meta).encode("utf-8")
         for cp in dxf_cache_paths(self.path):
             tmp = cp + ".tmp"
@@ -6848,6 +7673,15 @@ class DxfScene:
 
     def outline(self, target):
         return self.pre["preview"].get(target, [])
+
+    def outline_all(self, target):
+        """Alle lijnen van een laag/blok (niet alleen de langste): voor een podium dat uit losse lijnen bestaat (v0.036)."""
+        kind, name = target
+        mine = [name == lay if kind == "L" else name in path for lay, path in self.geo.groups]
+        out = [(a[0], a[1], b[0], b[1]) for (a, b), g, k in zip(self.geo.segs, self.geo.seg_g, self.pre["keep_s"])
+               if k and mine[g] and abs(a[0] - b[0]) + abs(a[1] - b[1]) > 0.02]
+        out += [(a[0], a[1], b[0], b[1]) for (a, b), g in self.pre["contours"] if mine[g]]
+        return out
 
 
 def _pack_geo(geo):
@@ -7072,13 +7906,34 @@ def perf_summary(rows):
     return line1 + "\n" + line2
 
 
-def draw_split_bar(cv, x, y, w, h, split, tags="split"):
-    """Balk met de verdeling (zie split_parts) op een canvas; alles boven 0 blijft minstens 2 px zichtbaar."""
+HALL_TIP_SHORT = "tip: kies een tracking area"
+HALL_TIP = "Tip: geef deze camera een tracking area. Dan zie je ook hoeveel hij daarvan mist."
+
+
+def draw_hatch(cv, x0, y0, x1, y1, tags="split", step=5):
+    """Rode schuine arcering in een rechthoek op een canvas: 'dit stuk mist de camera' (v0.036)."""
+    h = y1 - y0
+    c = x0 - h
+    while c < x1:
+        a, b = max(c, x0), min(c + h, x1)
+        if b > a:
+            cv.create_line(a, y1 - (a - c), b, y1 - (b - c), fill=GAP_COLOR, width=2, tags=tags)
+        c += step
+
+
+def draw_split_bar(cv, x, y, w, h, split, tags="split", hall=False):
+    """Balk met de verdeling (zie split_parts) op een canvas; alles boven 0 blijft minstens 2 px zichtbaar. Mist de camera
+    veel, dan is dat stuk rood gearceerd (v0.036)."""
     x0 = float(x)
-    for _n, v, _t, col in split_parts(split):
+    miss = None
+    for name, v, _t, col in split_parts(split):
         x1 = min(x + w, max(x0 + 2, x0 + w * v / 100.0))
         cv.create_rectangle(x0, y, x1, y + h, fill=col, outline="", tags=tags)
+        if miss is None and name in (tx("sp_blocked"), tx("sp_out")):
+            miss = x0
         x0 = x1
+    if miss is not None and miss_text(split, hall):
+        draw_hatch(cv, miss, y, x0, y + h, (tags if isinstance(tags, tuple) else (tags,)) + ("mist",))
 
 
 def draw_name_tag(cv, x, y, text, color, size=9, tags="cam", taken=None):
@@ -7981,6 +8836,10 @@ class AreaSet(ShapeSet):
             k += 1
         return "%s %d" % (self.NEW_NAME, k)
 
+    def drawing_name(self):
+        """Naam voor een gebied uit de tekening: nooit de naam van een blok (v0.036)."""
+        return self.next_name() if any(o.name == "Podium" for o in self.items) else "Podium"
+
     def from_polygon(self, pts, name=None, z=None):
         """Vrije vorm (punten op de plattegrond) -> nieuw gebied, geselecteerd, naamveld klaar om te typen."""
         st = self.app.stage
@@ -8007,6 +8866,8 @@ class AreaSet(ShapeSet):
         for x, y in zn.corners() + zn.corners()[:1]:
             pts.extend(app.w2s(x, y))
         tcol = app.tracking_color(zn.name)                 # hoort bij de tracking area van de geselecteerde camera
+        if tcol and not sel:                               # lichte rand eromheen: ook op een drukke tekening te zien
+            cv.create_line(*pts, fill=THEME["plan_bg"], width=6, tags="zone")
         cv.create_line(*pts, fill=COL_ACCENT if sel else (tcol or KIND_COLOR["floor"]),
                        width=3 if (sel or tcol) else 2, dash=() if (sel or tcol) else (8, 4), tags="zone")
         cx, cy = app.w2s(zn.x, zn.y)
@@ -8407,10 +9268,19 @@ class ClickTimer:
                 pass
 
 
+def best_split(rows, names):
+    """Naam met de beste verdeling: zie LensCompare.best."""
+    rnd = lambda v: int(round(v))
+    usable = {n: rows[n][0] + rows[n][1] for n in names}
+    top = max(usable.values())
+    return min((n for n in names if usable[n] >= top - SPLIT_NEAR - 1e-9),
+               key=lambda n: (-rnd(rows[n][0]), rnd(rows[n][3] + rows[n][4]), rnd(rows[n][2])))
+
+
 class LensCompare:
     """Venster Lenzen vergelijken. Rekent de lenzen één voor één (het venster blijft vlot), daarna de zichtlijn voor de
     breedste lens: dan kloppen de obstakels voor alle lenzen. De richting van de camera verandert nooit."""
-    ROW, W = 34, 400                 # px bij 100 %; smal: de plattegrond blijft in beeld
+    ROW, W = 34, 480                 # px bij 100 %; smal: de plattegrond blijft in beeld
 
     def __init__(self, app):
         self.app = app
@@ -8455,9 +9325,16 @@ class LensCompare:
             dot.grid(row=k // 3, column=2 * (k % 3), padx=(0, S(5)))
             ttk.Label(leg, text=name, style="Muted.TLabel").grid(row=k // 3, column=2 * (k % 3) + 1, sticky="w",
                                                                  padx=(0, S(16)))
+        k = len(leg.winfo_children()) // 2
+        dot = app._themed(tk.Canvas(leg, width=S(10), height=S(10), highlightthickness=0), background="card")
+        dot.create_rectangle(0, 0, S(10), S(10), fill=COLOR_NOT_VISIBLE, outline="")
+        draw_hatch(dot, 0, 0, S(10), S(10), "mist")
+        dot.grid(row=k // 3 + 1, column=0, padx=(0, S(5)))
+        ttk.Label(leg, text="Mist: niet in beeld of geblokkeerd", style="Muted.TLabel").grid(
+            row=k // 3 + 1, column=1, columnspan=5, sticky="w")
         self.lbl = ttk.Label(inner, text="", style="Card.TLabel", wraplength=S(self.W), justify="left")
         self.lbl.pack(anchor="w", pady=(S(10), 0))
-        self.note = ttk.Label(inner, text="", style="Muted.TLabel")
+        self.note = ttk.Label(inner, text="", style="Muted.TLabel", wraplength=S(self.W), justify="left")
         self.note.pack(anchor="w")
         bf = ttk.Frame(inner, style="Inner.TFrame")
         bf.pack(fill="x", pady=(S(10), 0))
@@ -8483,6 +9360,11 @@ class LensCompare:
         self._job = win.after(10, self.tick)
 
     LIMIT = 24000                    # zoveel plekken hooguit per lens; de gekozen lens komt altijd uit de hele analyse
+
+    def hall(self):
+        """Hele zaal zonder tracking area: 'mist' zegt dan niets."""
+        an = self.app.analysis
+        return an is not None and self.i < len(an.stats) and an.stats[self.i]["hall"]
 
     def _cells(self):
         an = self.app.analysis
@@ -8521,12 +9403,11 @@ class LensCompare:
         return tuple(100.0 * v / len(idx) for v in n)
 
     def best(self):
-        """De lens met het meeste goed; bij gelijk het minste buiten beeld, daarna het minste slecht."""
+        """Beste lens (v0.036): eerst telt hoeveel van de tracking area bruikbaar is (goed + matig). Lenzen die daarin
+        hooguit SPLIT_NEAR onder de hoogste zitten doen mee; daarvan wint de lens met het meeste goed."""
         if len(self.rows) < len(LENSES):
             return None
-        rnd = lambda v: int(round(v))
-        return min((l.name for l in LENSES), key=lambda n: (-rnd(self.rows[n][0]), rnd(self.rows[n][3] + self.rows[n][4]),
-                                                            rnd(self.rows[n][2])))
+        return best_split(self.rows, [l.name for l in LENSES])
 
     def tick(self):
         """Eén stukje rekenwerk: eerst alle lenzen, dan de zichtlijn, dan de lenzen nog eens mét de obstakels."""
@@ -8563,7 +9444,7 @@ class LensCompare:
             self.exact.add(self.shown)
             self.draw()
         busy = an is not None and an.occ_sig is not None and not self.wide_done
-        text = "" if not busy else "Obstakels worden nog meegerekend…" if app.var_auto.get() else \
+        text = (HALL_TIP if self.hall() else "") if not busy else "Obstakels worden nog meegerekend…" if app.var_auto.get() else \
             "Obstakels tellen nog niet mee (Zichtlijn staat niet op Automatisch)."
         if str(self.note.cget("text")) != text:
             self.note.configure(text=text)
@@ -8584,10 +9465,19 @@ class LensCompare:
             if sp is None:
                 cv.create_text(S(72), mid, text="…", anchor="w", fill=COL_MUTED, font=(FONT_FAMILY, 10))
                 continue
-            draw_split_bar(cv, S(72), mid - S(6), S(170), S(12), sp, tags=("split", "l%d" % k))
-            cv.create_text(S(318), mid, text="%s goed" % good_text(sp), anchor="e", fill=COL_TEXT, font=(FONT_FAMILY, 10))
+            hall = self.hall()
+            draw_split_bar(cv, S(72), mid - S(6), S(130), S(12), sp, ("split", "l%d" % k), hall)
+            miss = miss_text(sp, hall)
+            tx0 = S(212)
+            if miss:
+                t = cv.create_text(tx0, mid, text=miss, anchor="w", fill=THEME["miss"], font=(FONT_FAMILY, 10, "bold"),
+                                   tags="misttekst")
+                tx0 = cv.bbox(t)[2]
+            cv.create_text(tx0, mid, text=("  •  " if miss else "") + cover_short(sp, True), anchor="w",
+                           fill=COL_TEXT, font=(FONT_FAMILY, 10), tags="dekking")
             mark = ([] if l.name != best else ["beste"]) + ([] if l.name != self.start else ["nu"])
-            cv.create_text(w - S(10), mid, text="  •  ".join(mark), anchor="e", fill=COL_MUTED, font=(FONT_FAMILY, 9))
+            cv.create_text(w - S(10), mid, text="  •  ".join(mark), anchor="e", fill=COL_MUTED, font=(FONT_FAMILY, 9),
+                           tags="merk")
         sp = self.rows.get(self.shown)
         self.lbl.configure(text="%s: %s" % (self.shown, split_text(sp) if sp is not None else "…"))
 
@@ -8871,7 +9761,8 @@ class App:
         self.tree.heading("#0", text="Naam")
         self.tree.heading("mc", text="MC")
         self.tree.heading("lens", text="Lens")
-        self.tree.heading("cov", text="Goed")
+        self.tree.heading("cov", text=tx("col_cover"))
+        self.tree.tag_configure("mist", foreground=THEME["miss"])
         self.tree.column("#0", width=110, stretch=False, minwidth=20)
         self.tree.column("mc", width=36, anchor="center", stretch=False, minwidth=20)
         self.tree.column("lens", width=60, anchor="center", stretch=False, minwidth=20)
@@ -9028,8 +9919,7 @@ class App:
         self.cmb_heat = ttk.Combobox(tb, textvariable=self.var_heat, values=[lab for key, lab in HEAT_MODES if key not in HEAT_MULTICAM],
                                      state="readonly", width=19)
         self.cmb_heat.pack(side="right", padx=(0, 8))
-        self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: (self._build_legend(), self.invalidate("heat", "view"),
-                                                              self._update_ta_button()))
+        self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: self.on_heat_change())
         self.btn_ta = ttk.Button(tb, text="", style="Soft.TButton", width=0, command=self.show_tracking_area)
         self._ta_short = False
         self.btn_ta._tip_text = (TA_TIP)
@@ -9939,12 +10829,20 @@ class App:
                    "dekking, px/m en multicam; de rest staat vaag op zijn heatmap.")
         messagebox.showinfo(APP_NAME, txt, parent=self.root)
 
+    def on_heat_change(self):
+        """Andere heatmap gekozen: legenda, kleuren en de rand van de tracking area."""
+        self._build_legend()
+        self.invalidate("heat", "view")
+        self._update_ta_button()
+        self.areas.draw()
+        self._draw_cameras()
+
     # ------------------------------------------------------------- tracking area (v0.029)
     def tracking_color(self, name):
-        """Camerakleur als gebied 'name' bij de tracking area van de geselecteerde camera hoort (en die camera niet
-        alle gebieden doet en de heatmap die camera toont), anders None."""
+        """Camerakleur als gebied 'name' bij de tracking area van de geselecteerde camera hoort en de heatmap die camera
+        toont, anders None. Zonder eigen keuze horen alle gebieden erbij (v0.036)."""
         c = self.cameras[self.sel] if self.sel is not None and self.sel < len(self.cameras) else None
-        if c is None or not c.areas or self.heat_mode() not in HEAT_SINGLE or name not in c.areas:
+        if c is None or self.heat_mode() not in HEAT_SINGLE or (c.areas and name not in c.areas):
             return None
         return c.color
 
@@ -9972,6 +10870,11 @@ class App:
             return bool(an.group) and not all(an.counted)
         return False
 
+    def _miss_in_view(self):
+        """Is er nu een stuk rood gearceerd omdat de gekozen camera het mist (v0.036)?"""
+        return (self.sel is not None and self.heat_mode() in HEAT_SINGLE and self._analysis_usable()
+                and self.analysis.missed(self.sel) is not None)
+
     def ta_text(self, cam):
         return tx("ta_all") if not cam.areas else ", ".join(cam.areas)
 
@@ -9989,7 +10892,7 @@ class App:
             self.btn_ta._full = full
             if hasattr(self, "lbl_cam_ta"):
                 self.lbl_cam_ta.configure(text=self.ta_text(c))
-        lsig = (self.heat_mode(), self._ta_in_view(), THEME_KEY[0])
+        lsig = (self.heat_mode(), self._ta_in_view(), self._miss_in_view(), THEME_KEY[0])
         if getattr(self, "_legend_sig", None) != lsig and hasattr(self, "legend"):
             self._legend_sig = lsig
             self._build_legend()                           # 'Buiten tracking area' erbij of eraf
@@ -10136,6 +11039,8 @@ class App:
         if self._ta_in_view():
             good = ANGLE_GOOD if self.heat_mode() == "angle" else QUALITY_CLASSES[0][2]
             items.append((_mix(good, THEME["plan_bg"], 1.0 - TRACK_FADE), tx("ta_out")))
+        if self._miss_in_view():
+            items.append((GAP_COLOR, tx("lg_miss")))
         for col, text in items:
             t = cv.create_text(0, 0, text=text, anchor="nw", font=font, fill=COL_MUTED)
             x0, _y0, x1, _y1 = cv.bbox(t)
@@ -10143,7 +11048,11 @@ class App:
             if x > 0 and x + need > width:
                 x, y = 0, y + line_h
             if col is not None:
-                cv.create_rectangle(x + 1, y + 1, x + 13, y + 13, fill=col, outline="")
+                if text == tx("lg_miss"):
+                    cv.create_rectangle(x + 1, y + 1, x + 13, y + 13, fill=COLOR_NOT_VISIBLE, outline="")
+                    draw_hatch(cv, x + 1, y + 1, x + 13, y + 13, "mist")
+                else:
+                    cv.create_rectangle(x + 1, y + 1, x + 13, y + 13, fill=col, outline="")
                 x += 18
             cv.coords(t, x, y - 1)
             x += (x1 - x0) + 12
@@ -10511,7 +11420,7 @@ class App:
             return max([fh.measure(head)] + [fb.measure(x) for x in samples]) + pad
         shown = list(t.cget("displaycolumns"))
         cols = {"mc": need("MC", ["✓"]), "lens": need("Lens", ["12.5 mm", "100 mm"]),
-                "cov": need("Goed", ["100 %"])}
+                "cov": need(tx("col_cover"), ["mist 88 %", "88 % slecht", "100 % goed"])}
         rest = w - sum(v for k, v in cols.items() if k in shown) - 2
         widths = dict(cols, **{"#0": max(int(round(40 * self.ui)), rest)})
         for c, v in widths.items():
@@ -10526,15 +11435,17 @@ class App:
             self.tree.delete(*kids)
         an = self.analysis if self._analysis_usable() else None
         for i, c in enumerate(self.cameras):
-            cov = good_text(an.stats[i]["split"]) if an is not None else ""
+            st = an.stats[i] if an is not None else None
+            cov = cover_short(st["split"], st["hall"]) if st is not None else ""
+            tags = ("mist",) if st is not None and miss_text(st["split"], st["hall"]) else ()
             vals = ("✓" if c.mc else "–", c.lens, cov)
             flag = angle_flag(an.stats[i]) if an is not None else None         # inkijkhoek plat/steil (v0.032)
             name = "  " + c.name + ("  " + ANGLE_MARK[flag] if flag else "") + \
                 (TA_MARK if c.areas else "")                        # eigen tracking area: dekking gaat over een deel
             if rebuild:
-                self.tree.insert("", "end", iid=str(i), text=name, values=vals)
+                self.tree.insert("", "end", iid=str(i), text=name, values=vals, tags=tags)
             else:
-                self.tree.item(str(i), text=name, values=vals)
+                self.tree.item(str(i), text=name, values=vals, tags=tags)
         if self.sel is not None and str(self.sel) in self.tree.get_children():
             if self.tree.selection() != (str(self.sel),):
                 self.tree.selection_set(str(self.sel))
@@ -10552,7 +11463,7 @@ class App:
         return "\n".join(lines)
 
     def _tree_tip(self, ev):
-        """Tooltip bij een cameranaam met ▼ of ▲ (v0.032) en bij de kolom Goed (v0.035)."""
+        """Tooltip bij een cameranaam met ▼ of ▲ (v0.032) en bij de kolom Dekking (v0.035)."""
         hit, text = None, ""
         if ev is not None:
             col, iid = self.tree.identify_column(ev.x), self.tree.identify_row(ev.y)
@@ -10567,7 +11478,7 @@ class App:
         self._widget_tip(self.tree, hit is not None, None if hit is None else self.tree.bbox(*hit))
 
     def cover_tip_text(self, i):
-        """Hele verdeling bij de kolom Goed (v0.035)."""
+        """Hele verdeling bij de kolom Dekking (v0.035)."""
         an = self.analysis
         if not self._analysis_usable() or not 0 <= i < len(an.stats):
             return ""
@@ -11113,7 +12024,11 @@ class App:
         h = max(1, cv.winfo_height())
         usable = self._analysis_usable()
         grid = self.analysis.grid if usable else self.current_grid()
-        hatch = self.analysis.gaps() if (usable and self.heat_mode() == "shared") else None
+        hatch = None
+        if usable and self.heat_mode() == "shared":
+            hatch = self.analysis.gaps()
+        elif usable and self.heat_mode() in HEAT_SINGLE and self.sel is not None:
+            hatch = self.analysis.missed(self.sel)                # wat deze camera mist (v0.036)
         # lijnen alleen meemengen als ze bij dit beeld horen (na zoomen/pannen even zonder, tot ze opnieuw zijn gemaakt)
         lines = self._lines if self._lines_ok() else None
         if lines is not None:
@@ -11155,11 +12070,31 @@ class App:
             self._fp_cache[key] = fp
         return fp
 
+    def _draw_track_outline(self):
+        """Rand van de tracking area boven op de tekening: bij elke lens zie je hetzelfde vlak (v0.036)."""
+        cv = self.canvas
+        cv.delete("track")
+        an = self.analysis
+        if self.sel is None or self.heat_mode() not in HEAT_SINGLE or not self._analysis_usable() or \
+                self.sel >= len(an.cameras):
+            return
+        col = self.cameras[self.sel].color
+        for pts in an.track_outline(self.sel):
+            xy = [v for x, y in pts for v in self.w2s(x, y)]
+            cv.create_line(*xy, fill=THEME["plan_bg"], width=6, tags="track")
+            cv.create_line(*xy, fill=col, width=3, tags=("track", "trackline"))
+        if cv.find_withtag("zone"):
+            cv.tag_raise("zone")
+        if cv.find_withtag("obst"):
+            cv.tag_raise("obst")
+
     def _draw_cameras(self):
         cv = self.canvas
         cv.delete("cam")
         if self.stage is None:
+            cv.delete("track")
             return
+        self._draw_track_outline()
         if self.world_sel or self._pick_hover is not None:   # na zoomen/pannen op de nieuwe plek
             self._draw_world_sel()
             self._draw_pick_hover()
@@ -12118,6 +13053,9 @@ class App:
             ttk.Label(head, text=title, style="Head.TLabel", font=(FONT_HEAD, 11)).pack(side="left")
             if sub:
                 ttk.Label(head, text=sub, style="Muted.TLabel").pack(side="right")
+            if key == "cover":                          # rechts naast 'Dekking': kost geen extra regel (v0.036)
+                w["miss"] = ttk.Label(head, text="", style="Miss.TLabel")
+                w["tip"] = ttk.Label(head, text="", style="Muted.TLabel")
             big = ttk.Frame(fr, style="Inner.TFrame")
             big.pack(fill="x")
             f = (FONT_HEAD, 17)              # los gezet: een lettertype uit de stijl komt niet door op een ttk.Label
@@ -12212,7 +13150,7 @@ class App:
         cv = self.split_bar
         cv.delete("all")
         if self._split_val is not None:
-            draw_split_bar(cv, 0, 0, cv.winfo_width(), self.S(10), self._split_val)
+            draw_split_bar(cv, 0, 0, cv.winfo_width(), self.S(10), self._split_val[0], hall=self._split_val[1])
 
     def _show_value_blocks(self, cam, st):
         """De drie blokken vullen; zonder camera staan ze niet in beeld."""
@@ -12257,9 +13195,17 @@ class App:
         put("cover", fmt(st.get("coverage"), 1, "%"))
         put("cover_name", "in beeld")
         put("split", split_text(st["split"]))
-        if st["split"] != self._split_val:
-            self._split_val = st["split"]
+        if (st["split"], st["hall"]) != self._split_val:
+            self._split_val = (st["split"], st["hall"])
             self._draw_split()
+        miss = miss_text(st["split"], st["hall"])
+        for key, text in (("miss", "%s van de tracking area" % miss if miss else ""),
+                          ("tip", HALL_TIP_SHORT if st["hall"] else "")):
+            put(key, text)
+            if text and not w[key].winfo_manager():
+                w[key].pack(side="right")
+            elif not text and w[key].winfo_manager():
+                w[key].pack_forget()
         areas = st.get("areas", [])
         areas = areas if len(areas) > 1 else []
         while len(self._val_area_rows) < len(areas):
@@ -12536,6 +13482,8 @@ class App:
                                      state="readonly", width=6)
         self.cmb_unit.pack(side="left", padx=(8, 0))
         self.cmb_unit.bind("<<ComboboxSelected>>", lambda e: self.on_unit_change())
+        self.lbl_world_solid = ttk.Label(tw, text="", style="Warn.TLabel", wraplength=S(LIST_W - 10), cursor="hand2")
+        self.lbl_world_solid.bind("<Button-1>", lambda e: self.world_show_unread())
         self.lbl_world_choice = ttk.Label(tw, text="", style="Warn.TLabel", wraplength=S(LIST_W - 10))
         # 2. indeling
         ttk.Label(tw, text="Indeling", style="Value.TLabel").pack(anchor="w", pady=(10, 0))
@@ -12668,6 +13616,13 @@ class App:
                 os.path.basename(sc.path), "{:,}".format(sc.nseg).replace(",", "."),
                 "{:,}".format(sc.ntri).replace(",", "."), nl, "laag" if nl == 1 else "lagen", nb,
                 "blok" if nb == 1 else "blokken", "  •  snelle kopie" if sc.from_cache else ""))
+        bad = 0 if sc is None else sum(sc.geo.solid_bad.values())
+        if bad:
+            self.lbl_world_solid.configure(text=solids_text(bad, sc.geo.solid_n))
+            if not self.lbl_world_solid.winfo_manager():
+                self.lbl_world_solid.pack(anchor="w", pady=(4, 0), after=self.lbl_world_file)
+        else:
+            self.lbl_world_solid.pack_forget()
         if st is not None and st.needs_choice and self.world_pending is None:
             self.lbl_world_choice.configure(text="Deze DXF bevat een complete zaal. Zet de lagen of blokken van het "
                                                  "podium op Heatmap en klik Toepassen. Zonder keuze is er geen heatmap.")
@@ -12700,6 +13655,25 @@ class App:
                   self.cmb_unit):
             b.state(on)
         self._draw_world_sel()
+
+    def world_show_unread(self):
+        """Klik op de melding: de blokken met solids die niet gelezen zijn kiezen, in de lijst en in de tekening."""
+        sc = self.scene
+        if sc is None or not sc.geo.solid_bad:
+            return []
+        out = []
+        for g, _n in sorted(sc.geo.solid_bad.items(), key=lambda gn: -gn[1]):
+            lay, path = sc.geo.groups[g]
+            t = ("B", path[-1]) if path else ("L", lay)
+            if t not in out:
+                out.append(t)
+        if self.var_world_filter.get():
+            self.var_world_filter.set("")
+            self.world_fill()
+        self.world_select(out)
+        names = ", ".join(n for _k, n in out[:4]) + (" en nog %d" % (len(out) - 4) if len(out) > 4 else "")
+        self.status("Blauw = niet gelezen: %s. Mis je iets? Teken het zelf met + Gebied of + Blok." % names)
+        return out
 
     def world_fill(self):
         """Lijst Laag / blok opnieuw vullen (zoekterm, rol, aantal vlakken). De lijst blijft op dezelfde plek staan
@@ -12912,14 +13886,20 @@ class App:
             return 0
         segs = [self.scene.outline(t) if self.scene is not None else self.stage.preview.get(t, []) for t in targets]
         outs = merged_outlines(segs)
+        if self.scene is not None and (not outs or sum(len(g) for g in segs) >= PREVIEW_SEGS):
+            # veel kleine lijntjes of geen vlak gevonden: alle lijnen gebruiken en zelf het passende gat zoeken
+            more = fitting_outlines([self.scene.outline_all(t) for t in targets])
+            if more and (not outs or polygon_area(more[0]) > 1.2 * polygon_area(outs[0])):
+                outs = more
         nm = targets[0][1] if len(targets) == 1 else "%d onderdelen" % len(targets)
         if not outs:
             self.status("Geen gebied gemaakt: de lijnen van %s vormen geen vlak." % nm)
             return 0
-        made = [self.areas.from_polygon(o, targets[0][1] if len(targets) == 1 else None) for o in outs]
+        made = [self.areas.from_polygon(o, self.areas.drawing_name()) for o in outs]
         if len(made) == 1:
             zn = made[0]
-            self.status("Gebied '%s' gemaakt uit de omtrek van %s (%s m², vloer %s m). Typ een naam en druk op Enter." % (
+            self.status(("" if self.stage.floor_all_at(zn.x, zn.y) is not None else
+                         "Controleer de hoogte: in de tekening ligt hier geen vloer. ") + "Gebied '%s' gemaakt uit de omtrek van %s (%s m², vloer %s m). Typ een naam en druk op Enter." % (
                 zn.name, nm, fmt(polygon_area(zn.corners()), 0), fmt(zn.z, 2)))
         else:
             self.status("%d gebieden gemaakt uit de omtrek van %s: de delen liggen los van elkaar." % (len(made), nm))
@@ -14069,7 +15049,7 @@ PDF_KEYS_GONE = ["cp_values", "v_profile", "v_fov", "v_flip", "v_ptr", "v_height
 # Teksten van het PDF-pakket (v0.028) die in een PDF met alle onderdelen, een persoon en multicam staan
 PDF_KEYS_PKG = ["cv_venue", "cv_client", "cv_date", "cv_author", "cv_rev", "cv_export", "cv_note",
                 "cv_cams", "cv_made", "ft_export", "hw_title", "hw_sub", "hw_pxm_h", "hw_pxm1", "hw_pxm2", "hw_pxm_ex",
-                "hw_col_h", "hw_cal", "hw_blk_h", "hw_blk1", "hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_cam_h",
+                "hw_col_h", "hw_cal", "hw_blk_h", "hw_blk1", "hw_miss_h", "hw_miss1", "hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_cam_h",
                 "hw_cam1", "hw_cam2", "hw_cam3", "hw_cam4", "hw_angle", "hw_fm_h", "hw_fm1", "hw_prj_h", "hw_prj_target",
                 "hw_prj_target_v", "hw_prj_res", "hw_prj_model", "hw_prj_overlap", "hw_prj_grid", "fm_title", "fm_sub",
                 "fm_xp", "fm_yp", "fm_zp", "fm_xr", "fm_yr", "fm_zr", "fm_hfov", "fm_vfov", "fm_mirror", "fm_flip",
@@ -14177,10 +15157,16 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("lenzen vergelijken en dekking", "kwaliteitsgrenzen en ijking", "vrije vorm en omtrek uit DXF", "inkijkhoek",
-              "camera's", "PDF", "PDF-pakket", "tracking area", "multicam en heatmap-modi", "wereld en aanwijzen")
-ZT_ADVICE = ("volledig", "de ijking, dekking (Waarden, cameralijst, PDF), lenzen vergelijken en gebieden uit de tekening zijn "
-             "gewijzigd")
+ZT_CHANGED = ("3D-solids en podium uit de tekening", "lenzen vergelijken en dekking", "kwaliteitsgrenzen en ijking",
+              "vrije vorm en omtrek uit DXF", "camera's", "PDF", "PDF-pakket", "tracking area", "multicam en heatmap-modi",
+              "wereld en aanwijzen", "snelle kopie (DXF-cache) en geheugen", "snelheid: klikken in menu's")
+ZT_ADVICE = ("volledig", "3D-solids worden nu gelezen: speelvlak, obstakels, geheugen en snelle kopie zijn anders, en de dekking "
+             "en tracking area zien er anders uit")
+
+
+# Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
+# de achtergrond gemaakt en was de ene keer al klaar en de andere keer niet. Nu wachten we daarop en meten we alles.
+MEM_OPEN_MAX = 900
 
 
 def ijking_age():
@@ -14256,6 +15242,7 @@ class SelfTest:
                       ("opslaan en openen", self.t_save_open), ("inkijkhoek", self.t_angle),
                       ("kwaliteitsgrenzen en ijking", self.t_quality),
                       ("lenzen vergelijken en dekking", self.t_lenses),
+                      ("3D-solids en podium uit de tekening", self.t_solids),
                       ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
@@ -14434,6 +15421,7 @@ class SelfTest:
                                                        len(app.analysis.cells) if app.analysis else 0))
         if not (ok and app.cameras):
             return
+        self.wait(lambda: app.scene is None or app.scene.pick_ready, 60)      # zoekindex op de achtergrond telt mee (v0.036)
         gc.collect()
         self.mem_after_open = process_memory_mb()           # v0.030: geheugen direct na het openen
         self.auto_was = app.var_auto.get()
@@ -14537,8 +15525,10 @@ class SelfTest:
                              flip=res["flip"])
                 self.check("ijkshow %s %s: lens %s" % (sh["show"], cd["naam"], cd["lens"]), res["lens"] == cd["lens"])
                 oord += [(cam, "%s %s" % (sh["show"], cd["naam"]), o) for o in cd.get("oordelen", [])]
-        self.check("ijking: aantal shows klopt met het programma", not extra or len(extra) + 2 == IJKING_SHOWS,
-                   "%d losse shows + 2 testcases, programma %d" % (len(extra), IJKING_SHOWS))
+        root = os.path.dirname(os.path.dirname(os.path.abspath(self.fmls)))
+        cases = [n for n in sorted(os.listdir(root)) if os.path.isfile(os.path.join(root, n, "verwacht.json"))]
+        self.check("ijking: aantal shows klopt met het programma", not extra or len(extra) + len(cases) == IJKING_SHOWS,
+                   "%d losse shows + %d testcases, programma %d" % (len(extra), len(cases), IJKING_SHOWS))
         for cam, who, o in oord:
             sm = None if cam is None else PosedCamera(cam, (1920, 1080)).sample_points([tuple(o["xyz"])])[0]
             if sm is None:
@@ -15850,11 +16840,11 @@ class SelfTest:
             finally:
                 app._pick_at = real
             self.root.update()
-            zn = ss.items[-1] if len(ss.items) > n0 else None
+            zn = ss.items[n0] if len(ss.items) > n0 else None      # grootste eerst; losse eilanden (B-stage) komen erna
             area = polygon_area(zn.corners()) if zn else 0.0
             ok = exp["m2_min"] <= area <= exp["m2_max"] if exp else area > 0.5
             self.check("klik op %s '%s' = gebied met die vorm" % ("laag" if key[0] == "L" else "blok", key[1]),
-                       zn is not None and len(ss.items) == n0 + 1 and ok and app.mode is None and not app.pick_zone and
+                       zn is not None and ok and app.mode is None and not app.pick_zone and
                        app._left_tab() == "zone", "%s m², %d punten%s" % (
                            fmt(area, 0), len(zn.poly) if zn else 0,
                            " (verwacht %s-%s m²)" % (exp["m2_min"], exp["m2_max"]) if exp else ""))
@@ -16624,8 +17614,8 @@ class SelfTest:
                    abs((st["area"] + st["blocked_area"]) - len(idxs) * ca) <= len(idxs) * ca * 0.6 + 1e-6 and
                    [a[0] for a in st["areas"]] == ["Zelftest-TA"] and st["area"] <= st_all["area"] + 1e-6,
                    "%s m² van %s m² (gebied %s m²)" % (fmt(st["area"], 1), fmt(st_all["area"], 0), fmt(len(idxs) * ca, 1)))
-        self.check("cameralijst: teken achter de naam, Goed = tracking area",
-                   app.tree.item("0", "text").endswith(TA_MARK) and good_text(st["split"]) in
+        self.check("cameralijst: teken achter de naam, Dekking = tracking area",
+                   app.tree.item("0", "text").endswith(TA_MARK) and cover_short(st["split"], st["hall"]) in
                    app.tree.item("0", "values"), app.tree.item("0", "text"))
         self.check("werkbalk en eigenschappen tonen de keuze (bij weinig ruimte kort: 'Tracking area ▾')",
                    "Zelftest-TA" in app.btn_ta._full and (app._ta_short or "Zelftest-TA" in app.btn_ta.cget("text"))
@@ -17300,11 +18290,11 @@ class SelfTest:
         app.world_select([hit])
         app.world_outline([hit])
         self.root.update()
-        made = len(app.zones) == nz + 1
+        made = len(app.zones) > nz
         flat = not merged_outlines([st.preview.get(hit, [])])      # bv. losse led-strips: geen vlak, dan een duidelijke melding
-        self.check("Maak gebied: nieuw gebied uit de omtrek, of de melding dat er geen vlak is", made != flat and (
-            made or "geen vlak" in app._status_full), app._status_full[:120])
-        if made:
+        self.check("Maak gebied: nieuw gebied uit de omtrek, of de melding dat er geen vlak is", made or (
+            flat and "geen vlak" in app._status_full), app._status_full[:120])
+        while len(app.zones) > nz:
             app.areas.sel = len(app.zones) - 1
             app.areas.delete()
         inf = sc.info(hit)
@@ -17329,7 +18319,7 @@ class SelfTest:
         self.root.update()
 
     def t_cache(self):
-        """v0.030: snelle kopie naast de DXF; tweede keer openen < 3 s; geheugen < 800 MB."""
+        """v0.030: snelle kopie naast de DXF; tweede keer openen < 3 s; geheugen < 900 MB."""
         app = self.app
         sc = app.scene
         if sc is None:
@@ -17364,7 +18354,7 @@ class SelfTest:
         self.check("snelle kopie zonder pickle (geen code uit een bestand)", "import " + "pickle" not in src)
         mb0 = getattr(self, "mem_after_open", None)
         first = not sc.from_cache                  # allereerste keer openen maakt de snelle kopie: eenmalig meer geheugen
-        self.check("geheugen na openen < 800 MB", first or mb0 is None or mb0 < 800, "%s MB%s (na alle tests: %s MB)" % (
+        self.check("geheugen na openen < %d MB" % MEM_OPEN_MAX, first or mb0 is None or mb0 < MEM_OPEN_MAX, "%s MB%s (na alle tests: %s MB)" % (
             "?" if mb0 is None else int(mb0), ", eerste keer openen (telt niet)" if first else "",
             "?" if process_memory_mb() is None else int(process_memory_mb())))
         self.check("info: laadtijd van dit project", True, "%.1f s, %s" % (
@@ -17691,10 +18681,11 @@ class SelfTest:
         self.root.update()
         bar = app.split_bar.find_withtag("split")
         self.check("Waarden: 'in beeld', balk en regel", w["cover_name"].cget("text") == "in beeld" and
-                   w["split"].cget("text") == split_text(st["split"]) and len(bar) == len(split_parts(st["split"])) and
+                   w["split"].cget("text") == split_text(st["split"]) and
+                   sum(1 for q in bar if app.split_bar.type(q) == "rectangle") == len(split_parts(st["split"])) and
                    app.split_bar.winfo_ismapped(), w["split"].cget("text"))
-        self.check("cameralijst: kolom Goed met het percentage goed", str(app.tree.heading("cov", "text")) == "Goed" and
-                   good_text(st["split"]) in app.tree.item("0", "values") and
+        self.check("cameralijst: kolom Dekking met het belangrijkste voorop", str(app.tree.heading("cov", "text")) == tx("col_cover")
+                   and cover_short(st["split"], st["hall"]) in app.tree.item("0", "values") and
                    app.cover_tip_text(0).split("\n")[0] == split_text(st["split"]).split(", ")[0], app.tree.item("0", "values"))
         self.shot("dekking in Waarden")
         # andere grenzen = andere verdeling (niets uit het geheugen)
@@ -17750,10 +18741,28 @@ class SelfTest:
         self.check("een voorbeeld verandert nooit de plek of richting en is geen stap in Ctrl+Z",
                    [getattr(cam, k) for k in ("x", "y", "z", "pan", "tilt", "roll", "flip")] == pose and
                    len(app.history.undo_stack) == steps)
-        rnd = lambda v: int(round(v))
-        key = lambda n: (-rnd(lc.rows[n][0]), rnd(lc.rows[n][3] + lc.rows[n][4]), rnd(lc.rows[n][2]))
-        self.check("beste lens: meeste goed, dan minste buiten beeld, dan minste slecht", lc.best() is not None and
-                   all(key(lc.best()) <= key(l.name) for l in LENSES), "%s, nu %s" % (lc.best(), lens0))
+        use = {n: v[0] + v[1] for n, v in lc.rows.items()}
+        near = [n for n in use if use[n] >= max(use.values()) - SPLIT_NEAR]
+        self.check("beste lens: bruikbaar (goed + matig) hooguit 5 onder de hoogste, daarvan het meeste goed (v0.036)",
+                   lc.best() in near and round(lc.rows[lc.best()][0]) == max(round(lc.rows[n][0]) for n in near),
+                   "%s, nu %s" % (lc.best(), lens0))
+        few = lambda n: miss_text(lc.rows[n], lc.hall())
+        lc.draw()
+        self.check("venster: 'mist x %' in het rood bij elke lens die veel mist, en alleen daar (v0.036)",
+                   sorted(lc.cv.itemcget(q, "text") for q in lc.cv.find_withtag("misttekst")) ==
+                   sorted(few(l.name) for l in LENSES if few(l.name)) and
+                   bool(lc.cv.find_withtag("mist")) == any(few(l.name) for l in LENSES),
+                   ", ".join("%s: %s" % (l.name, cover_short(lc.rows[l.name], lc.hall())) for l in LENSES))
+        now = lc.start                                    # beste en nu op dezelfde regel, met de langste tekst: moet passen
+        lc.start = lc.best()
+        real, lc.rows = lc.rows, {n: (0.0, 20.0, 40.0, 10.0, 30.0) for n in lc.rows}
+        lc.draw()
+        ends = [lc.cv.bbox(q)[2] for q in lc.cv.find_withtag("dekking")]
+        marks = [lc.cv.bbox(q)[0] for q in lc.cv.find_withtag("merk") if lc.cv.itemcget(q, "text")]
+        lc.start, lc.rows = now, real
+        lc.draw()
+        self.check("venster: tekst en 'beste • nu' niet over elkaar", bool(marks) and max(ends) < min(marks),
+                   "tekst tot %d, merk vanaf %d px" % (max(ends), min(marks or [0])))
         lc.cancel()
         self.settle()
         app._hist_check(force=True)
@@ -17773,6 +18782,7 @@ class SelfTest:
         self.settle()
         self.check("Deze lens gebruiken: lens gekozen, één stap, Ctrl+Z zet terug", ok and "lens" in lab and
                    app.cameras[0].lens == lens0, lab)
+        self._check_miss()
         # namen op de plattegrond
         app.show_section(0)
         self.settle()
@@ -17791,6 +18801,246 @@ class SelfTest:
         self.speed("y", True)
         res, self.results = self.results, keep
         self.check("snelheid niet gehaald = TRAAG, geen FOUT", [q[2] for q in res] == ["traag", True])
+        self.check("terug als eerst", self.state() == self.start)
+
+    def _check_miss(self):
+        """v0.036: wat een camera mist staat voorop, en de tracking area is altijd te zien."""
+        app = self.app
+        self.check("'mist' vanaf meer dan 5 %, geblokkeerd telt mee", miss_text((70, 0, 0, 0, 30)) == "mist 30 %" and
+                   miss_text((90, 0, 0, 6, 4)) == "mist 10 %" and miss_text((95, 0, 0, 2, 3)) == "" and
+                   miss_text((70, 0, 0, 0, 30), True) == "", miss_text((70, 0, 0, 0, 30)))
+        self.check("kort: mist, anders slecht, anders goed", cover_short((70, 0, 0, 0, 30)) == "mist 30 %" and
+                   cover_short((0, 64, 36, 0, 0)) == "36 % slecht" and cover_short((0, 59, 35, 6, 0)) == "35 % slecht" and cover_short((99, 1, 0, 0, 0)) == "99 % goed")
+        rows = {"a": (70, 0, 0, 0, 30), "b": (55, 38, 0, 7, 0), "c": (60, 31, 9, 0, 0), "d": (0, 20, 80, 0, 0)}
+        self.check("beste lens: 70 % goed maar 30 % mist wint niet", best_split(rows, "abcd") == "c", best_split(rows, "abcd"))
+        cam = app.cameras[0]
+        keep = (cam.lens, app.heat_mode())
+        app.select(0)
+        app.show_section(0)
+        app.var_heat.set(HEAT_LABEL["selected"])
+        app.on_heat_change()
+        cam.lens = max(LENSES, key=lambda l: l.fx if hasattr(l, "fx") else -l.hfov).name
+        app.invalidate("analysis")
+        self.settle()
+        an = app.analysis
+        st = an.stats[0]
+        miss = miss_text(st["split"], st["hall"])
+        cnt = an.counts[0]
+        want = sum(1 for k, v in enumerate(an.per_cam[0]) if v is None and (cnt is None or cnt[k]))
+        got = an.missed(0)
+        self.check("plattegrond: precies het gemiste stuk is gearceerd", (got is None) == (miss == "") and
+                   (got is None or sum(got) == want), "%s, %d plekken" % (miss or "mist niets", 0 if got is None else sum(got)))
+        cv = app.canvas
+        zones = [zn for zn in app.zones if not cam.areas or zn.name in cam.areas]
+        rim = cv.find_withtag("trackline")
+        if st["hall"]:
+            self.check("hele zaal zonder tracking area: geen rand of arcering, wel een tip", not rim and got is None and
+                       app._val_w["tip"].cget("text") == HALL_TIP_SHORT)
+        else:
+            self.check("rand van de tracking area staat op de tekening", (bool(rim) or not an.grid.dxf_n or cnt is not None)
+                       and all(app.tracking_color(zn.name) == cam.color for zn in zones), "%d lijnen" % len(rim))
+        app.nb_vals.select(TAB_VALUES)
+        self.root.update()
+        lb = app._val_w["miss"]
+        self.check("Waarden: 'mist x % van de tracking area' voorop", (lb.cget("text").startswith(miss) and lb.winfo_ismapped())
+                   if miss else not lb.winfo_manager(), lb.cget("text"))
+        self.check("cameralijst: rood als de camera veel mist", ("mist" in app.tree.item("0", "tags")) == bool(miss))
+        self.check("legenda: 'Mist (gearceerd)' alleen als het er is", (tx("lg_miss") in [
+            app.legend.itemcget(q, "text") for q in app.legend.find_all() if app.legend.type(q) == "text"]) == bool(miss))
+        sm = camera_summary(an.cameras[0], st)
+        self.check("PDF: 'mist' bij de dekking", sm["miss"] == miss)
+        self.shot("wat de lens mist")
+        cam.lens = keep[0]
+        app.var_heat.set(HEAT_LABEL[keep[1]])
+        app.on_heat_change()
+        app.nb_vals.select(TAB_PROPS)
+        app.invalidate("analysis")
+        self.settle()
+
+    @staticmethod
+    def _solid_bytes(ring=None, z0=0.0, z1=1.0, radius=None, text_transform=b"1 0 0 0 1 0 0 0 1 0 0 0 1 "):
+        """Bouwt zelf de binaire data van een 3D-solid: een plaat met deze omtrek, of een ronde schijf."""
+        recs = []
+
+        def rec(name, *args):
+            recs.append((name, list(args)))
+            return len(recs) - 1
+        P = lambda k: ("p", k)
+        base = [P(-1), ("i", -1), P(-1)]
+        rec("body", *(base + [P(1), P(-1), P(1)]))
+        rec("transform", *(base[:2] + [("t", text_transform)]))
+        faces = []
+
+        def face(surface, loops):
+            """loops: [[(punt a, punt b, kromme of None), ...], ...]"""
+            su = rec(*surface)
+            first = nxt = -1
+            for lp in reversed(loops):
+                n = len(recs)
+                m = len(lp)
+                rec("loop", *(base + [P(nxt), P(n + 1), P(-1)]))
+                for q in range(m):
+                    rec("coedge", *(base + [P(n + 1 + (q + 1) % m), P(n + 1 + (q - 1) % m), P(-1), P(n + 1 + m + q),
+                                            ("b", False), P(n), ("i", 0), P(-1)]))
+                tail = n + 1 + 2 * m
+                extra = []
+                for q, (a, b, cv) in enumerate(lp):
+                    v = tail + len(extra)
+                    extra += [("vertex", base + [P(-1), ("i", 0), P(v + 1)]), ("point", base + [("v", a)]),
+                              ("vertex", base + [P(-1), ("i", 0), P(v + 3)]), ("point", base + [("v", b)])]
+                    c = -1
+                    if cv is not None:
+                        c = tail + len(extra)
+                        extra.append(cv)
+                    rec("edge", *(base + [P(v), ("d", 0.0), P(v + 2), ("d", 2.0 * math.pi if cv is not None else 1.0),
+                                          P(-1), P(c), ("b", False)]))
+                for name, args in extra:
+                    rec(name, *args)
+                nxt = first = n
+            faces.append(rec("face", *(base + [P(-1), P(first), P(-1), P(-1), P(su), ("b", False), ("b", False)])))
+        if radius is None:
+            for z in (z0, z1):
+                pts = [(x, y, z) for x, y in ring]
+                face(("plane-surface", ("v", pts[0]), ("v", (0.0, 0.0, 1.0))),
+                     [[(a, b, None) for a, b in zip(pts, pts[1:] + pts[:1])]])
+            for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1]):
+                q = [(ax, ay, z0), (bx, by, z0), (bx, by, z1), (ax, ay, z1)]
+                face(("plane-surface", ("v", q[0]), ("v", (1.0, 0.0, 0.0))),
+                     [[(a, b, None) for a, b in zip(q, q[1:] + q[:1])]])
+        else:
+            def circle(z):
+                p = (radius, 0.0, z)
+                return (p, p, ("ellipse-curve", base + [("v", (0.0, 0.0, z)), ("v", (0.0, 0.0, 1.0)),
+                                                        ("v", (radius, 0.0, 0.0)), ("d", 1.0)]))
+            for z in (z0, z1):
+                face(("plane-surface", ("v", (0.0, 0.0, z)), ("v", (0.0, 0.0, 1.0))), [[circle(z)]])
+            face(("cone-surface", ("v", (0.0, 0.0, 0.0)), ("v", (0.0, 0.0, 1.0)), ("v", (radius, 0.0, 0.0))),
+                 [[circle(z0)], [circle(z1)]])
+        out = [b"ASM BinaryFile4", struct.pack("<4i", 22000, 0, 1, 0)]
+        out += [bytes((7, len(t))) + t for t in (b"zelftest", b"ASM", b"nu")]
+        out.append(b"".join(b"\x06" + struct.pack("<d", v) for v in (1.0, 1e-6, 1e-10)))
+        for name, args in recs:
+            parts = name.split("-")
+            for k, part in enumerate(parts):
+                out.append(bytes((14 if k < len(parts) - 1 else 13, len(part))) + part.encode())
+            for q, v in args:
+                out.append(b"\x0c" + struct.pack("<i", v) if q == "p" else b"\x04" + struct.pack("<i", v) if q == "i" else
+                           b"\x06" + struct.pack("<d", v) if q == "d" else (b"\x0a" if v else b"\x0b") if q == "b" else
+                           b"\x13" + struct.pack("<3d", *v) if q == "v" else b"\x12" + struct.pack("<I", len(v)) + v)
+            out.append(b"\x11")
+        out.append(b"\x0d\x0fEnd-of-ASM-data")
+        return b"".join(out)
+
+    def t_solids(self):
+        """v0.036: 3D-solids lezen, hoogste vloer, melding als iets niet gelezen is, podium uit alleen lijnen."""
+        app = self.app
+        # het podium is in centimeters getekend en wordt 10 x vergroot in de tekening gezet (zoals op een echte show)
+        ring = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 400.0), (600.0, 400.0), (600.0, 600.0), (0.0, 600.0)]
+        solids = [("A1", self._solid_bytes(ring, 80.0, 100.0)),
+                  ("A2", self._solid_bytes(z0=130.0, z1=150.0, radius=200.0, text_transform=b"1 0 0 0 1 0 0 0 1 300 -300 0 1 ")),
+                  ("A3", None), ("A4", self._solid_bytes([(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)], 0.0, 5.0))]
+        t = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC", "0", "SECTION", "2", "BLOCKS",
+             "0", "BLOCK", "2", "Zelftestpodium", "10", "0", "20", "0", "30", "0"]
+        for h, _b in solids:
+            t += ["0", "3DSOLID", "5", h, "8", "Podium"]
+        t += ["0", "ENDBLK", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES", "0", "INSERT", "8", "0", "2", "Zelftestpodium",
+              "10", "5000", "20", "5000", "30", "0", "41", "10", "42", "10", "43", "10",
+              "0", "3DFACE", "8", "Los", "10", "0", "20", "0", "30", "-9000", "11", "900", "21", "0", "31", "-9000",
+              "12", "900", "22", "900", "32", "-9000", "13", "0", "23", "900", "33", "-9000", "0", "ENDSEC",
+              "0", "SECTION", "2", "ACDSDATA"]
+        for h, b in solids:
+            if b is not None:
+                hx = b.hex().upper()
+                t += ["0", "ACDSRECORD", "90", "1", "320", h, "94", str(len(b))]
+                for k in range(0, len(hx), 254):
+                    t += ["310", hx[k:k + 254]]
+        t += ["0", "ENDSEC", "0", "EOF"]
+        path = os.path.join(self.tmp, "zelftest solids.dxf")
+        with open(path, "w", encoding="cp1252") as fh:
+            fh.write("\n".join(t) + "\n")
+        sc = DxfScene.open(path)
+        area = {}
+        for tr in sc.geo.tris:
+            z = [p[2] for p in tr]
+            if max(z) - min(z) < 1e-6:
+                (ax, ay, _a), (bx, by, _b), (cx, cy, _c) = tr
+                k = round(z[0], 2)
+                area[k] = area.get(k, 0.0) + abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2.0
+        info = ", ".join("%s m: %s m²" % (fmt(k, 2), fmt(v, 1)) for k, v in sorted(area.items()))
+        self.check("3D-solid: vlakken op de goede hoogte en maat, ook in een vergroot blok",
+                   abs(area.get(1.0, 0) - 52.0) < 0.01 and abs(area.get(0.8, 0) - 52.0) < 0.01, info)
+        self.check("3D-solid: ronde vorm en eigen verplaatsing", abs(area.get(1.5, 0) - math.pi * 4.0) < 0.15, info)
+        self.check("klein voorwerp doet niet mee, anders wordt het te zwaar", len(sc.geo.tris) < 400, len(sc.geo.tris))
+        self.check("niet gelezen solids worden geteld, per blok", sc.geo.solid_n == 4 and sum(sc.geo.solid_bad.values()) == 1
+                   and [sc.geo.groups[g][1] for g in sc.geo.solid_bad] == [("Zelftestpodium",)], solids_text(1, 4))
+        two = DxfScene.open(path)
+        self.check("snelle kopie bewaart de solids en het aantal", two.from_cache and two.ntri == sc.ntri and
+                   (two.geo.solid_n, two.geo.solid_bad) == (sc.geo.solid_n, sc.geo.solid_bad))
+        st = sc.stage(Layout(heat_blocks=["Zelftestpodium"]))
+        self.check("hoogste vloer klopt vanzelf, ook met een los voorwerp ver onder de vloer",
+                   4.5 < st.auto_floor_max < 5.5 and abs(st.surface_z - 1.0) < 0.05,
+                   "hoogste vloer %s m, podium %s m" % (fmt(st.auto_floor_max, 1), fmt(st.surface_z, 1)))
+        self.check("kapotte solid: geen fout, wel geteld", solid_mesh(b"ASM BinaryFile4" + b"\x07" * 40, 0.001) == ([], [], False))
+        # rekenwerk los
+        sq = lambda x0, y0, x1, y1: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        tot = sum(abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2.0 for a, b, c in
+                  polygon_triangles([sq(0, 0, 10, 10), sq(2, 2, 4, 4), sq(6, 5, 8, 9)]))
+        self.check("vlak met gaten: oppervlakte klopt", abs(tot - 88.0) < 1e-6, fmt(tot, 2))
+        w = math.sqrt(0.5)
+        arc = _bspline_points(2, [0, 0, 0, 1, 1, 1], [(1, 0, 0, 1), (w, w, 0, w), (0, 1, 0, 1)], True, 0.0, 1.0, 8)
+        self.check("kromme rand: kwart cirkel ligt op de cirkel", all(abs(math.hypot(p[0], p[1]) - 1.0) < 1e-9 for p in arc))
+        # podium van losse lijnen: delen met een kier van 1,5 m
+        segs = []
+        for i in range(6):
+            for j in range(4):
+                p = sq(i * 3.5, j * 3.5, i * 3.5 + 2.0, j * 3.5 + 2.0)
+                segs += [a + b for a, b in zip(p, p[1:] + p[:1])]
+        outs = fitting_outlines([segs])
+        self.check("podium van losse delen: toch één vlak", len(outs) == 1 and abs(polygon_area(outs[0]) - 19.5 * 12.5) < 25.0,
+                   "%d, %s m²" % (len(outs), fmt(polygon_area(outs[0]), 0) if outs else "–"))
+        # losse snippers
+        grid = {(i, j): 0 for i in range(20) for j in range(20)}
+        grid.update({(40 + i, 0): 0 for i in range(10)})
+        cells = [(i, j, 0.0, 0.0, 0.0) for i, j in grid]
+        found = {c[:2]: k for k, c in enumerate(cells)}
+        self.check("losse stukjes vloer kleiner dan 3 m² tellen niet mee", len(without_snippets(cells, found, 0.25)) == 400 and
+                   len(found) == 400)
+        # melding in Wereld
+        geo = app.scene.geo
+        keep = (geo.solid_n, geo.solid_bad, list(app.world_sel))
+        g = next((k for k, (_l, p) in enumerate(geo.groups) if p and app.stage.preview.get(("B", p[-1]))), 0)
+        geo.solid_n, geo.solid_bad = 4745, {g: 12}
+        app.show_section(5)
+        app._on_left_tab()
+        app.world_refresh()
+        self.root.update()
+        lb = app.lbl_world_solid
+        self.check("melding in Wereld", lb.winfo_ismapped() and lb.cget("text") ==
+                   "12 van de 4.745 solids niet gelezen. Klik om te zien welke.", lb.cget("text"))
+        got = app.world_show_unread()
+        self.root.update()
+        self.check("klik op de melding: het blok is gekozen en licht op in de tekening", got and list(app.world_sel) == got and
+                   bool(app.canvas.find_withtag("picksel")), ", ".join(n for _k, n in got))
+        self.shot("solids niet gelezen")
+        geo.solid_n, geo.solid_bad = keep[0], keep[1]
+        app.world_select(keep[2])
+        app.world_refresh()
+        self.root.update()
+        self.check("alles gelezen: geen melding", bool(geo.solid_bad) or not lb.winfo_manager(), "%d solids" % geo.solid_n)
+        # naam van een gebied uit de tekening
+        n0 = len(app.zones)
+        t0 = next((("B", p[-1]) for _l, p in geo.groups if p and outline_from_segments(app.scene.outline(("B", p[-1])))), None)
+        if t0 is not None:
+            app.world_outline([t0])
+            self.root.update()
+            new = app.zones[n0:]
+            self.check("gebied uit de tekening heet Podium of Gebied, nooit naar het blok", bool(new) and all(
+                re.match(r"^(Podium|Gebied \d+)$", zn.name) for zn in new), ", ".join(zn.name for zn in new))
+            del app.zones[n0:]
+            app.areas.refresh()
+            app.areas.invalidate()
+        app.show_section(0)
+        self.settle()
         self.check("terug als eerst", self.state() == self.start)
 
     def t_history(self):
