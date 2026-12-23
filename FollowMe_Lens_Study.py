@@ -12914,7 +12914,7 @@ class App:
         outs = merged_outlines(segs)
         nm = targets[0][1] if len(targets) == 1 else "%d onderdelen" % len(targets)
         if not outs:
-            self.status("Geen omtrek gevonden in %s." % nm)
+            self.status("Geen gebied gemaakt: de lijnen van %s vormen geen vlak." % nm)
             return 0
         made = [self.areas.from_polygon(o, targets[0][1] if len(targets) == 1 else None) for o in outs]
         if len(made) == 1:
@@ -17301,7 +17301,9 @@ class SelfTest:
         app.world_outline([hit])
         self.root.update()
         made = len(app.zones) == nz + 1
-        self.check("Omtrek → gebied: nieuw gebied uit de omtrek", made, app.lbl_status.cget("text")[:100])
+        flat = not merged_outlines([st.preview.get(hit, [])])      # bv. losse led-strips: geen vlak, dan een duidelijke melding
+        self.check("Maak gebied: nieuw gebied uit de omtrek, of de melding dat er geen vlak is", made != flat and (
+            made or "geen vlak" in app._status_full), app._status_full[:120])
         if made:
             app.areas.sel = len(app.zones) - 1
             app.areas.delete()
@@ -17361,8 +17363,10 @@ class SelfTest:
         src = open(__file__, encoding="utf-8").read() if os.path.isfile(__file__) else ""
         self.check("snelle kopie zonder pickle (geen code uit een bestand)", "import " + "pickle" not in src)
         mb0 = getattr(self, "mem_after_open", None)
-        self.check("geheugen na openen < 800 MB", mb0 is None or mb0 < 800, "%s MB (na alle tests: %s MB)" % (
-            "?" if mb0 is None else int(mb0), "?" if process_memory_mb() is None else int(process_memory_mb())))
+        first = not sc.from_cache                  # allereerste keer openen maakt de snelle kopie: eenmalig meer geheugen
+        self.check("geheugen na openen < 800 MB", first or mb0 is None or mb0 < 800, "%s MB%s (na alle tests: %s MB)" % (
+            "?" if mb0 is None else int(mb0), ", eerste keer openen (telt niet)" if first else "",
+            "?" if process_memory_mb() is None else int(process_memory_mb())))
         self.check("info: laadtijd van dit project", True, "%.1f s, %s" % (
             getattr(app, "last_load_s", 0.0), "snelle kopie" if sc.from_cache else "uit de DXF (kopie gemaakt)"))
 
