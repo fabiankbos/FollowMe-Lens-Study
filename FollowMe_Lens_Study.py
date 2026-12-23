@@ -47,7 +47,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.031.3"
+VERSION = "v0.032"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -178,7 +178,9 @@ TEXTS = {
     "hw_cam_h": ("Het camerabeeld lezen", None),
     "hw_cam1": ("Wat de camera ziet, met de echte lensvervorming uit het Follow-Me-lensprofiel.", None),
     "hw_cam2": ("Gekleurde punten zijn de heatmap op doelhoogte, donkere punten zijn geblokkeerd.", None),
-    "hw_cam3": ("Grijze vlakken zijn obstakels. Het kruis is het beeldmidden.", None),
+    "hw_cam3": ("Grijze vlakken zijn obstakels. Het kruis is het focuspunt.", None),
+    "hw_angle": ("De hoek waaronder de camera op de vloer kijkt (0° = plat, 90° = recht van boven). Goed is "
+                "25° tot 65°. Onder 20° is te plat: dan is slecht te zien of iemand vooraan of achteraan staat.", None),
     "hw_cam4": ("Personen staan erin als figuur, met hun lengte in pixels.", None),
     "hw_fm_h": ("Follow-Me-instellingen", None),
     "hw_fm1": ("Per camera de waarden zoals je ze in Follow-Me invult: Calculated Camera Position en Mirror/Flip.",
@@ -220,6 +222,18 @@ TEXTS = {
     "cp_t_worst": ("Slechtste plek", None),
     "cp_mount": ("Ophanghoogte", None),
     "cp_dist": ("Afstand tot het speelvlak", None),
+    # --- inkijkhoek (v0.032) ---
+    "an_name": ("Inkijkhoek", None),
+    "an_flat": ("Te plat", None),
+    "an_weak": ("Zwak", None),
+    "an_good": ("Goed", None),
+    "an_fair": ("Matig", None),
+    "an_steep": ("Te steil", None),
+    "an_val": ("%s in het focuspunt (%s)", None),
+    "an_part_small": ("%s op een klein deel (%s)", None),
+    "an_part_big": ("%s op een groot deel (%s)", None),
+    "an_part_all": ("%s op bijna de hele tracking area (%s)", None),
+    "an_unit": ("Hoek:", None),
     "cp_areas": ("Dekking per gebied", None),
     "cp_total": ("Totaal", None),
     "cp_fm": ("Follow-Me", None),
@@ -298,11 +312,11 @@ TEXTS = {
     "v_pos": ("Positie X / Y / Z", None),
     "v_ptr": ("Pan / Tilt / Roll", None),
     "v_height": ("Hoogte boven doelvlak", None),
-    "v_aim": ("Beeldmidden raakt doelvlak", None),
-    "v_aim_dist": ("Afstand tot beeldmidden", None),
-    "v_aim_img": ("Beeld op die afstand (B x H)", None),
-    "v_aim_pxm": ("Px/m in beeldmidden", None),
-    "v_aim_none": ("Beeldmidden", None),
+    "v_aim": ("Focuspunt", None),
+    "v_aim_dist": ("Afstand tot focuspunt", None),
+    "v_aim_img": ("Beeld bij focuspunt (B x H)", None),
+    "v_aim_pxm": ("Px/m in focuspunt", None),
+    "v_aim_none": ("Focuspunt", None),
     "v_aim_none_val": ("raakt doelvlak niet (camera kijkt omhoog)", None),
     "v_cover_area": ("Dekking %s", None),
     "v_cover_total": ("Dekking totaal", None),
@@ -1403,6 +1417,57 @@ QUALITY_CLASSES = []
 COLOR_NOT_VISIBLE = "#D5DBE3"
 COLOR_BLOCKED = "#6E7887"           # in beeld, maar zicht geblokkeerd door een obstakel
 PERSON_HEIGHT = 1.80
+
+
+# Inkijkhoek (v0.032): hoek waaronder de camera op een plek kijkt; 0° = plat over de vloer, 90° = recht van boven.
+# Vaste grenzen (geen instelling): ondergrens, naam, kleur. Onderbouwing: overdracht v0.032; ijken in v0.033.
+ANGLE_CLASSES = ((80.0, tx("an_steep"), "#E0533D"), (65.0, tx("an_fair"), "#F2B632"), (25.0, tx("an_good"), "#4FA84F"),
+                 (20.0, tx("an_weak"), "#D97A1E"), (-90.0, tx("an_flat"), "#E0533D"))
+ANGLE_FLAT, ANGLE_STEEP = 20.0, 80.0
+ANGLE_WARN_PCT = 25.0                    # vanaf dit deel van de tracking area krijgt de camera een teken in de lijst
+ANGLE_MARK = {"flat": "▼", "steep": "▲"}
+
+
+def view_angle(cam, x, y, z):
+    """Inkijkhoek in graden van camera cam op punt (x, y, z)."""
+    return math.degrees(math.atan2(cam.z - z, math.hypot(x - cam.x, y - cam.y)))
+
+
+def angle_class(deg):
+    """(naam, kleur) bij een inkijkhoek, gerekend met de waarde zoals hij getoond wordt (1 decimaal)."""
+    deg = round(deg, 1)
+    for lo, name, col in ANGLE_CLASSES:
+        if deg >= lo:
+            return name, col
+    return ANGLE_CLASSES[-1][1:]
+
+
+def angle_flag(st):
+    """Waarschuwing voor de cameralijst: "flat", "steep" of None. Slecht in het focuspunt, of slecht op meer dan
+    ANGLE_WARN_PCT van de tracking area."""
+    aim = st.get("angle_aim")
+    if aim is not None:
+        name = angle_class(aim)[0]
+        if name == tx("an_flat"):
+            return "flat"
+        if name == tx("an_steep"):
+            return "steep"
+    flat, steep = st.get("angle_flat") or 0.0, st.get("angle_steep") or 0.0
+    if max(flat, steep) <= ANGLE_WARN_PCT:
+        return None
+    return "flat" if flat >= steep else "steep"
+
+
+def angle_parts(st):
+    """Gewone zinnen over het deel dat te plat of te steil is, bv. 'Te plat op een klein deel (12 %)'."""
+    out = []
+    for key, name in (("angle_flat", tx("an_flat")), ("angle_steep", tx("an_steep"))):
+        pct = st.get(key) or 0.0
+        if pct >= 1.0:                              # een paar losse plekken aan de rand zijn geen melding waard
+            size = "an_part_small" if pct <= 25.0 else "an_part_big" if pct <= 75.0 else "an_part_all"
+            shown = "%d %%" % min(99 if pct < 100.0 else 100, int(round(pct)))
+            out.append(tx(size, name, shown))
+    return out
 
 
 class Lens:
@@ -3152,6 +3217,24 @@ class Analysis:
             out = self._colors[ck] = self._colors_now(mode, sel, fade_bg)
         return out
 
+    def angle_colors(self, i):
+        """Kleur van de inkijkhoek van camera i per cel (zonder te kijken of de cel in beeld is); één keer rekenen."""
+        out = self._colors.get(("hoek", i))
+        if out is None:
+            cam = self.cameras[i]
+            cx, cy, cz = cam.x, cam.y, cam.z
+            hypot, atan2 = math.hypot, math.atan2
+            lims = [(math.radians(lo), col) for lo, _n, col in ANGLE_CLASSES]
+            out = []
+            for x, y, z in self.cells:
+                a = atan2(cz - z, hypot(x - cx, y - cy))
+                for lo, col in lims:
+                    if a >= lo:
+                        break
+                out.append(col)
+            self._colors[("hoek", i)] = out
+        return out
+
     def _colors_now(self, mode, sel, fade_bg):
         n = len(self.cells)
         if mode == "off":
@@ -3195,7 +3278,10 @@ class Analysis:
         eff = self.per_cam[sel]
         raw = self.raw[sel]
         mask = self.masks[sel]
-        if mask is None:
+        if mode == "angle":
+            out = [COLOR_NOT_VISIBLE if r is None else COLOR_BLOCKED if v is None else col
+                   for v, r, col in zip(eff, raw, self.angle_colors(sel))]
+        elif mask is None:
             out = [quality_color(v) for v in eff]
         else:
             out = [quality_color(v) if v is not None else (COLOR_BLOCKED if (mk and r is not None) else COLOR_NOT_VISIBLE)
@@ -3252,6 +3338,9 @@ class Analysis:
         vis = 0
         blocked = 0
         pmin = pmax = dmin = dmax = None
+        a_sum, a_flat, a_steep = 0.0, 0, 0                   # inkijkhoek over de zichtbare tracking area (v0.032)
+        asin, cam_z = math.asin, cam.z
+        lim_flat, lim_steep = math.radians(ANGLE_FLAT), math.radians(ANGLE_STEEP)
         for idx, q in enumerate(eff):
             if count is not None and not count[idx]:
                 continue
@@ -3270,6 +3359,12 @@ class Analysis:
                 dmin = dist
             if dmax is None or dist > dmax:
                 dmax = dist
+            a = asin((cam_z - z) / dist) if dist > 1e-9 else 0.0
+            a_sum += a
+            if a < lim_flat:
+                a_flat += 1
+            elif a >= lim_steep:
+                a_steep += 1
         areas = []
         ca = self.grid.cell_area
         chosen = None if count is None else set(cam.areas or ())
@@ -3288,6 +3383,9 @@ class Analysis:
             "pxm_max": pmax,
             "dist_min": dmin,
             "dist_max": dmax,
+            "angle_avg": math.degrees(a_sum / vis) if vis else None,
+            "angle_flat": 100.0 * a_flat / vis if vis else 0.0,
+            "angle_steep": 100.0 * a_steep / vis if vis else 0.0,
         }
         for key, dist in (("near", dmin), ("far", dmax)):
             if dist is not None:
@@ -3298,10 +3396,12 @@ class Analysis:
             sm = pc.sample(hit[0], hit[1], hit[2])
             st["aim"] = hit[:3]
             st["aim_dist"] = hit[3]
+            st["angle_aim"] = view_angle(cam, *hit[:3])
             st["aim_pxm"] = None if sm is None else sm[2]
         else:
             st["aim"] = None
             st["aim_dist"] = None
+            st["angle_aim"] = None
             st["aim_pxm"] = None
         st["height_above_target"] = cam.z - plane_z
         st["plane_z"] = plane_z
@@ -3313,8 +3413,9 @@ class Analysis:
 # ===========================================================================
 
 # Heatmapmodi: vaste sleutel + label (het label is alleen tekst, nooit de identiteit)
-HEAT_MODES = [("selected", "Geselecteerde camera"), ("shared", "Gedeeld"), ("overlap", "Overlap"), ("off", "Uit")]
+HEAT_MODES = [("selected", "Geselecteerde camera"), ("angle", "Inkijkhoek"), ("shared", "Gedeeld"), ("overlap", "Overlap"), ("off", "Uit")]
 HEAT_MULTICAM = ("shared", "overlap")        # alleen met multicam aan
+HEAT_SINGLE = ("selected", "angle")          # gaat over de gekozen camera (tracking area, knop daarvoor)
 HEAT_LABEL = dict(HEAT_MODES)
 HEAT_KEY = {label: key for key, label in HEAT_MODES}
 COUNT_COLORS = ["#D5DBE3", "#9CC9F5", "#4A97E8", "#1C5FB8"]
@@ -3332,6 +3433,14 @@ def legend_items(mode, compact=False):
         if compact:
             items.append((None, tx("lg_usable_short", round(OVERLAP_MIN[0]))))
         return items
+    if mode == "angle":
+        items = [(None, tx("an_unit"))]
+        hi = None
+        for lo, name, col in ANGLE_CLASSES:
+            rng = "≥%d" % lo if hi is None else "<%d" % hi if lo < 0 else "%d–%d" % (lo, hi)
+            items.insert(1, (col, "%s %s" % (name, rng)))        # van plat naar steil
+            hi = lo
+        return items + [(COLOR_NOT_VISIBLE, tx("not_visible")), (COLOR_BLOCKED, tx("blocked"))]
     # kort: de eenheid één keer vooraan, niet alleen achter 'Slecht' (v0.031.1)
     items = [(None, "px/m:")] if compact else []
     prev = None
@@ -3367,6 +3476,13 @@ def legend_person_text():
         prev = th
     lines.append("(px/m = pixels per meter op doelhoogte)")
     return "\n".join(lines)
+
+
+def legend_angle_text():
+    """Tooltip bij de legenda van de inkijkhoek (v0.032)."""
+    return ("Hoek waaronder de camera op de vloer kijkt.\n0° = plat over het podium, 90° = recht van boven.\n"
+            "Te plat: slecht te zien of iemand vooraan of achteraan staat.\n"
+            "Te steil: hoogte en houding van de persoon zijn slecht te zien.")
 
 
 def camera_glyph(cam, plane_z, res):
@@ -3499,11 +3615,11 @@ def camera_box(w, h, res):
     return (w - bw) // 2, (h - bh) // 2, max(bw, 16), max(bh, 9)
 
 
-def view_image_steps(stage, analysis, cam_index, w, h, context=True, dots=True):
+def view_image_steps(stage, analysis, cam_index, w, h, context=True, dots=True, angle=False):
     """Camerabeeld als PPM, in kleine stappen (generator; returnwaarde = PPM-bytes).
     dots=False: zonder de heatmap-punten (operator view: zoals de volgspotter het ziet)."""
     dots, polys, opolys, fills, cpolys = yield from camera_view_steps(stage, analysis, cam_index, w, h, context,
-                                                                       dots=dots)
+                                                                       dots=dots, angle=angle)
     buf = bytearray(_rgb(COL_VIEW_BG) * (w * h))
     fb = _rgb(VIEW_OBST_FILL)
     for k, t in enumerate(fills):
@@ -3519,10 +3635,12 @@ def view_image_steps(stage, analysis, cam_index, w, h, context=True, dots=True):
     return b"P6 %d %d 255\n" % (w, h) + bytes(buf)
 
 
-def camera_view_steps(stage, analysis, cam_index, w, h, context=True, light=False, dots=True):
+def camera_view_steps(stage, analysis, cam_index, w, h, context=True, light=False, dots=True, angle=False):
     """Generatorversie van camera_view_geometry: levert af en toe None op (interface kan tussendoor
     werken); returnwaarde = (dots, polylijnen, obstakel-polylijnen, obstakelvlakken, context-polylijnen).
-    light=True: alleen punten en lijnen van het speelvlak (live beeld tijdens slepen)."""
+    light=True: alleen punten en lijnen van het speelvlak (live beeld tijdens slepen).
+    angle=True: punten in de kleur van de inkijkhoek in plaats van px/m."""
+    acol = analysis.angle_colors(cam_index) if angle else None
     pc = PosedCamera(analysis.cameras[cam_index], analysis.res)
     W, H = float(pc.W), float(pc.H)
     sx = w / W
@@ -3536,7 +3654,7 @@ def camera_view_steps(stage, analysis, cam_index, w, h, context=True, light=Fals
             if cnt is not None and not cnt[idx]:
                 col = VIEW_OUT_DOT                                  # buiten de tracking area: klein en grijs
             else:
-                col = VIEW_BLOCKED_DOT if (mask is not None and mask[idx]) else quality_color(sm[2])
+                col = VIEW_BLOCKED_DOT if (mask is not None and mask[idx]) else acol[idx] if acol else quality_color(sm[2])
             dots.append((sm[0] * sx, sm[1] * sy, col))
     lo_u, hi_u, lo_v, hi_v = -0.5 * W, 1.5 * W, -0.5 * H, 1.5 * H
     fov_half = math.atan(math.sqrt(pc.lens._limit)) if not pc.lens.fisheye else pc.lens._limit
@@ -4775,6 +4893,9 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
     y = _pdf_section(pdf, lx, y, tx("hw_blk_h"), cw)
     pdf.rect(lx, y - 8, 14, 10, fill=COLOR_BLOCKED)
     y = _pdf_para(pdf, lx + 22, y, tx("hw_blk1"), cw - 22)
+    y += 12
+    y = _pdf_section(pdf, lx, y, tx("an_name"), cw)
+    y = _pdf_para(pdf, lx, y, tx("hw_angle"), cw)
     # rechterkolom
     y = _pdf_section(pdf, rx, 80, tx("hw_cam_h"), cw)
     for k in ("hw_cam1", "hw_cam2", "hw_cam3", "hw_cam4"):
@@ -4825,11 +4946,13 @@ def fm_values(cam):
 def camera_summary(cam, st):
     """Wat de camerapagina van de PDF toont (v0.028.1: kort, voor de klant) -> dict:
       tiles  [(label, waarde, kleur of None)]  Dekking, Px/m, Persoon 1,80 m, Slechtste plek (kleur = kwaliteit)
-      rows   [(label, waarde)]                 Camera, Lens, Ophanghoogte, Afstand tot het speelvlak, Geblokkeerd
+      rows   [(label, waarde)]                 Camera, Lens, Ophanghoogte, Afstand, Inkijkhoek, Geblokkeerd
       areas  [(naam, %, m²)]                   dekking per gebied, gebieden met 0 % weg; leeg bij één gebied
       total  (%, m²)
+      marks  {label: kleur}                    kleurstip vóór de waarde van die regel (inkijkhoek, v0.032)
       fm     [(label, waarde)]                 Follow-Me: Position, Rotation, hFov + Mirror/Flip"""
     pmin, pmax = st.get("pxm_min"), st.get("pxm_max")
+    aim = st.get("angle_aim")
     tiles = [(tx("cp_t_cover"), fmt(st.get("coverage"), 1, "%"), None),
              (tx("cp_t_pxm"), "%s – %s" % (fmt(pmin, 0), fmt(pmax, 0)), None),
              (tx("cp_t_person"), tx("range_px", fmt(person_px(pmin), 0), fmt(person_px(pmax), 0)), None),
@@ -4839,6 +4962,7 @@ def camera_summary(cam, st):
         ([(tx("ta"), ", ".join(cam.areas))] if cam.areas else []) + [
         (tx("cp_mount"), fmt(cam.z, 2, "m")),
         (tx("cp_dist"), "%s – %s" % (fmt(st.get("dist_min"), 1), fmt(st.get("dist_max"), 1, "m"))),
+        (tx("an_name"), "–" if aim is None else tx("an_val", fmt(aim, 1, "°"), angle_class(aim)[0].lower())),
         (tx("v_blocked"), "%s  (%s)" % (fmt(st.get("blocked", 0.0), 1, "%"), fmt(st.get("blocked_area", 0.0), 0, "m²")))]
     areas = st.get("areas", [])
     areas = [(n, pct, m2) for n, pct, m2 in areas if pct and pct > 0.0] if len(areas) > 1 else []
@@ -4847,7 +4971,8 @@ def camera_summary(cam, st):
     fm = [(tx("cp_fm_pos"), "%s / %s / %s" % (fmt(v["x"], 2), fmt(v["y"], 2), fmt(v["z"], 2))),
           (tx("cp_fm_rot"), "%s / %s / %s" % (fmt(v["rx"], 2), fmt(v["ry"], 2), fmt(v["rz"], 2))),
           (tx("cp_fm_misc"), "%s  •  %s / %s" % (fmt(v["hfov"], 2, "°"), onoff(v["mirror"]), onoff(v["flip"])))]
-    return {"tiles": tiles, "rows": rows, "areas": areas, "total": (st.get("coverage"), st.get("area")), "fm": fm}
+    return {"tiles": tiles, "rows": rows, "areas": areas, "total": (st.get("coverage"), st.get("area")), "fm": fm,
+            "marks": {} if aim is None else {tx("an_name"): angle_class(aim)[1]}}
 
 
 def _pdf_tiles(pdf, x, y, tiles, width):
@@ -5093,6 +5218,13 @@ def camera_value_rows(cam, st, analysis):
     return rows
 
 
+def camera_more_rows(cam, st, analysis):
+    """Onder 'Meer gegevens' in Waarden (v0.032): wat niet al in de blokken of in Eigenschappen staat."""
+    keep = {tx(k) for k in ("v_camera", "v_profile", "v_fov", "v_res", "v_height", "v_aim", "v_aim_dist", "v_aim_img",
+                            "v_aim_none", "v_near_img", "v_far_img")}
+    return [r for r in camera_value_rows(cam, st, analysis) if r[0] in keep]
+
+
 def multicam_table(analysis):
     """Camera's van de multicam-groep naast elkaar (scherm én PDF) -> (kolomkoppen, rijen, totalen)."""
     cams = [analysis.cameras[i] for i in analysis.group]
@@ -5188,8 +5320,9 @@ def _pdf_operator(pdf, stage, analysis, idxs, people_by_cam):
         pdf.rect(vx, vy, mw, mh, stroke="#3A4656", lw=0.6)
 
 
-def _pdf_value_table(pdf, x, y, rows, width, step, label_w=132):
-    """Waardenlijst (label grijs, waarde vet) met om-en-om regels -> y onder de lijst."""
+def _pdf_value_table(pdf, x, y, rows, width, step, label_w=132, marks=None):
+    """Waardenlijst (label grijs, waarde vet) met om-en-om regels -> y onder de lijst. marks: {label: kleur} geeft
+    een kleurstip vóór de waarde."""
     size = 8.0 if step >= 13 else 7.2
     for i, (k, v) in enumerate(rows):
         if k is None:
@@ -5198,7 +5331,11 @@ def _pdf_value_table(pdf, x, y, rows, width, step, label_w=132):
         if i % 2 == 0:
             pdf.rect(x - 4, y - step + 5, width, step, fill=PDF_ROW)
         pdf.text(x, y, pdf_fit(k, size, label_w - 4), size, False, PDF_MUTED)
-        pdf.text(x + label_w, y, pdf_fit(v, size, width - label_w - 6, True), size, True)
+        dx = 0.0
+        if marks and k in marks:
+            pdf.rrect(x + label_w, y - 6.2, 6.5, 6.5, 3.2, fill=marks[k])
+            dx = 10.0
+        pdf.text(x + label_w + dx, y, pdf_fit(v, size, width - label_w - 6 - dx, True), size, True)
         y += step
     return y
 
@@ -5360,7 +5497,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
         sm = camera_summary(cam, analysis.stats[ci])
         y = _pdf_tiles(pdf, x, 64, sm["tiles"], w) + 16
         people = people_by_cam.get(ci) or []
-        y = _pdf_value_table(pdf, x + 4, y, sm["rows"], w, 14.0, label_w=130) + 6
+        y = _pdf_value_table(pdf, x + 4, y, sm["rows"], w, 14.0, label_w=130, marks=sm["marks"]) + 6
         one = cam.areas[0] if cam.areas and len(cam.areas) == 1 and not sm["areas"] else None
         pdf.text(x, y, tx("cp_areas"), 9.5, True)
         y += 14
@@ -5619,6 +5756,7 @@ def setup_style(root, scale=1.0):
     style.configure("Muted.TLabel", background=COL_CARD, foreground=COL_MUTED, font=(FONT_FAMILY, 9))
     style.configure("Head.TLabel", background=COL_CARD, foreground=COL_TEXT, font=(FONT_HEAD, 12))
     style.configure("Value.TLabel", background=COL_CARD, foreground=COL_TEXT, font=bold)
+    style.configure("Big.TLabel", background=COL_CARD, foreground=COL_TEXT, font=(FONT_HEAD, 16))
     style.configure("Small.TLabel", background=COL_CARD, foreground=COL_TEXT, font=(FONT_FAMILY, 9))
     style.configure("Warn.TLabel", background=COL_CARD, foreground=t["warn"], font=(FONT_FAMILY, 9))
     style.configure("Title.TLabel", background=t["menu"], foreground=COL_TEXT, font=(FONT_HEAD, 12))
@@ -8064,6 +8202,9 @@ class App:
         self.tree.bind("<Configure>", lambda e: self._fit_tree_cols(), add="+")
         self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
         self.tree.bind("<Button-1>", self.on_tree_click, add="+")
+        self._tree_tip_row = None
+        self.tree.bind("<Motion>", self._tree_tip, add="+")
+        self.tree.bind("<Leave>", lambda e: self._tree_tip(None), add="+")
         self.btn_add = ttk.Button(bf, text="+ Camera", style="Accent.TButton", command=self.add_camera)
         self.btn_add.grid(row=0, column=0, sticky="ew")
         self.btn_dup = ttk.Button(bf, text="Kopie", style="Soft.TButton", command=self.dup_camera)
@@ -8196,10 +8337,10 @@ class App:
         self.btn_fit = ttk.Button(tb, text="Passend", style="Soft.TButton", width=0, command=self.fit_view)
         self.btn_fit.pack(side="right")
         self.var_heat = tk.StringVar(value=HEAT_LABEL["selected"])
-        self.cmb_heat = ttk.Combobox(tb, textvariable=self.var_heat, values=[HEAT_LABEL["selected"], HEAT_LABEL["off"]],
+        self.cmb_heat = ttk.Combobox(tb, textvariable=self.var_heat, values=[lab for key, lab in HEAT_MODES if key not in HEAT_MULTICAM],
                                      state="readonly", width=19)
         self.cmb_heat.pack(side="right", padx=(0, 8))
-        self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: (self._build_legend(), self.invalidate("heat"),
+        self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: (self._build_legend(), self.invalidate("heat", "view"),
                                                               self._update_ta_button()))
         self.btn_ta = ttk.Button(tb, text="", style="Soft.TButton", width=0, command=self.show_tracking_area)
         self._ta_short = False
@@ -8395,9 +8536,8 @@ class App:
         self.values.bind("<Configure>", lambda e: self.val_canvas.configure(
             scrollregion=(0, 0, self.values.winfo_reqwidth(), self.values.winfo_reqheight())))
         for wdg in (self.val_canvas, self.values):
-            wdg.bind("<MouseWheel>", lambda e: self.val_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
-            wdg.bind("<Button-4>", lambda e: self.val_canvas.yview_scroll(-1, "units"))
-            wdg.bind("<Button-5>", lambda e: self.val_canvas.yview_scroll(1, "units"))
+            self._val_wheel(wdg)
+        self._build_value_blocks()
         self.mc_frame = ttk.Frame(self.nb_vals, style="Inner.TFrame", padding=(0, 6, 0, 0))
         self.nb_vals.add(self.mc_frame, text="Multicam")
         self.nb_vals.tab(TAB_MC, state="hidden")
@@ -8440,8 +8580,8 @@ class App:
                                            "Poppetjes = personen (tabblad Personen) met hun lengte in pixels.",
                             parent=self.root)
 
-    def _widget_tip(self, widget, show):
-        """Tooltip (tekst in widget._tip_text) onder een knop."""
+    def _widget_tip(self, widget, show, box=None):
+        """Tooltip (tekst in widget._tip_text) onder een knop, of onder een regel (box = x, y, b, h) in een lijst."""
         if self._tip is not None:
             self._tip.destroy()
             self._tip = None
@@ -8455,7 +8595,8 @@ class App:
                      background="card2", foreground="text").pack()
         tip.update_idletasks()
         x = min(widget.winfo_rootx(), self.root.winfo_rootx() + self.root.winfo_width() - tip.winfo_reqwidth() - 8)
-        tip.geometry("+%d+%d" % (max(0, x), widget.winfo_rooty() + widget.winfo_height() + 4))
+        tip.geometry("+%d+%d" % (max(0, x), widget.winfo_rooty() + (box[1] + box[3] if box else
+                                                                          widget.winfo_height()) + 4))
         self._tip = tip
 
     def _legend_tip(self, show):
@@ -8467,7 +8608,8 @@ class App:
             return
         tip = tk.Toplevel(self.root)
         tip.wm_overrideredirect(True)
-        self._themed(tk.Label(tip, text=legend_person_text(), justify="left", font=(FONT_FAMILY, 9), padx=10, pady=6,
+        self._themed(tk.Label(tip, text=legend_angle_text() if self.heat_mode() == "angle" else legend_person_text(),
+                              justify="left", font=(FONT_FAMILY, 9), padx=10, pady=6,
                               borderwidth=1, relief="solid"), background="card2", foreground="text").pack()
         tip.update_idletasks()
         x = self.legend.winfo_rootx()
@@ -8528,6 +8670,7 @@ class App:
                     pass
         self._paint_icons()
         self._rail_marks()
+        self._draw_angle_scale()
         for w in [self.root] + [c for c in self.root.winfo_children() if isinstance(c, tk.Toplevel)]:
             set_titlebar(w)
         self._lines = None
@@ -8902,7 +9045,7 @@ class App:
         """Camerakleur als gebied 'name' bij de tracking area van de geselecteerde camera hoort (en die camera niet
         alle gebieden doet en de heatmap die camera toont), anders None."""
         c = self.cameras[self.sel] if self.sel is not None and self.sel < len(self.cameras) else None
-        if c is None or not c.areas or self.heat_mode() != "selected" or name not in c.areas:
+        if c is None or not c.areas or self.heat_mode() not in HEAT_SINGLE or name not in c.areas:
             return None
         return c.color
 
@@ -8924,7 +9067,7 @@ class App:
         if an is None or not self._analysis_usable():
             return False
         mode = self.heat_mode()
-        if mode == "selected":
+        if mode in HEAT_SINGLE:
             return self.sel is not None and self.sel < len(an.counts) and an.counts[self.sel] is not None
         if mode in HEAT_MULTICAM:
             return bool(an.group) and not all(an.counted)
@@ -8939,7 +9082,7 @@ class App:
         if not hasattr(self, "btn_ta"):
             return
         c = self.cameras[self.sel] if self.sel is not None and self.sel < len(self.cameras) else None
-        show = (c is not None and self.stage is not None and self.heat_mode() == "selected"
+        show = (c is not None and self.stage is not None and self.heat_mode() in HEAT_SINGLE
                 and self.view_mode() != "operator")
         if c is not None:
             full = "%s: %s ▾" % (tx("ta"), pdf_fit(self.ta_text(c), 9, 150))
@@ -9092,7 +9235,8 @@ class App:
         x, y, line_h = 0, 2, 18
         items = list(legend_items(self.heat_mode(), compact=True))
         if self._ta_in_view():
-            items.append((_mix(QUALITY_CLASSES[1][2], THEME["plan_bg"], 1.0 - TRACK_FADE), tx("ta_out")))
+            good = ANGLE_CLASSES[2][2] if self.heat_mode() == "angle" else QUALITY_CLASSES[1][2]
+            items.append((_mix(good, THEME["plan_bg"], 1.0 - TRACK_FADE), tx("ta_out")))
         for col, text in items:
             t = cv.create_text(0, 0, text=text, anchor="nw", font=font, fill=COL_MUTED)
             x0, _y0, x1, _y1 = cv.bbox(t)
@@ -9478,7 +9622,9 @@ class App:
         for i, c in enumerate(self.cameras):
             cov = fmt(an.stats[i]["coverage"], 0, "%") if an is not None else ""
             vals = ("✓" if c.mc else "–", c.lens, cov)
-            name = "  " + c.name + (TA_MARK if c.areas else "")     # eigen tracking area: dekking gaat over een deel
+            flag = angle_flag(an.stats[i]) if an is not None else None         # inkijkhoek te plat/te steil (v0.032)
+            name = "  " + c.name + ("  " + ANGLE_MARK[flag] if flag else "") + \
+                (TA_MARK if c.areas else "")                        # eigen tracking area: dekking gaat over een deel
             if rebuild:
                 self.tree.insert("", "end", iid=str(i), text=name, values=vals)
             else:
@@ -9486,6 +9632,31 @@ class App:
         if self.sel is not None and str(self.sel) in self.tree.get_children():
             if self.tree.selection() != (str(self.sel),):
                 self.tree.selection_set(str(self.sel))
+
+    def angle_tip_text(self, i):
+        """Uitleg bij het teken ▼/▲ achter de cameranaam; leeg als er niets mis is."""
+        an = self.analysis
+        if not self._analysis_usable() or not 0 <= i < len(an.stats) or angle_flag(an.stats[i]) is None:
+            return ""
+        st = an.stats[i]
+        lines = list(angle_parts(st))
+        if st.get("angle_aim") is not None:
+            lines.insert(0, "%s %s" % (tx("an_name"), tx("an_val", fmt(st["angle_aim"], 1, "°"),
+                                                          angle_class(st["angle_aim"])[0].lower())))
+        return "\n".join(lines)
+
+    def _tree_tip(self, ev):
+        """Tooltip bij een cameranaam met ▼ of ▲ (v0.032)."""
+        row = None
+        if ev is not None and self.tree.identify_column(ev.x) == "#0":
+            iid = self.tree.identify_row(ev.y)
+            if iid and self.angle_tip_text(int(iid)):
+                row = iid
+        if row == self._tree_tip_row:
+            return
+        self._tree_tip_row = row
+        self.tree._tip_text = self.angle_tip_text(int(row)) if row is not None else ""
+        self._widget_tip(self.tree, row is not None, None if row is None else self.tree.bbox(row, "#0"))
 
     def select(self, idx):
         self.sel = idx
@@ -10459,12 +10630,14 @@ class App:
             self._view_key = None
             return
         cam = an.cameras[self.sel]
+        angle = self.heat_mode() == "angle"            # punten in dezelfde kleuren als de plattegrond (v0.032)
         if self._dragging() or an.grid.coarse:
             # live beeld tijdens slepen: punten (grof raster) en lijnen van het speelvlak, geen obstakelvlakken
             self._view_gen = None
             self._view_key = None
             t0 = time.perf_counter()
-            dots, polys, _o, _f, _c = run_steps(camera_view_steps(self.stage, an, self.sel, w, h, False, light=True))
+            dots, polys, _o, _f, _c = run_steps(camera_view_steps(self.stage, an, self.sel, w, h, False, light=True,
+                                                                  angle=angle))
             lens = cam.lens_obj()
             self.lbl_view.configure(text="Camerabeeld – %s (%s)" % (cam.name, lens.name))
             self._show_view(dots_ppm(dots, w, h, COL_VIEW_BG), lens, False, "live", polys)
@@ -10473,7 +10646,7 @@ class App:
                 self.root.update_idletasks()
                 self._perf_log("camerabeeld", rekenen=t1 - t0, tekenen=time.perf_counter() - t1)
             return
-        key = (id(self.stage), an.view_key(self.sel), self.var_context.get())   # sleutel uit de getekende analyse
+        key = (id(self.stage), an.view_key(self.sel), self.var_context.get(), angle)   # sleutel uit de getekende analyse
         if key == self._view_key:
             if self._view_gen is not None and self._view_job is None:
                 self._view_job = self.root.after(1, self._view_tick)     # opbouw hervatten
@@ -10490,13 +10663,16 @@ class App:
         pc = PosedCamera(cam, an.res)
         sxv, syv = w / float(pc.W), h / float(pc.H)
         mask = an.masks[self.sel]
+        acol = an.angle_colors(self.sel) if angle else None
         dots = []
         for idx, sm in enumerate(pc.sample_points(an.cells)):
             if sm is not None:
                 dots.append((sm[0] * sxv, sm[1] * syv,
-                             VIEW_BLOCKED_DOT if (mask is not None and mask[idx]) else quality_color(sm[2])))
+                             VIEW_BLOCKED_DOT if (mask is not None and mask[idx]) else
+                             acol[idx] if acol else quality_color(sm[2])))
         self._show_view(dots_ppm(dots, w, h, COL_VIEW_BG), lens, False)
-        self._view_gen = (key, lens, view_image_steps(self.stage, an, self.sel, w, h, self.var_context.get()))
+        self._view_gen = (key, lens, view_image_steps(self.stage, an, self.sel, w, h, self.var_context.get(),
+                                                      angle=angle))
         self._view_job = self.root.after(1, self._view_tick)
 
     def _view_tick(self):
@@ -10903,11 +11079,186 @@ class App:
             self._person_tag(cv, hx, hy - 2, p.name, (FONT_FAMILY, 8, "bold"))
 
     # ------------------------------------------------------------- waarden
+    def _val_wheel(self, wdg):
+        """Scrollwiel boven een onderdeel van het paneel Waarden scrolt dat paneel."""
+        wdg.bind("<MouseWheel>", lambda e: self.val_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        wdg.bind("<Button-4>", lambda e: self.val_canvas.yview_scroll(-1, "units"))
+        wdg.bind("<Button-5>", lambda e: self.val_canvas.yview_scroll(1, "units"))
+
+    def _build_value_blocks(self):
+        """Paneel Waarden (v0.032): drie blokken (Inkijkhoek, Beeldkwaliteit, Dekking) met één groot getal, en
+        'Meer gegevens' dat open- en dichtklapt."""
+        S = self.S
+        fr = self.val_blocks = ttk.Frame(self.values, style="Inner.TFrame")
+        fr.pack(fill="x")
+        self._val_w = w = {}
+
+        def block(key, title, sub="", first=False):
+            if not first:
+                self._themed(tk.Frame(fr, height=1), background="border").pack(fill="x", pady=(S(8), S(6)))
+            head = ttk.Frame(fr, style="Inner.TFrame")
+            head.pack(fill="x")
+            ttk.Label(head, text=title, style="Head.TLabel", font=(FONT_HEAD, 11)).pack(side="left")
+            if sub:
+                ttk.Label(head, text=sub, style="Muted.TLabel").pack(side="right")
+            big = ttk.Frame(fr, style="Inner.TFrame")
+            big.pack(fill="x")
+            f = (FONT_HEAD, 17)              # los gezet: een lettertype uit de stijl komt niet door op een ttk.Label
+            w[key + "_dot"] = ttk.Label(big, text="", style="Big.TLabel", font=(FONT_FAMILY, 11))
+            if key != "cover":
+                w[key + "_dot"].pack(side="left", padx=(0, S(5)))
+            w[key] = ttk.Label(big, text="", style="Big.TLabel", font=f)
+            w[key].pack(side="left")
+            w[key + "_name"] = ttk.Label(big, text="", style="Value.TLabel")
+            w[key + "_name"].pack(side="left", padx=(S(8), 0), anchor="s", pady=(0, S(3)))
+
+        def line(key, label):
+            row = ttk.Frame(fr, style="Inner.TFrame")
+            row.pack(fill="x")
+            ttk.Label(row, text=label, style="Muted.TLabel").pack(side="left")
+            w[key] = ttk.Label(row, text="", style="Card.TLabel")
+            w[key].pack(side="right")
+        block("angle", tx("an_name"), "in het focuspunt", first=True)
+        self.angle_scale = self._themed(tk.Canvas(fr, height=S(38), highlightthickness=0), background="card")
+        self.angle_scale.pack(fill="x", pady=(S(2), 0))
+        self.angle_scale.bind("<Configure>", lambda e: self._draw_angle_scale())
+        self._angle_vals = (None, None)
+        line("angle_avg", "Gemiddeld over de tracking area")
+        w["angle_text"] = ttk.Label(fr, text="", style="Card.TLabel", justify="left")
+        w["angle_text"].pack(anchor="w", fill="x")
+        block("pxm", "Beeldkwaliteit", "in het focuspunt")
+        line("pxm_range", "Hele tracking area")
+        line("person", "Persoon van 1,80 m")
+        block("cover", "Dekking")
+        self.val_areas = ttk.Frame(fr, style="Inner.TFrame")
+        self.val_areas.pack(fill="x")
+        self.val_areas.columnconfigure(0, weight=1)
+        self._val_area_rows = []
+        line("blocked", "Geblokkeerd")
+        line("dist", "Afstand")
+        self._more_open = False
+        self.btn_more = ttk.Button(self.values, text="▸ Meer gegevens", style="Soft.TButton", width=0,
+                                   command=self.toggle_more)
+        self.btn_more.pack(anchor="w", pady=(S(10), S(4)))
+        self.val_more = ttk.Frame(self.values, style="Inner.TFrame")
+
+        def wire(x):
+            self._val_wheel(x)
+            for c in x.winfo_children():
+                wire(c)
+        wire(fr)
+        self._val_wheel(self.btn_more)
+        self._val_wheel(self.val_more)
+
+    def toggle_more(self):
+        """'Meer gegevens' open of dicht."""
+        self._more_open = not self._more_open
+        self.btn_more.configure(text="▾ Meer gegevens" if self._more_open else "▸ Meer gegevens")
+        if self._more_open:
+            self.val_more.pack(fill="x")
+        else:
+            self.val_more.pack_forget()
+
+    def _draw_angle_scale(self):
+        """Schaal 0–90° in de kleuren van de klassen; rondje = focuspunt, streepje = gemiddelde."""
+        cv, S = self.angle_scale, self.S
+        cv.delete("all")
+        m = S(7)
+        width = cv.winfo_width() - 2 * m
+        if width < 40:
+            return
+        px = lambda a: m + width * min(90.0, max(0.0, a)) / 90.0
+        y0, y1 = S(13), S(21)
+        hi = 90.0
+        for lo, _name, col in ANGLE_CLASSES:
+            cv.create_rectangle(px(lo), y0, px(hi), y1, fill=col, outline="", tags="klasse")
+            hi = lo
+        for a, dx in ((20, -S(3)), (25, S(3)), (65, 0), (80, 0)):
+            cv.create_text(px(a) + dx, y1 + S(2), text="%d" % a, fill=COL_MUTED, font=(FONT_FAMILY, 8),
+                           anchor="ne" if a == 20 else "nw" if a == 25 else "n")
+        aim, avg = self._angle_vals
+        if avg is not None:
+            cv.create_rectangle(px(avg) - S(1), y0 - S(4), px(avg) + S(1), y1 + S(3), fill=COL_TEXT, outline=COL_CARD,
+                                tags="gemiddeld")
+        if aim is not None:
+            r = S(4)
+            cv.create_oval(px(aim) - r, S(6) - r, px(aim) + r, S(6) + r, fill=COL_TEXT, outline="", tags="focus")
+
+    def _show_value_blocks(self, cam, st):
+        """De drie blokken vullen; zonder camera staan ze niet in beeld."""
+        fr = self.val_blocks
+        if st is None:
+            if fr.winfo_manager():
+                for x in (fr, self.btn_more, self.val_more):
+                    x.pack_forget()
+            return
+        if not fr.winfo_manager():
+            fr.pack(fill="x")
+            self.btn_more.pack(anchor="w", pady=(self.S(10), self.S(4)))
+            if self._more_open:
+                self.val_more.pack(fill="x")
+        w = self._val_w
+
+        def put(key, text, color=None):
+            lb = w[key]
+            if str(lb.cget("text")) != text:
+                lb.configure(text=text)
+            if color is not None and str(lb.cget("foreground")) != color:
+                lb.configure(foreground=color)
+        aim = st.get("angle_aim")
+        name, col = angle_class(aim) if aim is not None else ("camera kijkt niet omlaag", COL_MUTED)
+        put("angle_dot", "●", col)
+        put("angle", fmt(aim, 1, "°"))
+        put("angle_name", name.lower())
+        put("angle_avg", fmt(st.get("angle_avg"), 1, "°"))
+        put("angle_text", "\n".join(angle_parts(st)))
+        if w["angle_text"].cget("text"):
+            if not w["angle_text"].winfo_manager():
+                w["angle_text"].pack(anchor="w", fill="x", after=w["angle_avg"].master)
+        else:
+            w["angle_text"].pack_forget()
+        if (aim, st.get("angle_avg")) != self._angle_vals:
+            self._angle_vals = (aim, st.get("angle_avg"))
+            self._draw_angle_scale()
+        q = st.get("aim_pxm")
+        put("pxm_dot", "●", quality_color(q) if q is not None else COL_MUTED)
+        put("pxm", "%s px/m" % fmt(q, 0) if q is not None else "–")
+        put("pxm_name", quality_name(q).lower() if q is not None else "")
+        put("pxm_range", "%s – %s px/m" % (fmt(st.get("pxm_min"), 0), fmt(st.get("pxm_max"), 0)))
+        put("person", tx("range_px", fmt(person_px(st.get("pxm_min")), 0), fmt(person_px(st.get("pxm_max")), 0)))
+        put("cover", fmt(st.get("coverage"), 1, "%"))
+        put("blocked", fmt(st.get("blocked", 0.0), 1, "%"))
+        put("dist", "%s – %s" % (fmt(st.get("dist_min"), 0), fmt(st.get("dist_max"), 0, "m")))
+        areas = st.get("areas", [])
+        areas = areas if len(areas) > 1 else []
+        while len(self._val_area_rows) < len(areas):
+            r = len(self._val_area_rows)
+            kl = ttk.Label(self.val_areas, style="Muted.TLabel")
+            vl = ttk.Label(self.val_areas, style="Card.TLabel")
+            kl.grid(row=r, column=0, sticky="w")
+            vl.grid(row=r, column=1, sticky="e")
+            self._val_wheel(kl)
+            self._val_wheel(vl)
+            self._val_area_rows.append((kl, vl))
+        for r, (kl, vl) in enumerate(self._val_area_rows):
+            if r < len(areas):
+                kl.configure(text=pdf_fit(areas[r][0], 9, 150))
+                vl.configure(text=fmt(areas[r][1], 1, "%"))
+                kl.grid()
+                vl.grid()
+            else:
+                kl.grid_remove()
+                vl.grid_remove()
+        if areas and not self.val_areas.winfo_manager():
+            self.val_areas.pack(fill="x", before=w["blocked"].master)
+        elif not areas and self.val_areas.winfo_manager():
+            self.val_areas.pack_forget()
+
     def _update_values(self):
         an = self.analysis
+        rows, cam, st = [], None, None
         if not self._analysis_usable():
             self.lbl_total.configure(text="")
-            rows = []
         else:
             if an.grid.coarse:
                 note = "Voorlopige waarden (grof raster tijdens slepen) – exact na loslaten."
@@ -10916,20 +11267,18 @@ class App:
             if self.lbl_total.cget("text") != note:
                 self.lbl_total.configure(text=note)
             self._update_multicam_values()
-            if self.sel is None or self.sel >= len(self.cameras):
-                rows = []
-            else:
-                rows = camera_value_rows(an.cameras[self.sel], an.stats[self.sel], an)
+            if self.sel is not None and self.sel < len(self.cameras):
+                cam, st = an.cameras[self.sel], an.stats[self.sel]
+                rows = camera_more_rows(cam, st, an)
+        self._show_value_blocks(cam, st)
         while len(self._val_rows) < len(rows):
             r = len(self._val_rows)
-            kl = ttk.Label(self.values, text="", style="Muted.TLabel")
-            vl = ttk.Label(self.values, text="", style="Card.TLabel")
+            kl = ttk.Label(self.val_more, text="", style="Muted.TLabel")
+            vl = ttk.Label(self.val_more, text="", style="Card.TLabel")
             kl.grid(row=r, column=0, sticky="w")
             vl.grid(row=r, column=1, sticky="w", padx=(10, 0))
             for wdg in (kl, vl):
-                wdg.bind("<MouseWheel>", lambda e: self.val_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
-                wdg.bind("<Button-4>", lambda e: self.val_canvas.yview_scroll(-1, "units"))
-                wdg.bind("<Button-5>", lambda e: self.val_canvas.yview_scroll(1, "units"))
+                self._val_wheel(wdg)
             self._val_rows.append((kl, vl))
         for r, (kl, vl) in enumerate(self._val_rows):
             if r < len(rows):
@@ -10948,12 +11297,16 @@ class App:
         """Waarden-kolom even breed als het paneel; lange waarden lopen door op een tweede regel.
         Alleen iets doen als de breedte echt veranderd is (scheelt veel herindelen op Windows)."""
         cw = self.val_canvas.winfo_width()
-        if cw < 50 or not self._val_rows:
+        if cw < 50:
+            return
+        if not self._val_rows:
+            self.val_canvas.itemconfigure(self._val_win, width=cw)
             return
         n = len(self._val_rows)
         if (cw, n) == self._val_cw:
             return
         self._val_cw = (cw, n)
+        self._val_w["angle_text"].configure(wraplength=cw - 8)
         self.val_canvas.itemconfigure(self._val_win, width=cw)
         kw = max(kl.winfo_reqwidth() for kl, _vl in self._val_rows)
         wrap = max(80, cw - kw - 16)
@@ -12645,7 +12998,7 @@ PDF_KEYS_BASE = ["subtitle_model", "ov_title", "ov_setup", "ov_setup1", "ov_setu
                  "cp_plan", "cp_side", "page_of",
                  "q_excellent", "q_good", "q_fair", "q_poor", "not_visible", "blocked", "v_camera", "v_lens",
                  "v_blocked", "cp_t_cover", "cp_t_pxm", "cp_t_person", "cp_t_worst", "cp_mount", "cp_dist", "cp_areas",
-                 "cp_total", "cp_fm", "cp_fm_pos", "cp_fm_rot", "cp_fm_misc"]
+                 "cp_total", "an_name", "cp_fm", "cp_fm_pos", "cp_fm_rot", "cp_fm_misc"]
 # Niet meer op de camerapagina van de PDF (v0.028.1: kort, voor de klant); staan nog wel in het Waarden-paneel
 PDF_KEYS_GONE = ["cp_values", "v_profile", "v_fov", "v_flip", "v_ptr", "v_height", "v_aim", "v_aim_dist",
                  "v_aim_img", "v_aim_pxm", "v_near_img", "v_far_img", "v_worst", "v_cover_total"]
@@ -12653,7 +13006,7 @@ PDF_KEYS_GONE = ["cp_values", "v_profile", "v_fov", "v_flip", "v_ptr", "v_height
 PDF_KEYS_PKG = ["cv_venue", "cv_client", "cv_date", "cv_author", "cv_rev", "cv_export", "cv_note",
                 "cv_cams", "cv_made", "ft_export", "hw_title", "hw_sub", "hw_pxm_h", "hw_pxm1", "hw_pxm2", "hw_pxm_ex",
                 "hw_col_h", "hw_blk_h", "hw_blk1", "hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_cam_h",
-                "hw_cam1", "hw_cam2", "hw_cam3", "hw_cam4", "hw_fm_h", "hw_fm1", "hw_prj_h", "hw_prj_target",
+                "hw_cam1", "hw_cam2", "hw_cam3", "hw_cam4", "hw_angle", "hw_fm_h", "hw_fm1", "hw_prj_h", "hw_prj_target",
                 "hw_prj_target_v", "hw_prj_res", "hw_prj_model", "hw_prj_overlap", "hw_prj_grid", "fm_title", "fm_sub",
                 "fm_xp", "fm_yp", "fm_zp", "fm_xr", "fm_yr", "fm_zr", "fm_hfov", "fm_vfov", "fm_mirror", "fm_flip",
                 "fm_note1", "fm_note2", "ps_title", "ps_name", "ps_len",
@@ -12707,8 +13060,8 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("ongedaan maken (Ctrl+Z)",)
-ZT_ADVICE = ("snel", "alleen de tekst bij afsluiten en de zelftest zelf zijn gewijzigd")
+ZT_CHANGED = ("inkijkhoek", "camera's", "tracking area", "PDF", "PDF-pakket", "multicam en heatmap-modi")
+ZT_ADVICE = ("volledig", "de berekening, de heatmap, het camerabeeld, Waarden en de PDF zijn gewijzigd")
 
 
 def selftest_titles(titles, kind, changed=ZT_CHANGED, only=()):
@@ -12766,7 +13119,8 @@ class SelfTest:
                       ("operator view", self.t_operator), ("projectgegevens", self.t_project_info),
                       ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg), ("tracking area", self.t_tracking),
                       ("snelheid: klikken in menu's", self.t_speed),
-                      ("opslaan en openen", self.t_save_open), ("multicam en heatmap-modi", self.t_multicam),
+                      ("opslaan en openen", self.t_save_open), ("inkijkhoek", self.t_angle),
+                      ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
                       ("wereld en aanwijzen", self.t_world), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
@@ -14530,11 +14884,11 @@ class SelfTest:
         cam = app.cameras[0]
         st = dict(app.analysis.stats[0])
         sm = camera_summary(cam, st)
-        self.check("camerapagina: 4 tegels, 5 regels, Follow-Me in 3 regels",
+        self.check("camerapagina: 4 tegels, 6 regels (met inkijkhoek), Follow-Me in 3 regels",
                    [t[0] for t in sm["tiles"]] == [tx("cp_t_cover"), tx("cp_t_pxm"), tx("cp_t_person"),
                                                    tx("cp_t_worst")] and
                    [r[0] for r in sm["rows"]] == [tx("v_camera"), tx("v_lens"), tx("cp_mount"), tx("cp_dist"),
-                                                  tx("v_blocked")] and len(sm["fm"]) == 3,
+                                                  tx("an_name"), tx("v_blocked")] and len(sm["fm"]) == 3,
                    "; ".join("%s %s" % (a, b) for a, b, _c in sm["tiles"]))
         self.check("camerapagina: lens zonder beeldhoek, slechtste plek in zijn kleur",
                    sm["rows"][1][1] == cam.lens_obj().name and "°" not in sm["rows"][1][1] and
@@ -15051,7 +15405,7 @@ class SelfTest:
         self.settle()
         if not mc:
             labels = list(app.cmb_heat.cget("values"))
-            self.check("heatmap-keuzes zonder multicam", labels == [HEAT_LABEL["selected"], HEAT_LABEL["off"]], labels)
+            self.check("heatmap-keuzes zonder multicam", labels == [HEAT_LABEL["selected"], HEAT_LABEL["angle"], HEAT_LABEL["off"]], labels)
         self.check("terug als eerst", self.state() == self.start)
 
     def t_views(self):
@@ -15568,6 +15922,154 @@ class SelfTest:
             "?" if mb0 is None else int(mb0), "?" if process_memory_mb() is None else int(process_memory_mb())))
         self.check("info: laadtijd van dit project", True, "%.1f s, %s" % (
             getattr(app, "last_load_s", 0.0), "snelle kopie" if sc.from_cache else "uit de DXF (kopie gemaakt)"))
+
+    def t_angle(self):
+        """v0.032: inkijkhoek (rekenen, heatmap, camerabeeld, Waarden, teken in de lijst, PDF-regel)."""
+        app = self.app
+        names = [angle_class(a)[0] for a in (-5, 0, 19.9, 20, 24.9, 25, 45, 64.9, 65, 79.9, 80, 90)]
+        flat, weak, good, fair, steep = (tx(k) for k in ("an_flat", "an_weak", "an_good", "an_fair", "an_steep"))
+        self.check("klassen: <20 te plat, 20–25 zwak, 25–65 goed, 65–80 matig, >=80 te steil",
+                   names == [flat] * 3 + [weak] * 2 + [good] * 3 + [fair] * 2 + [steep] * 2, " ".join(names))
+        c = Camera()
+        c.x, c.y, c.z = 1.0, 2.0, 11.5
+        got = [view_angle(c, 1.0, 12.0, 1.5), view_angle(c, 1.0, 2.0, 1.5), view_angle(c, 1.0 + 10.0 * math.sqrt(3), 2.0, 1.5),
+               view_angle(c, 5.0, 2.0, 11.5)]
+        self.check("rekenen: 10 m hoger op 0 / 10 / 17,3 m afstand = 90 / 45 / 30 graden, zelfde hoogte = 0",
+                   all(abs(a - b) < 1e-6 for a, b in zip(got, (45.0, 90.0, 30.0, 0.0))),
+                   " ".join(fmt(a, 2) for a in got))
+        flags = [angle_flag(dict(angle_aim=a, angle_flat=f, angle_steep=t)) for a, f, t in (
+            (36, 0, 0), (19.5, 0, 0), (84, 0, 0), (36, 25, 0), (36, 26, 0), (36, 0, 40), (22, 10, 0), (None, 60, 0))]
+        self.check("teken: te plat of te steil in het focuspunt, of op meer dan 25 % van de tracking area",
+                   flags == [None, "flat", "steep", None, "flat", "steep", None, "flat"], str(flags))
+        parts = [angle_parts(dict(angle_flat=f, angle_steep=0)) for f in (0, 0.4, 12, 48, 99.1, 99.8, 100)]
+        self.check("zinnen: klein deel / groot deel / bijna de hele tracking area, nooit 100 % als het minder is",
+                   parts[0] == parts[1] == [] and "klein deel (12 %)" in parts[2][0] and "groot deel (48 %)" in parts[3][0]
+                   and "hele tracking area (99 %)" in parts[4][0] and "(99 %)" in parts[5][0] and "(100 %)" in parts[6][0],
+                   " | ".join(x[0] for x in parts if x))
+        # de berekening van het programma naast een losse berekening per plek
+        an = app.analysis
+        for i, cam in enumerate(an.cameras):
+            st, eff, cnt = an.stats[i], an.per_cam[i], an.counts[i]
+            angs = [view_angle(cam, *an.cells[k]) for k, v in enumerate(eff) if v is not None and (cnt is None or cnt[k])]
+            n = max(1, len(angs))
+            ok = not angs or (abs(sum(angs) / n - st["angle_avg"]) < 1e-6 and
+                              abs(100.0 * sum(1 for a in angs if a < 20.0) / n - st["angle_flat"]) < 0.01 and
+                              abs(100.0 * sum(1 for a in angs if a >= 80.0) / n - st["angle_steep"]) < 0.01)
+            aim = st["angle_aim"]
+            self.check("%s: gemiddelde en delen kloppen met een losse berekening; focuspunt = tilt" % cam.name,
+                       ok and (aim is None or abs(aim + cam.tilt) < 0.05),
+                       "focus %s, gemiddeld %s, te plat %s, te steil %s" % (
+                           fmt(aim, 1, "°"), fmt(st["angle_avg"], 1, "°"), fmt(st["angle_flat"], 1, "%"),
+                           fmt(st["angle_steep"], 1, "%")))
+        # heatmap
+        app.select(0)
+        app.render_now()
+        an = app.analysis
+        cam = an.cameras[0]
+        t0 = time.perf_counter()
+        app.var_heat.set(HEAT_LABEL["angle"])
+        app.cmb_heat.event_generate("<<ComboboxSelected>>")
+        app.render_now()
+        ms = 1000.0 * (time.perf_counter() - t0)
+        self.check("heatmap Inkijkhoek kiezen < 500 ms", app.heat_mode() == "angle" and ms < 500, "%.0f ms" % ms)
+        cols = an.colors("angle", 0, "#000000")
+        cnt = an.counts[0]
+        bad = 0
+        for k, col in enumerate(cols):
+            if cnt is not None and not cnt[k]:
+                continue
+            if an.raw[0][k] is None:
+                want = COLOR_NOT_VISIBLE
+            elif an.per_cam[0][k] is None:
+                want = COLOR_BLOCKED
+            else:
+                a = view_angle(cam, *an.cells[k])
+                if min(abs(a - lo) for lo, _n, _c in ANGLE_CLASSES) < 0.06:
+                    continue                                    # precies op een grens: afronding
+                want = angle_class(a)[1]
+            bad += col != want
+        self.check("heatmap: elke plek heeft de kleur van zijn hoek (geblokkeerd en niet in beeld blijven)", bad == 0,
+                   "%d van %d fout" % (bad, len(cols)))
+        lg = " ".join(t for _c, t in legend_items("angle", compact=True))
+        self.check("legenda: Hoek: van te plat naar te steil", lg.startswith("Hoek: Te plat <20 Zwak 20–25 Goed 25–65 "
+                                                                          "Matig 65–80 Te steil ≥80"), lg)
+        dots = run_steps(camera_view_steps(app.stage, an, 0, 480, 270, False, light=True, angle=True))[0]
+        allowed = {c for _l, _n, c in ANGLE_CLASSES} | {VIEW_BLOCKED_DOT, VIEW_OUT_DOT}
+        self.check("camerabeeld: punten in dezelfde hoekkleuren", dots and all(d[2] in allowed for d in dots),
+                   "%d punten" % len(dots))
+        self.settle()
+        self.wait(lambda: app._view_job is None and app._view_gen is None, 60)
+        self.check("camerabeeld wisselt mee met de heatmapkeuze", app._view_key is not None and app._view_key[-1] is True)
+        app.nb_vals.select(TAB_VALUES)
+        self.root.update()
+        self.shot("inkijkhoek")
+        # paneel Waarden
+        st = an.stats[0]
+        w = app._val_w
+        self.check("Waarden: grote getallen zijn hoek, px/m en dekking",
+                   w["angle"].cget("text") == fmt(st["angle_aim"], 1, "°") and
+                   w["cover"].cget("text") == fmt(st["coverage"], 1, "%") and
+                   w["angle_avg"].cget("text") == fmt(st["angle_avg"], 1, "°") and
+                   (st["aim_pxm"] is None or w["pxm"].cget("text") == "%s px/m" % fmt(st["aim_pxm"], 0)),
+                   " / ".join(str(w[k].cget("text")) for k in ("angle", "angle_avg", "pxm", "cover")))
+        cv = app.angle_scale
+        if st["angle_aim"] is not None:
+            x0, _y0, x1, _y1 = cv.coords("focus")
+            m = app.S(7)
+            want = m + (cv.winfo_width() - 2 * m) * min(90.0, max(0.0, st["angle_aim"])) / 90.0
+            self.check("schaal: rondje op de hoek van het focuspunt, vijf kleurvakken", abs((x0 + x1) / 2 - want) < 1.5 and
+                       len(cv.find_withtag("klasse")) == 5 and cv.find_withtag("gemiddeld"), "%.0f / %.0f px" % ((x0 + x1) / 2, want))
+        more = [str(kl.cget("text")) for kl, _v in app._val_rows if kl.winfo_manager()]
+        self.check("Meer gegevens: standaard dicht, zonder wat al in Eigenschappen staat", not app.val_more.winfo_ismapped() and
+                   tx("v_profile") in more and not {tx("v_lens"), tx("v_pos"), tx("v_ptr"), tx("v_flip")} & set(more),
+                   ", ".join(more))
+        app.btn_more.invoke()
+        self.root.update()
+        opened = app.val_more.winfo_manager() == "pack"
+        cut = clipped_widgets(self.root, (app.left_inner, app.values))
+        app.btn_more.invoke()
+        self.root.update()
+        self.check("Meer gegevens klapt open en weer dicht", opened and not app.val_more.winfo_manager())
+        self.check("Waarden: niets afgekapt", not cut, "; ".join(cut[:4]))
+        # teken in de lijst: camera laag = te plat, recht erboven = te steil
+        cam = app.cameras[0]
+        keep = (cam.x, cam.y, cam.z, cam.pan, cam.tilt)
+        aim = st["aim"] or (cam.x, cam.y + 10.0, st["plane_z"])
+
+        def put(dist, height):
+            cam.x, cam.y, cam.z = aim[0], aim[1] - dist, aim[2] + height
+            cam.aim_at(*aim)
+            app.load_props()
+            app.invalidate("analysis")
+            app.render_now()
+            self.settle()
+            return app.tree.item("0", "text"), app.angle_tip_text(0)
+        low, low_tip = put(30.0, 5.0)
+        mid, mid_tip = put(10.0, 10.0)
+        high, high_tip = put(0.5, 12.0)
+        self.check("cameralijst: ▼ bij te plat, ▲ bij te steil (in het focuspunt)", "▼" in low and "▲" in high,
+                   "%s | %s | %s" % (low.strip(), mid.strip(), high.strip()))
+        self.check("tooltip bij het teken zegt wat er is", tx("an_flat").lower() in low_tip and
+                   tx("an_steep").lower() in high_tip and bool(mid_tip) == ("▼" in mid or "▲" in mid),
+                   low_tip.replace("\n", " / "))
+        cam.x, cam.y, cam.z, cam.pan, cam.tilt = keep
+        app.load_props()
+        app.invalidate("analysis")
+        app.render_now()
+        self.settle()
+        # bewaren in het project
+        d = project_to_dict("p", "", app.unit if hasattr(app, "unit") else "m", 1.5, app.var_res.get(), "angle", app.cameras)
+        self.check("project onthoudt de heatmapkeuze", d["heatmap"] == "angle" and
+                   project_from_dict(json.loads(json.dumps(d)))["heatmap"] == "angle", d["heatmap"])
+        app.var_heat.set(HEAT_LABEL["selected"])
+        app._build_legend()
+        app.invalidate("heat", "view")
+        app.render_now()
+        app.nb_vals.select(TAB_PROPS)
+        row = dict(camera_summary(app.analysis.cameras[0], app.analysis.stats[0])["rows"]).get(tx("an_name"), "")
+        self.check("PDF-regel: hoek in het focuspunt met oordeel", st["angle_aim"] is None or
+                   row == tx("an_val", fmt(st["angle_aim"], 1, "°"), angle_class(st["angle_aim"])[0].lower()), row)
+        self.check("terug als eerst", self.state() == self.start)
 
     def t_history(self):
         """v0.031: Ctrl+Z / Ctrl+Y voor elke projectwijziging, 100 stappen, ster in de titel en vragen bij
