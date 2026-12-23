@@ -26,6 +26,7 @@ import array
 import hashlib
 import cProfile
 import pstats
+import plistlib
 import io
 import base64
 import struct
@@ -47,7 +48,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.033"
+VERSION = "v0.034"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -182,7 +183,8 @@ TEXTS = {
     "hw_cam2": ("Gekleurde punten zijn de heatmap op doelhoogte, donkere punten zijn geblokkeerd.", None),
     "hw_cam3": ("Grijze vlakken zijn obstakels. Het kruis is het focuspunt.", None),
     "hw_angle": ("De hoek waaronder de camera op de vloer kijkt (0° = plat, 90° = recht van boven). Goed is "
-                "25° tot 65°. Onder 20° is te plat: dan is slecht te zien of iemand vooraan of achteraan staat.", None),
+                "14° tot 65°. Platter: lastiger te zien of iemand vooraan of achteraan staat. Steiler: minder lichaam en "
+                "houding te zien.", None),
     "hw_cam4": ("Personen staan erin als figuur, met hun lengte in pixels.", None),
     "hw_fm_h": ("Follow-Me-instellingen", None),
     "hw_fm1": ("Per camera de waarden zoals je ze in Follow-Me invult: Calculated Camera Position en Mirror/Flip.",
@@ -226,11 +228,9 @@ TEXTS = {
     "cp_dist": ("Afstand tot het speelvlak", None),
     # --- inkijkhoek (v0.032) ---
     "an_name": ("Inkijkhoek", None),
-    "an_flat": ("Te plat", None),
-    "an_weak": ("Zwak", None),
+    "an_flat": ("Plat", None),
     "an_good": ("Goed", None),
-    "an_fair": ("Matig", None),
-    "an_steep": ("Te steil", None),
+    "an_steep": ("Steil", None),
     "an_val": ("%s in het focuspunt (%s)", None),
     "an_part_small": ("%s op een klein deel (%s)", None),
     "an_part_big": ("%s op een groot deel (%s)", None),
@@ -1412,10 +1412,10 @@ RESOLUTIONS = {
 # de operator. Goed = volgen gaat zonder moeite, Matig = het lukt maar je moet goed opletten, Slecht = regelmatig ernaast.
 # Het nummer is alleen voor onszelf (zelftestrapport), nooit in het programma of de PDF. Grenzen aanpassen = nummer
 # ophogen, hier EN in elke testcases/<show>/verwacht.json ("ijking"); anders wordt de zelftest rood.
-IJKING = 1
-DEFAULT_THRESHOLDS = (45.0, 35.0)       # Goed vanaf, Matig vanaf (px/m)
-IJKING_SHOWS = 2                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.033"               # laatst nagelopen in deze versie
+IJKING = 2
+DEFAULT_THRESHOLDS = (40.0, 25.0)       # Goed vanaf, Matig vanaf (px/m)
+IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
+IJKING_CHECKED = "v0.034"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -1425,11 +1425,11 @@ PERSON_HEIGHT = 1.80
 
 
 # Inkijkhoek (v0.032): hoek waaronder de camera op een plek kijkt; 0° = plat over de vloer, 90° = recht van boven.
-# Vaste grenzen (geen instelling): ondergrens, naam, kleur. Onderbouwing: overdracht v0.032; bij het ijken in v0.033
-# bevestigd voor 26-66° (goed) en 13-18° (te plat); boven 66° nog niet getoetst.
-ANGLE_CLASSES = ((80.0, tx("an_steep"), "#E0533D"), (65.0, tx("an_fair"), "#F2B632"), (25.0, tx("an_good"), "#4FA84F"),
-                 (20.0, tx("an_weak"), "#D97A1E"), (-90.0, tx("an_flat"), "#E0533D"))
-ANGLE_FLAT, ANGLE_STEEP = 20.0, 80.0
+# Vaste grenzen (geen instelling): ondergrens, naam, kleur. IJking 2 (v0.034): 15-60° is goed op meerdere shows. Daaronder en
+# daarboven is er nog te weinig bewijs voor rood: alleen een waarschuwing (oranje).
+ANGLE_GOOD = "#4FA84F"
+ANGLE_CLASSES = ((65.0, tx("an_steep"), "#F2B632"), (14.0, tx("an_good"), ANGLE_GOOD), (-90.0, tx("an_flat"), "#F2B632"))
+ANGLE_FLAT, ANGLE_STEEP = 14.0, 65.0
 ANGLE_WARN_PCT = 25.0                    # vanaf dit deel van de tracking area krijgt de camera een teken in de lijst
 ANGLE_MARK = {"flat": "▼", "steep": "▲"}
 
@@ -1465,7 +1465,7 @@ def angle_flag(st):
 
 
 def angle_parts(st):
-    """Gewone zinnen over het deel dat te plat of te steil is, bv. 'Te plat op een klein deel (12 %)'."""
+    """Gewone zinnen over het deel dat plat of steil is, bv. 'Plat op een klein deel (12 %)'."""
     out = []
     for key, name in (("angle_flat", tx("an_flat")), ("angle_steep", tx("an_steep"))):
         pct = st.get(key) or 0.0
@@ -1968,13 +1968,7 @@ def fm_to_pose(rx, ry, rz):
     m = _mat_mul(_mat_mul(_rot_matrix("z", rz), _rot_matrix("y", ry)), _rot_matrix("x", rx))
     fwd = (m[0][1], m[1][1], m[2][1])                  # basisrichting +Y
     up = (m[0][2], m[1][2], m[2][2])                   # basis-omhoog +Z
-    pan = math.degrees(math.atan2(fwd[0], fwd[1])) % 360.0
-    tilt = math.degrees(math.asin(max(-1.0, min(1.0, fwd[2]))))
-    p = math.radians(pan)
-    r0 = (math.cos(p), -math.sin(p), 0.0)
-    u0 = (r0[1] * fwd[2] - r0[2] * fwd[1], r0[2] * fwd[0] - r0[0] * fwd[2], r0[0] * fwd[1] - r0[1] * fwd[0])
-    roll = math.degrees(math.atan2(-sum(a * b for a, b in zip(up, r0)), sum(a * b for a, b in zip(up, u0))))
-    return pan, tilt, roll
+    return _axes_to_pose(fwd, up)
 
 
 def pose_to_fm(cam):
@@ -2013,6 +2007,321 @@ def fm_import(x, y, z, rx, ry, rz, hfov, mirror=False, flip=False):
                                                 "rekent met ondersteboven = beide aan.")
     return {"x": x, "y": y, "z": z, "pan": pan % 360.0, "tilt": tilt, "roll": roll, "lens": lens, "lens_dev": dev,
             "flip": bool(mirror) and bool(flip), "warn": warn}
+
+
+# Nulpunt (v0.034): waar het nulpunt van Follow-Me in de tekening ligt (X, Y, Z in m, draaiing in graden met de klok mee).
+# Per project; bijna altijd 0. De app zet hem, fm_values en de vensters gebruiken hem.
+FM_ORIGIN = [(0.0, 0.0, 0.0, 0.0)]
+
+
+def valid_origin(v):
+    """Nulpunt uit een project -> (x, y, z, draaiing); ontbreekt of onzin = alles 0."""
+    try:
+        o = tuple(float(q) for q in v)
+    except (TypeError, ValueError):
+        return 0.0, 0.0, 0.0, 0.0
+    return o if len(o) == 4 and all(math.isfinite(q) and abs(q) <= 10000.0 for q in o) else (0.0, 0.0, 0.0, 0.0)
+
+
+def fm_point_to_world(x, y, z, origin):
+    """Punt in Follow-Me -> punt in de tekening."""
+    c, s = math.cos(math.radians(origin[3])), math.sin(math.radians(origin[3]))
+    return x * c + y * s + origin[0], -x * s + y * c + origin[1], z + origin[2]
+
+
+def fm_pose_to_world(res, origin):
+    """Uitkomst van fm_import / fmd_camera (assen van Follow-Me) -> zelfde dict in de tekening."""
+    out = dict(res)
+    out["x"], out["y"], out["z"] = fm_point_to_world(res["x"], res["y"], res["z"], origin)
+    out["pan"] = (res["pan"] + origin[3]) % 360.0
+    return out
+
+
+def fm_camera(cam, origin=None):
+    """Kopie van een camera uit de tekening in de assen van Follow-Me (omgekeerde van fm_pose_to_world)."""
+    ox, oy, oz, rot = FM_ORIGIN[0] if origin is None else origin
+    c = cam.copy()
+    co, si = math.cos(math.radians(rot)), math.sin(math.radians(rot))
+    dx, dy = cam.x - ox, cam.y - oy
+    c.x, c.y, c.z, c.pan = dx * co - dy * si, dx * si + dy * co, cam.z - oz, (cam.pan - rot) % 360.0
+    return c
+
+
+ORIGIN_MARGIN = 10.0                    # m buiten de tekening: daar ligt normaal geen kalibratiepunt
+
+
+def origin_warning(points, bbox, origin):
+    """Ligt het grootste deel van de kalibratiepunten buiten de tekening, dan klopt het nulpunt niet -> tekst of ''.
+    Een verschil van een paar meter is hiermee NIET te zien (onderzocht 23-12-2026)."""
+    if not points:
+        return ""
+    x0, y0, x1, y1 = bbox
+    out = 0
+    for p in points:
+        x, y, _z = fm_point_to_world(p[0], p[1], p[2], origin)
+        out += not (x0 - ORIGIN_MARGIN <= x <= x1 + ORIGIN_MARGIN and y0 - ORIGIN_MARGIN <= y <= y1 + ORIGIN_MARGIN)
+    if out * 2 <= len(points):
+        return ""
+    return "Het nulpunt van Follow-Me past niet bij deze tekening: %d van %d kalibratiepunten vallen erbuiten." % (
+        out, len(points))
+
+
+# ===========================================================================
+#  FOLLOW-ME-SHOWBESTAND (.fmdShow, DELTA): camera terugrekenen (los rekenstuk, zonder interface)  (v0.034)
+# ===========================================================================
+# Een .fmdShow is een CoreData-archief: 64 bytes kop en daarna een binaire plist (NSKeyedArchiver). De camerapositie staat
+# er niet als getal in. Wel staat bij elk kalibratiepunt waar het in de zaal is (X, Y, Z) en waar het in het camerabeeld
+# zit (0..1, y van onder, mét lensvervorming). Met de lens erbij is de camera daaruit exact terug te rekenen.
+# Getoetst op 7 echte bestanden tegen 'Calculated Camera Position' (onderzoek 23-12-2026).
+# LET OP: in deze bestanden staan leesbare inloggegevens. Alleen lens, kalibratiedatum en kalibratiepunten worden gelezen;
+# niets anders mag in een uitkomst, melding of logboek terechtkomen. Foutmeldingen noemen daarom nooit inhoud.
+
+FMD_POINT = (9, 13, 12, 16, 19)         # plek van u, v, X, Y, Z in een kalibratiepunt (SCCalibrationTarget)
+FMD_ATTRS = 20                          # minstens zoveel eigenschappen (gezien: 32 in mei 2026, 34 sinds augustus 2026)
+FMD_OK_PX, FMD_MAX_PX = 2.0, 10.0       # tot hier goed; daarboven een waarschuwing; boven het maximum geweigerd
+FMD_MIN_POINTS = 4                      # minder punten in één vlak = niet te berekenen
+SHOWFILES_MAX = 6                       # zoveel showbestanden tegelijk (past in het venster)
+
+
+class ShowfileError(Exception):
+    """Showbestand niet bruikbaar; de tekst is voor de gebruiker (nooit met inhoud uit het bestand)."""
+
+
+def fmd_read(path):
+    """Alleen wat nodig is uit een .fmdShow -> {"lens": "6 mm", "date": tekst, "points": [(x, y, z, u, v)]}."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        raise ShowfileError("Het bestand kan niet worden gelezen.") from None
+    if data[:8] != b"CoreData" or len(data) < 128:
+        raise ShowfileError("Dit is geen showbestand van Follow-Me DELTA (.fmdShow).")
+    try:
+        off, size = struct.unpack(">qq", data[32:48])
+        objs = plistlib.loads(data[off:off + size], fmt=plistlib.FMT_BINARY)["$objects"]
+        data = None
+
+        def get(u):
+            return objs[u.data] if isinstance(u, plistlib.UID) else u
+        settings, targets = [], []
+        for ob in objs:
+            if isinstance(ob, dict) and "NSEntityName" in ob:
+                name = get(ob["NSEntityName"])
+                if name in ("SCSettings", "SCCalibrationTarget"):
+                    vals = [get(u) for u in get(ob["NSAttributeValues"])["NS.objects"]]
+                    (settings if name == "SCSettings" else targets).append(vals)
+    except Exception:                       # elk soort beschadigd bestand; de oorzaak kan inhoud bevatten: niet doorgeven
+        raise ShowfileError("Het showbestand is beschadigd of van een onbekende versie van Follow-Me.") from None
+    text = ""
+    for vals in settings:
+        for v in vals:
+            if isinstance(v, str) and v.startswith("Camera last calibrated on "):
+                text = v
+    m = re.match(r"Camera last calibrated on (\d{1,2} \w{3,9} \d{4}) at [\d:]+ .*Camera and lens: (\w[\w ]*?) - ([\d.]+) ?mm",
+                 text)
+    if m is None:
+        raise ShowfileError("In dit showbestand is de camera niet gekalibreerd.")
+    lens = "%s mm" % m.group(3)
+    if m.group(2) != "CV574" or lens not in {l.name for l in LENSES}:
+        raise ShowfileError("Deze camera of lens zit niet in het programma (alleen Marshall CV574).")
+    points = []
+    for vals in targets:
+        if len(vals) < FMD_ATTRS or not isinstance(vals[FMD_POINT[0]], (int, float)):
+            raise ShowfileError("Het showbestand is van een onbekende versie van Follow-Me.")
+        u, v, x, y, z = (vals[k] for k in FMD_POINT)
+        if all(isinstance(q, (int, float)) and not isinstance(q, bool) and math.isfinite(q) for q in (u, v, x, y, z)):
+            if 0.0 < u < 1.0 and 0.0 < v < 1.0 and max(abs(x), abs(y), abs(z)) < 1000.0:
+                points.append((float(x), float(y), float(z), float(u), float(v)))
+    return {"lens": lens, "date": m.group(1), "points": points}
+
+
+def solve_linear(a, b):
+    """Stelsel a·x = b (Gauss met pivot) -> lijst, of None als het niet oplosbaar is."""
+    n = len(b)
+    m = [list(row) + [v] for row, v in zip(a, b)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(m[r][c]))
+        if abs(m[p][c]) < 1e-12:
+            return None
+        m[c], m[p] = m[p], m[c]
+        for r in range(c + 1, n):
+            f = m[r][c] / m[c][c]
+            if f:
+                for k in range(c, n + 1):
+                    m[r][k] -= f * m[c][k]
+    x = [0.0] * n
+    for c in range(n - 1, -1, -1):
+        x[c] = (m[c][n] - sum(m[c][k] * x[k] for k in range(c + 1, n))) / m[c][c]
+    return x
+
+
+def _axes_to_pose(fwd, up):
+    """Kijkrichting + omhoog (eenheidsvectoren) -> (pan, tilt, roll) van dit programma (graden)."""
+    pan = math.degrees(math.atan2(fwd[0], fwd[1])) % 360.0
+    tilt = math.degrees(math.asin(max(-1.0, min(1.0, fwd[2]))))
+    p = math.radians(pan)
+    r0 = (math.cos(p), -math.sin(p), 0.0)
+    u0 = (r0[1] * fwd[2] - r0[2] * fwd[1], r0[2] * fwd[0] - r0[0] * fwd[2], r0[0] * fwd[1] - r0[1] * fwd[0])
+    roll = math.degrees(math.atan2(-sum(a * b for a, b in zip(up, r0)), sum(a * b for a, b in zip(up, u0))))
+    return pan, tilt, roll
+
+
+def _pose_from_plane(pts, z0):
+    """Camera uit 4 punten op hoogte z0 [(x, y, a, b)], a/b = beeldrichting (rechts, omhoog per meter vooruit)
+    -> (positie, rechts, omhoog, vooruit) of None."""
+    rows, rhs = [], []
+    for x, y, a, b in pts:
+        rows.append([x, y, 1.0, 0.0, 0.0, 0.0, -a * x, -a * y])
+        rhs.append(a)
+        rows.append([0.0, 0.0, 0.0, x, y, 1.0, -b * x, -b * y])
+        rhs.append(b)
+    h = solve_linear(rows, rhs)
+    if h is None:
+        return None
+    c1, c2, t = [h[0], h[3], h[6]], [h[1], h[4], h[7]], [h[2], h[5], 1.0]
+    n1, n2 = math.sqrt(sum(v * v for v in c1)), math.sqrt(sum(v * v for v in c2))
+    if min(n1, n2) < 1e-9 or max(n1, n2) > 1.5 * min(n1, n2):
+        return None
+    s = 2.0 / (n1 + n2)
+    if (c1[2] * pts[0][0] + c2[2] * pts[0][1] + t[2]) * s < 0.0:
+        s = -s                                              # de punten liggen vóór de camera
+    e1 = [v / n1 * (1.0 if s > 0 else -1.0) for v in c1]
+    e2 = [v / n2 * (1.0 if s > 0 else -1.0) for v in c2]
+    d = sum(a * b for a, b in zip(e1, e2)) / 2.0
+    e1, e2 = [a - d * b for a, b in zip(e1, e2)], [b - d * a for a, b in zip(e1, e2)]
+    n1, n2 = math.sqrt(sum(v * v for v in e1)), math.sqrt(sum(v * v for v in e2))
+    if min(n1, n2) < 1e-6:
+        return None
+    e1, e2 = [v / n1 for v in e1], [v / n2 for v in e2]
+    e3 = [-(e1[1] * e2[2] - e1[2] * e2[1]), -(e1[2] * e2[0] - e1[0] * e2[2]), -(e1[0] * e2[1] - e1[1] * e2[0])]
+    q = [-t[k] * s for k in range(3)]                       # rijen: rechts, omhoog, vooruit (linkshandig: det = -1)
+    pos = (e1[0] * q[0] + e1[1] * q[1] + e1[2] * q[2], e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2],
+           e3[0] * q[0] + e3[1] * q[1] + e3[2] * q[2] + z0)
+    return pos, (e1[0], e2[0], e3[0]), (e1[1], e2[1], e3[1]), (e1[2], e2[2], e3[2])
+
+
+def _solve_flip(points, lens, flip):
+    """Beste camera voor één stand (rechtop of ondersteboven) -> (rms in px op 1920, [x, y, z, pan, tilt, roll],
+    aantal passende punten, aantal punten vóór de camera, middelste afwijking in px) of None."""
+    lob = Camera("t", lens, flip=flip).lens_obj()
+    obs = []
+    for x, y, z, u, v in points:
+        d = lob.unproject(u * lob.W, (1.0 - v) * lob.H)
+        if d is not None and d[2] > 1e-3:
+            obs.append((x, y, z, d[0] / d[2], d[1] / d[2], u * lob.W, (1.0 - v) * lob.H))
+    planes = {}
+    for o in obs:
+        planes.setdefault(round(o[2] * 10.0), []).append(o)
+    planes = [p for p in planes.values() if len(p) >= FMD_MIN_POINTS]
+    if not planes:
+        return None
+    rnd = random.Random(1)                                  # vast zaad: zelfde bestand = zelfde uitkomst
+    best = (0, None)
+    for k in range(400):
+        pl = planes[k % len(planes)] if k % 3 else max(planes, key=len)
+        smp = rnd.sample(pl, 4)
+        pose = _pose_from_plane([(o[0], o[1], o[3], o[4]) for o in smp], sum(o[2] for o in smp) / 4.0)
+        if pose is None:
+            continue
+        (cx, cy, cz), r, up, f = pose
+        n = 0
+        for x, y, z, a, b, _u, _v in obs:
+            dx, dy, dz = x - cx, y - cy, z - cz
+            w = dx * f[0] + dy * f[1] + dz * f[2]
+            if w > 0.05 and abs((dx * r[0] + dy * r[1] + dz * r[2]) / w - a) < 0.02 and \
+                    abs((dx * up[0] + dy * up[1] + dz * up[2]) / w - b) < 0.02:
+                n += 1
+        if n > best[0]:
+            best = (n, pose)
+            if n >= 0.98 * len(obs) and k > 20:
+                break
+    if best[1] is None:
+        return None
+    pos, _r, up, fwd = best[1]
+    par = list(pos) + list(_axes_to_pose(fwd, up))
+
+    def residuals(p, use):
+        pc = PosedCamera(Camera("t", lens, p[0], p[1], p[2], p[3], p[4], p[5], flip=flip), (1920, 1080))
+        out = []
+        for o in use:
+            q = pc.project(o[0], o[1], o[2])
+            out.extend((1e3, 1e3) if q is None else ((q[0] - o[5]) / 2.0, (q[1] - o[6]) / 2.0))    # px op 1920
+        return out
+    use = obs
+    for lim in (40.0, 15.0, 15.0):
+        res = residuals(par, obs)
+        use = [o for k, o in enumerate(obs) if math.hypot(res[2 * k], res[2 * k + 1]) < lim]
+        if len(use) < FMD_MIN_POINTS:
+            return None
+        lam = 1e-4
+        res = residuals(par, use)
+        cost = sum(v * v for v in res)
+        for _ in range(25):
+            step = (1e-5, 1e-5, 1e-5, 1e-5, 1e-5, 1e-5)
+            jac = []
+            for k in range(6):
+                q = list(par)
+                q[k] += step[k]
+                jac.append([(b - a) / step[k] for a, b in zip(res, residuals(q, use))])
+            ata = [[sum(a * b for a, b in zip(jac[i], jac[j])) for j in range(6)] for i in range(6)]
+            atb = [-sum(a * b for a, b in zip(jac[i], res)) for i in range(6)]
+            for i in range(6):
+                ata[i][i] *= 1.0 + lam
+            d = solve_linear(ata, atb)
+            if d is None:
+                break
+            new = [a + b for a, b in zip(par, d)]
+            nres = residuals(new, use)
+            ncost = sum(v * v for v in nres)
+            if ncost < cost:
+                done = cost - ncost < 1e-9 * (1.0 + cost)
+                par, res, cost = new, nres, ncost
+                lam = max(lam * 0.2, 1e-9)
+                if done:
+                    break
+            else:
+                lam *= 10.0
+                if lam > 1e6:
+                    break
+    pc = PosedCamera(Camera("t", lens, *par, flip=flip), (1920, 1080))
+    front = sum(1 for o in obs if pc._to_cam(o[0], o[1], o[2])[2] > 0.05)
+    par[3] %= 360.0
+    par[5] = (par[5] + 180.0) % 360.0 - 180.0
+    dist = sorted(math.hypot(a, b) for a, b in zip(res[::2], res[1::2]))
+    return math.sqrt(2.0 * cost / max(1, len(res))), par, len(use), front, dist[len(dist) // 2]
+
+
+def fmd_camera(show, want=None):
+    """Camera uit fmd_read() -> dict zoals fm_import (x, y, z, pan, tilt, roll, lens, flip) in Follow-Me-assen, plus
+    error (px op 1920), used, count, flip_sure, warn. want = ondersteboven (True/False) opleggen; None = zelf bepalen. Gooit ShowfileError als het niet betrouwbaar te berekenen is."""
+    pts = show["points"]
+    found = []
+    if len(pts) >= FMD_MIN_POINTS:
+        for flip in ((True, False) if want is None else (bool(want),)):
+            r = _solve_flip(pts, show["lens"], flip)
+            if r is not None and r[2] >= max(FMD_MIN_POINTS, 0.6 * r[3]):
+                found.append((r[4], flip, r))
+    if not found:
+        raise ShowfileError("De camera is niet te berekenen: te weinig kalibratiepunten die bij elkaar passen (%d in beeld)." % len(pts))
+    found.sort(key=lambda t: t[0])
+    # de middelste afwijking: een paar later aangeklikte punten passen nooit precies en mogen de keuze niet bepalen
+    mid, flip, r = found[0]
+    sure = len(found) == 1 or found[1][0] > 3.0 * mid + 0.05
+    if not sure:                                            # bijna gelijk: in de praktijk hangen ze ondersteboven
+        mid, flip, r = next(t for t in found if t[1])
+    err = r[0]
+    if err > FMD_MAX_PX:
+        raise ShowfileError("De kalibratie past niet bij de lens (%s px afwijking); de camera is niet betrouwbaar te "
+                            "berekenen." % fmt(err, 0))
+    x, y, z, pan, tilt, roll = r[1]
+    warn = []
+    if err > FMD_OK_PX:
+        warn.append("De punten kloppen maar matig (%s px afwijking). Controleer de waarden." % fmt(err, 1))
+    if not sure:
+        warn.append("Rechtop of ondersteboven is uit dit bestand niet zeker te halen. Ondersteboven staat aan: controleer dat.")
+    return {"x": x, "y": y, "z": z, "pan": pan, "tilt": tilt, "roll": roll, "lens": show["lens"], "lens_dev": 0.0,
+            "flip": flip, "flip_sure": sure, "error": err, "used": r[2], "count": len(pts), "warn": "  ".join(warn),
+            "date": show["date"]}
 
 
 # ===========================================================================
@@ -3502,8 +3811,8 @@ def legend_person_text():
 def legend_angle_text():
     """Tooltip bij de legenda van de inkijkhoek (v0.032)."""
     return ("Hoek waaronder de camera op de vloer kijkt.\n0° = plat over het podium, 90° = recht van boven.\n"
-            "Te plat: slecht te zien of iemand vooraan of achteraan staat.\n"
-            "Te steil: hoogte en houding van de persoon zijn slecht te zien.")
+            "Plat: lastiger te zien of iemand vooraan of achteraan staat.\n"
+            "Steil: hoogte en houding van de persoon zijn lastiger te zien.")
 
 
 def camera_glyph(cam, plane_z, res):
@@ -4962,6 +5271,7 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
 
 def fm_values(cam):
     """De waarden voor Follow-Me van één camera -> dict (positie, rotatie, beeldhoek zonder vervorming, Mirror/Flip)."""
+    cam = fm_camera(cam)                                    # nulpunt van Follow-Me (v0.034)
     rx, ry, rz = pose_to_fm(cam)
     hf, vf = fm_fov(cam.lens_obj())
     return {"x": cam.x, "y": cam.y, "z": cam.z, "rx": rx, "ry": ry, "rz": rz, "hfov": hf, "vfov": vf,
@@ -6532,7 +6842,7 @@ def load_stage(path, unit=None, progress=None, obst_layers=(), obst_blocks=(), f
 
 def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, obstacles=(),
                     obst_layers=(), obst_blocks=(), multicam=False, floor_layers=(), floor_blocks=(), zones=(),
-                    context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=(), quality=None):
+                    context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=(), quality=None, fm_origin=None):
     return {
         "app": APP_NAME,
         "version": VERSION,
@@ -6558,6 +6868,7 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "pdf_parts": pdf_parts(parts),
         "hidden": [[k, n] for k, n in sorted(set((k, n) for k, n in hidden))],
         "quality": None if quality is None else list(quality),     # v0.033: eigen grenzen [Goed, Matig]; None = ijking
+        "fm_origin": list(valid_origin(fm_origin)),                # v0.034: nulpunt van Follow-Me in de tekening
     }
 
 
@@ -6603,6 +6914,7 @@ def project_from_dict(data):
         "info": project_info(data.get("info")),              # v0.028; oud bestand: revisie 1, rest leeg
         "pdf_parts": pdf_parts(data.get("pdf_parts")),       # v0.028; oud bestand: alles aan
         "quality": valid_thresholds(data.get("quality")),    # v0.033; oud bestand: de ijking
+        "fm_origin": valid_origin(data.get("fm_origin")),    # v0.034; oud bestand: zelfde nulpunt
     }
 
 
@@ -7868,6 +8180,8 @@ def hist_label(before, after):
         return "Projectgegevens", ("info",), ("project", None)
     if a.get("target") != b.get("target") or a.get("res") != b.get("res"):
         return "Berekening (doelhoogte/resolutie)", ("calc",), ("project", None)
+    if a.get("fm_origin") != b.get("fm_origin"):
+        return "Nulpunt van Follow-Me", None, None
     if a.get("quality") != b.get("quality"):
         return "Kwaliteitsgrenzen", ("quality",), ("project", None)
     if a.get("multicam") != b.get("multicam"):
@@ -8000,6 +8314,8 @@ class App:
         self.settings = load_settings()
         for key in ("quality", "overlap_min"):         # tot v0.032 instelbaar per pc; nu geijkt, eigen grenzen per project
             self.settings.pop(key, None)
+        FM_ORIGIN[0] = valid_origin(None)
+        self._first_cam = None                         # de camera die een nieuw project vanzelf krijgt
         self._quality_shown = DEFAULT_THRESHOLDS       # grenzen waarmee legenda en heatmap het laatst getekend zijn
         self.own_quality = None                        # eigen grenzen van dit project (Goed, Matig) of None = de ijking
         set_quality_thresholds()
@@ -8239,6 +8555,9 @@ class App:
             bf.columnconfigure(c, weight=1)
         for b in (self.btn_add, self.btn_dup, self.btn_del):
             b.configure(width=0)                            # knoppen zo breed als hun tekst (+ Camera past altijd)
+        self.btn_show = ttk.Button(bf, text="Uit showbestand…", style="Soft.TButton", width=0,
+                                   command=self.add_from_showfiles)
+        self.btn_show.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(S(6), 0))
         # ---- obstakels ----
         to = ttk.Frame(self.nb_left, style="Inner.TFrame")
         self.nb_left.add(to, text="Blokken")
@@ -8953,12 +9272,17 @@ class App:
         outer.pack(fill="both", expand=True, padx=12, pady=12)
         ttk.Label(inner, text="Uit Follow-Me – %s" % cam.name, style="Head.TLabel").grid(row=0, column=0, columnspan=6,
                                                                                          sticky="w")
-        ttk.Label(inner, text="Typ de waarden over uit Follow-Me: Camera > Calculated Camera Position (en Mirror / Flip "
-                              "bij Controls). Komma of punt mag allebei.", style="Muted.TLabel",
-                  wraplength=self.S(460)).grid(row=1, column=0, columnspan=6, sticky="w", pady=(2, 8))
-        rx, ry, rz = pose_to_fm(cam)
+        top = ttk.Frame(inner, style="Inner.TFrame")
+        top.grid(row=1, column=0, columnspan=6, sticky="ew", pady=(4, 8))
+        ttk.Button(top, text="Showbestand kiezen…", style="Soft.TButton", command=lambda: pick()).pack(side="left")
+        ttk.Label(top, text="of typ de waarden over uit Camera > Calculated Camera Position (en Mirror / Flip bij Controls).",
+                  style="Muted.TLabel", wraplength=self.S(270), justify="left").pack(side="left", padx=(10, 0))
+        win._show = None                          # gelezen showbestand (fmd_read)
+        win._note = win._info = ""
+        fmc = fm_camera(cam)                      # in de assen van Follow-Me
+        rx, ry, rz = pose_to_fm(fmc)
         hf = fm_fov(cam.lens_obj())[0]
-        fields = [("X Position", cam.x, "m", 2, 0), ("Y Position", cam.y, "m", 3, 0), ("Z Position", cam.z, "m", 4, 0),
+        fields = [("X Position", fmc.x, "m", 2, 0), ("Y Position", fmc.y, "m", 3, 0), ("Z Position", fmc.z, "m", 4, 0),
                   ("X Rotation", rx, "°", 2, 2), ("Y Rotation", ry, "°", 3, 2), ("Z Rotation", rz, "°", 4, 2),
                   ("hFov", hf, "°", 2, 4)]
         vars_ = {}
@@ -8973,9 +9297,11 @@ class App:
         for v in (var_m, var_f):
             v.trace_add("write", lambda *_a: update())       # ook als de vinkjes anders dan met de muis veranderen
         ttk.Checkbutton(inner, text="Mirror image", variable=var_m, style="Card.TCheckbutton",
-                        command=lambda: update()).grid(row=3, column=4, columnspan=2, sticky="w", padx=(8, 0))
+                        command=lambda: turned()).grid(row=3, column=4, columnspan=2, sticky="w", padx=(8, 0))
         ttk.Checkbutton(inner, text="Flip image", variable=var_f, style="Card.TCheckbutton",
-                        command=lambda: update()).grid(row=4, column=4, columnspan=2, sticky="w", padx=(8, 0))
+                        command=lambda: turned()).grid(row=4, column=4, columnspan=2, sticky="w", padx=(8, 0))
+        ofr, read_origin = self._origin_fields(win, inner, lambda: update())
+        ofr.grid(row=8, column=0, columnspan=6, sticky="ew", pady=(12, 0))
         var_out = tk.StringVar(master=win, value="")
         var_warn = tk.StringVar(master=win, value="")
         win._vars = (vars_, var_m, var_f, var_out, var_warn)
@@ -8991,7 +9317,52 @@ class App:
                                                             "Y Rotation", "Z Rotation", "hFov")]
             except ValueError:
                 return None
-            return fm_import(*vals, mirror=var_m.get(), flip=var_f.get())
+            org = read_origin()
+            if org is None:
+                return None
+            res = fm_pose_to_world(fm_import(*vals, mirror=var_m.get(), flip=var_f.get()), org)
+            if win._show is not None:
+                notes = [res["warn"], win._note, origin_warning(win._show["points"], self.stage.bbox, org)]
+                res["warn"] = "  ".join(t for t in notes if t)
+            res["origin"] = org
+            return res
+
+        def fill(res):
+            """Uitkomst uit een showbestand (assen van Follow-Me) in de velden."""
+            c = Camera("t", res["lens"], res["x"], res["y"], res["z"], res["pan"], res["tilt"], res["roll"], flip=res["flip"])
+            for lab, val in zip(("X Position", "Y Position", "Z Position", "X Rotation", "Y Rotation", "Z Rotation", "hFov"),
+                                (c.x, c.y, c.z) + tuple(pose_to_fm(c)) + (fm_fov(c.lens_obj())[0],)):
+                vars_[lab].set(fmt(val, 2))
+            var_m.set(res["flip"])
+            var_f.set(res["flip"])
+            win._note = res["warn"]
+            win._info = "\nShowbestand: gekalibreerd %s, klopt binnen %s px (%d punten)." % (
+                res["date"], fmt(max(0.1, res["error"]), 1), res["used"])
+
+        def pick():
+            path = self._ask_showfiles(win, many=False)
+            if not path:
+                return
+            try:
+                show = fmd_read(path[0])
+                res = fmd_camera(show)
+            except ShowfileError as exc:
+                win._show = None
+                messagebox.showerror(APP_NAME, "%s\n\n%s" % (os.path.basename(path[0]), exc), parent=win)
+                update()
+                return
+            win._show = show
+            fill(res)
+            update()
+
+        def turned():
+            """Mirror/Flip omgezet: uit een showbestand de camera voor die stand opnieuw berekenen."""
+            if win._show is not None and var_m.get() == var_f.get():
+                try:
+                    fill(fmd_camera(win._show, var_m.get()))
+                except ShowfileError:
+                    pass
+            update()
 
         def update():
             if btn is None:
@@ -9004,7 +9375,8 @@ class App:
                 return
             var_out.set("Wordt: lens %s  •  X %s  Y %s  Z %s m  •  pan %s  tilt %s  roll %s  •  ondersteboven %s" % (
                 res["lens"], fmt(res["x"], 2), fmt(res["y"], 2), fmt(res["z"], 2), fmt(res["pan"], 1, "°"),
-                fmt(res["tilt"], 1, "°"), fmt(res["roll"], 1, "°"), "ja" if res["flip"] else "nee"))
+                fmt(res["tilt"], 1, "°"), fmt(res["roll"], 1, "°"), "ja" if res["flip"] else "nee") +
+                (win._info if win._show is not None else ""))
             var_warn.set(res["warn"])
             btn.state(["!disabled"])
 
@@ -9013,6 +9385,7 @@ class App:
             if res is None:
                 return
             win.destroy()
+            FM_ORIGIN[0] = res["origin"]
             for k in ("x", "y", "z", "pan", "tilt", "roll", "lens", "flip"):
                 setattr(cam, k, res[k])
             self.load_props()
@@ -9022,12 +9395,177 @@ class App:
                 cam.name, res["lens"], fmt(res["pan"], 1, "°"), fmt(res["tilt"], 1, "°"), fmt(res["roll"], 1, "°")))
 
         bf = ttk.Frame(inner, style="Inner.TFrame")
-        bf.grid(row=7, column=0, columnspan=6, sticky="ew", pady=(12, 0))
+        bf.grid(row=9, column=0, columnspan=6, sticky="ew", pady=(12, 0))
         btn = ttk.Button(bf, text="Toepassen", style="Accent.TButton", command=apply)
         btn.pack(side="right")
         ttk.Button(bf, text="Annuleren", style="Soft.TButton", command=win.destroy).pack(side="right", padx=(0, 8))
         win._apply = apply
+        win._pick = pick
+        win._turned = turned
         update()
+
+    # ------------------------------------------------------------- showbestand van Follow-Me (v0.034)
+    def _origin_fields(self, win, parent, changed):
+        """Regel 'Nulpunt van Follow-Me in de tekening' (X, Y, Z, draaiing) -> (frame, functie die (x, y, z, rot) of None
+        geeft)."""
+        fr = ttk.Frame(parent, style="Inner.TFrame")
+        ttk.Label(fr, text="Nulpunt van Follow-Me in de tekening (bijna altijd 0)", style="Muted.TLabel").grid(
+            row=0, column=0, columnspan=8, sticky="w")
+        vars_ = []
+        for k, (lab, val) in enumerate(zip(("X (m)", "Y (m)", "Z (m)", "Draaiing (°)"), FM_ORIGIN[0])):
+            v = tk.StringVar(master=win, value=fmt(val, 2 if k < 3 else 1))
+            v.trace_add("write", lambda *_a: changed())
+            vars_.append(v)
+            ttk.Label(fr, text=lab, style="Muted.TLabel").grid(row=1, column=2 * k, sticky="e", padx=(0 if k == 0 else 10, 4),
+                                                             pady=(2, 0))
+            ttk.Entry(fr, textvariable=v, width=6).grid(row=1, column=2 * k + 1, sticky="w", pady=(2, 0))
+        win._origin_vars = vars_
+
+        def read():
+            try:
+                return tuple(parse_num(v.get()) for v in vars_)
+            except ValueError:
+                return None
+        return fr, read
+
+    def _ask_showfiles(self, parent, many=True):
+        """Showbestand(en) kiezen -> lijst paden (leeg = geannuleerd)."""
+        opt = dict(parent=parent, title="Showbestand van Follow-Me kiezen",
+                   initialdir=self.settings.get("last_show_dir") or self.settings.get("last_dir", ""),
+                   filetypes=[("Follow-Me DELTA-show", "*.fmdShow"), ("Alle bestanden", "*.*")])
+        got = filedialog.askopenfilenames(**opt) if many else filedialog.askopenfilename(**opt)
+        paths = [p for p in (got if many else (got,)) if p]
+        if paths:
+            self.settings["last_show_dir"] = os.path.dirname(paths[0])
+            save_settings(self.settings)
+        return paths
+
+    def add_from_showfiles(self):
+        """Camera's > Uit showbestand…: per bestand één camera (bij multicam heeft elke camera een eigen bestand)."""
+        if self.stage is None:
+            return
+        paths = self._ask_showfiles(self.root)
+        if len(paths) > SHOWFILES_MAX:
+            messagebox.showinfo(APP_NAME, "Kies hooguit %d showbestanden tegelijk." % SHOWFILES_MAX, parent=self.root)
+            return
+        if not paths:
+            return
+        self.status("Showbestanden lezen…")
+
+        def work(_report):
+            out = []
+            for p in paths:
+                try:
+                    show = fmd_read(p)
+                    out.append((os.path.basename(p), show, fmd_camera(show), ""))
+                except ShowfileError as exc:
+                    out.append((os.path.basename(p), None, None, str(exc)))
+                except Exception:               # nooit inhoud van het bestand in een melding of crash.log
+                    out.append((os.path.basename(p), None, None, "Het showbestand kan niet worden verwerkt."))
+            return out
+        run_in_background(self.root, work, lambda rows, _err: self._show_showfiles(rows or []), log_errors=False)
+
+    def _show_showfiles(self, rows):
+        """Eerst laten zien wat er uit de showbestanden komt, dan pas toevoegen."""
+        self.status("")
+        if self.stage is None or not rows:
+            return
+        S = self.S
+        win = tk.Toplevel(self.root)
+        self.clicks.watch(win)
+        win.title("Uit showbestand – %s" % APP_NAME)
+        self._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(self.root)
+        set_window_icon(win)
+        self._show_win = win
+        outer, inner = self._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        ttk.Label(inner, text="Camera's uit showbestand", style="Head.TLabel").pack(anchor="w")
+        items = []
+        for name, show, res, err in rows:
+            fr = ttk.Frame(inner, style="Inner.TFrame")
+            fr.pack(fill="x", pady=(S(8), 0))
+            ttk.Label(fr, text=pdf_fit(name, 9, 330), style="Value.TLabel").pack(anchor="w")
+            if res is None:
+                ttk.Label(fr, text=err, style="Warn.TLabel", wraplength=S(480), justify="left").pack(anchor="w")
+                continue
+            it = {"show": show, "res": res, "flip": tk.BooleanVar(master=win, value=res["flip"]),
+                  "line": ttk.Label(fr, style="Card.TLabel", wraplength=S(480), justify="left"),
+                  "warn": ttk.Label(fr, style="Warn.TLabel", wraplength=S(480), justify="left")}
+            it["line"].pack(anchor="w")
+            ttk.Checkbutton(fr, text="Ondersteboven", variable=it["flip"], style="Card.TCheckbutton",
+                            command=lambda q=it: turned(q)).pack(anchor="w")
+            it["warn"].pack(anchor="w")
+            items.append(it)
+        btn = None
+
+        def turned(it):
+            try:
+                it["res"] = fmd_camera(it["show"], it["flip"].get())
+            except ShowfileError as exc:
+                it["flip"].set(it["res"]["flip"])
+                messagebox.showinfo(APP_NAME, str(exc), parent=win)
+            update()
+
+        def update():
+            org = read_origin()
+            for it in items:
+                if org is not None:
+                    w = fm_pose_to_world(it["res"], org)
+                    it["line"].configure(text="lens %s  •  X %s  Y %s  Z %s m  •  pan %s  tilt %s  roll %s  •  gekalibreerd %s, "
+                                              "klopt binnen %s px" % (
+                                                  w["lens"], fmt(w["x"], 2), fmt(w["y"], 2), fmt(w["z"], 2),
+                                                  fmt(w["pan"], 1, "°"), fmt(w["tilt"], 1, "°"), fmt(w["roll"], 1, "°"),
+                                                  w["date"], fmt(max(0.1, w["error"]), 1)))
+                txt = "Vul bij het nulpunt overal een getal in." if org is None else "  ".join(t for t in (
+                    it["res"]["warn"], origin_warning(it["show"]["points"], self.stage.bbox, org)) if t)
+                it["warn"].configure(text=txt)
+                if txt:
+                    it["warn"].pack(anchor="w")
+                else:
+                    it["warn"].pack_forget()
+            if btn is not None:
+                btn.state(["!disabled"] if items and org is not None else ["disabled"])
+
+        def apply():
+            org = read_origin()
+            if org is None or not items:
+                return
+            win.destroy()
+            FM_ORIGIN[0] = org
+            self._add_show_cameras([fm_pose_to_world(it["res"], org) for it in items])
+        ofr, read_origin = self._origin_fields(win, inner, lambda: update())
+        if items:
+            ofr.pack(fill="x", pady=(S(12), 0))
+        bf = ttk.Frame(inner, style="Inner.TFrame")
+        bf.pack(fill="x", pady=(S(12), 0))
+        if items:
+            btn = ttk.Button(bf, text="%d camera%s toevoegen" % (len(items), "" if len(items) == 1 else "'s"),
+                             style="Accent.TButton", command=apply)
+            btn.pack(side="right")
+        ttk.Button(bf, text="Annuleren" if items else "Sluiten", style="Soft.TButton", command=win.destroy).pack(
+            side="right", padx=(0, 8))
+        win._items, win._apply, win._turned = items, apply, turned
+        update()
+
+    def _add_show_cameras(self, poses):
+        """Camera's toevoegen met de eerstvolgende vrije naam. De ongebruikte startcamera van een nieuw project maakt plaats."""
+        if len(self.cameras) == 1 and self._first_cam is not None and self.cameras[0].to_dict() == self._first_cam:
+            self.cameras = []
+        for res in poses:
+            names = {c.name for c in self.cameras}
+            k = 1
+            while "Camera %d" % k in names:
+                k += 1
+            cam = Camera("Camera %d" % k, res["lens"], res["x"], res["y"], res["z"], res["pan"], res["tilt"], res["roll"],
+                         color=CAMERA_COLORS[len(self.cameras) % len(CAMERA_COLORS)], flip=res["flip"])
+            self.cameras.append(cam)
+        self.refresh_tree()
+        self.select(len(self.cameras) - 1)
+        self.invalidate("analysis", "cameras")
+        self._hist_soon(force=True)
+        self.status("%d camera%s toegevoegd uit showbestand." % (len(poses), "" if len(poses) == 1 else "'s"))
 
     def show_props_help(self):
         tab = self._left_tab()
@@ -9059,7 +9597,8 @@ class App:
             txt = ("Sleep een camera op de tekening om hem te verplaatsen.\n\nGetallen aanpassen met de pijltjes of het "
                    "scrollwiel (Shift = grote stap).\n\nOndersteboven: zet aan als de camera ondersteboven hangt (in "
                    "Follow-Me staan dan Mirror image en Flip image allebei aan).\n\nUit Follow-Me…: neem positie, rotatie en "
-                   "lens over uit 'Calculated Camera Position' in Follow-Me.\n\nTracking area (knop naast de heatmapkeuze): "
+                   "lens over uit een showbestand (.fmdShow) of uit 'Calculated Camera Position'. Uit showbestand… (links) voegt per "
+                   "bestand een camera toe.\n\nTracking area (knop naast de heatmapkeuze): "
                    "kies de gebieden waar deze camera voor bedoeld is, bv. alleen het podium. Alleen die tellen mee voor "
                    "dekking, px/m en multicam; de rest staat vaag op zijn heatmap.")
         messagebox.showinfo(APP_NAME, txt, parent=self.root)
@@ -9259,7 +9798,7 @@ class App:
         x, y, line_h = 0, 2, 18
         items = list(legend_items(self.heat_mode(), compact=True))
         if self._ta_in_view():
-            good = ANGLE_CLASSES[2][2] if self.heat_mode() == "angle" else QUALITY_CLASSES[0][2]
+            good = ANGLE_GOOD if self.heat_mode() == "angle" else QUALITY_CLASSES[0][2]
             items.append((_mix(good, THEME["plan_bg"], 1.0 - TRACK_FADE), tx("ta_out")))
         for col, text in items:
             t = cv.create_text(0, 0, text=text, anchor="nw", font=font, fill=COL_MUTED)
@@ -9278,7 +9817,7 @@ class App:
 
     def _set_enabled(self, on):
         state = ["!disabled"] if on else ["disabled"]
-        for b in (self.btn_pdf, self.btn_save, self.btn_add, self.btn_dup, self.btn_del, self.btn_place, self.btn_fm,
+        for b in (self.btn_pdf, self.btn_save, self.btn_add, self.btn_dup, self.btn_del, self.btn_place, self.btn_fm, self.btn_show,
                   self.btn_aim, self.blocks.btn_add, self.blocks.btn_dup, self.blocks.btn_del, self.blocks.btn_place,
                   self.btn_calc, self.btn_pick, self.areas.btn_add, self.areas.btn_dup, self.areas.btn_del, self.areas.btn_place,
                   self.persons.btn_add, self.persons.btn_dup, self.persons.btn_del, self.persons.btn_place):
@@ -9335,6 +9874,7 @@ class App:
         self.areas.refresh()
         self.persons.refresh()
         self.var_project.set(os.path.splitext(os.path.basename(path))[0])
+        FM_ORIGIN[0] = valid_origin(None)
         self.set_own_quality(None)                       # nieuw project begint altijd op de ijking (v0.033)
         self.set_project_info(None)                      # nieuw project: revisie 1, rest leeg, alle onderdelen aan
         self.project_path = ""
@@ -9479,7 +10019,8 @@ class App:
                                self.obst_layers, self.obst_blocks, self.var_multicam.get(),
                                self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
                                self.floor_max, self.var_zones_pdf.get(), self.persons.items,
-                               self.project_info(), self.pdf_parts, self.hidden, self.own_quality)
+                               self.project_info(), self.pdf_parts, self.hidden, self.own_quality,
+                               FM_ORIGIN[0])
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, indent=2, ensure_ascii=False)
@@ -9522,6 +10063,7 @@ class App:
         self.var_project.set(proj["project"])
         self.set_project_info(proj["info"], proj["pdf_parts"])
         self.set_own_quality(proj["quality"])
+        FM_ORIGIN[0] = proj["fm_origin"]
         self.var_target.set(fmt(proj["target_h"], 2))
         self.var_res.set(proj["resolution"])
         self.var_multicam.set(proj["multicam"])
@@ -9584,6 +10126,8 @@ class App:
             cam = Camera("Camera %d" % k, "4 mm", cx, st.area_bbox[1] - 15.0, st.surface_z + 6.0,
                          color=CAMERA_COLORS[n % len(CAMERA_COLORS)])
         cam.aim_at(cx, cy, st.surface_z + self.target_h())
+        if initial:
+            self._first_cam = cam.to_dict()
         self.cameras.append(cam)
         if not initial:
             self.refresh_tree()
@@ -9648,7 +10192,7 @@ class App:
         for i, c in enumerate(self.cameras):
             cov = fmt(an.stats[i]["coverage"], 0, "%") if an is not None else ""
             vals = ("✓" if c.mc else "–", c.lens, cov)
-            flag = angle_flag(an.stats[i]) if an is not None else None         # inkijkhoek te plat/te steil (v0.032)
+            flag = angle_flag(an.stats[i]) if an is not None else None         # inkijkhoek plat/steil (v0.032)
             name = "  " + c.name + ("  " + ANGLE_MARK[flag] if flag else "") + \
                 (TA_MARK if c.areas else "")                        # eigen tracking area: dekking gaat over een deel
             if rebuild:
@@ -11284,9 +11828,8 @@ class App:
         for lo, _name, col in ANGLE_CLASSES:
             cv.create_rectangle(px(lo), y0, px(hi), y1, fill=col, outline="", tags="klasse")
             hi = lo
-        for a, dx in ((20, -S(3)), (25, S(3)), (65, 0), (80, 0)):
-            cv.create_text(px(a) + dx, y1 + S(2), text="%d" % a, fill=COL_MUTED, font=(FONT_FAMILY, 8),
-                           anchor="ne" if a == 20 else "nw" if a == 25 else "n")
+        for a in (ANGLE_FLAT, ANGLE_STEEP):
+            cv.create_text(px(a), y1 + S(2), text="%d" % a, fill=COL_MUTED, font=(FONT_FAMILY, 8), anchor="n")
         aim, avg = self._angle_vals
         if avg is not None:
             cv.create_rectangle(px(avg) - S(1), y0 - S(4), px(avg) + S(1), y1 + S(3), fill=COL_TEXT, outline=COL_CARD,
@@ -12556,7 +13099,7 @@ class App:
         d = {"project": self.var_project.get(), "info": self.project_info(), "pdf_parts": self.pdf_parts,
              "zones_pdf": bool(self.var_zones_pdf.get()), "target": self.var_target.get(), "res": self.var_res.get(),
              "multicam": bool(self.var_multicam.get()), "unit": self.unit,
-             "quality": None if self.own_quality is None else list(self.own_quality),
+             "quality": None if self.own_quality is None else list(self.own_quality), "fm_origin": list(FM_ORIGIN[0]),
              "cameras": [c.to_dict() for c in self.cameras], "obstacles": [o.to_dict() for o in self.obstacles],
              "zones": [z.to_dict() for z in self.zones], "persons": [p.to_dict() for p in self.persons.items],
              "layout": [lay.heat_layers, lay.heat_blocks, lay.obst_layers, lay.obst_blocks,
@@ -12701,6 +13244,7 @@ class App:
             self.var_project.set(d["project"])
             self.set_project_info(d["info"], d["pdf_parts"])
             self.set_own_quality(d["quality"])
+            FM_ORIGIN[0] = valid_origin(d["fm_origin"])
             self.var_zones_pdf.set(d["zones_pdf"])
             self.var_target.set(d["target"])
             self.var_res.set(d["res"])
@@ -13123,6 +13667,59 @@ def load_expectations(fmls):
         return {"fout": str(exc)}
 
 
+def load_ijkpunten(fmls):
+    """testcases\\ijkpunten.json (naast de mappen): shows zonder tekening met camera's en oordelen -> (lijst, fout)."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(fmls))), "ijkpunten.json")
+    if not os.path.exists(path):
+        return [], ""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return list(json.load(fh)["shows"]), ""
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [], str(exc)
+
+
+FAKE_SECRETS = ("zelftest-gebruiker", "zelftest-wachtwoord", "10.99.88.77")
+
+
+def fake_showfile(path, cam, points, noise=0.0, lens=None, calibrated=True, attrs=34):
+    """Nagemaakt .fmdShow voor de zelftest: zelfde opbouw als een echt bestand, met verzonnen inloggegevens erin.
+    points = (x, y, z); punten achter de camera krijgen een onzinplek in beeld, zoals in echte bestanden."""
+    U = plistlib.UID
+    objs = ["$null"]
+
+    def put(v):
+        objs.append(v)
+        return U(len(objs) - 1)
+    pc, rnd = PosedCamera(cam, (1920, 1080)), random.Random(3)
+    null = put({"$class": U(0)})
+    ent = {n: put(n) for n in ("SCSettings", "SCCalibrationTarget")}
+
+    def row(name, vals):
+        put({"NSEntityName": ent[name], "NSPrimaryKey64": len(objs),
+             "NSAttributeValues": put({"NS.objects": [null if v is None else put(v) for v in vals]})})
+    text = "Camera last calibrated on 1 Dec 2026 at 14:54:01 with an error of 0.5. Camera and lens: %s" % (
+        lens or "CV574 - %smm" % cam.lens.replace(" mm", ""))
+    row("SCSettings", [0, 1.5, FAKE_SECRETS[0], text if calibrated else "Camera not calibrated", FAKE_SECRETS[1],
+                       FAKE_SECRETS[2]])
+    for k, (x, y, z) in enumerate(points):
+        q = pc.project(x, y, z)
+        if q is None:                       # achter de camera: onzin in beeld; ernaast: buiten beeld
+            u, v = (rnd.random(), rnd.random()) if pc._to_cam(x, y, z)[2] <= 0.0 else (3.0, 3.0)
+        else:
+            u, v = q[0] / 3840.0, 1.0 - q[1] / 2160.0
+        vals = [None] * attrs
+        vals[0], vals[2], vals[7] = k, 0, 0
+        for i, val in zip(FMD_POINT, (u + rnd.uniform(-noise, noise) / 1920.0, v + rnd.uniform(-noise, noise) / 1080.0,
+                                      float(x), float(y), float(z))):
+            vals[i] = val
+        row("SCCalibrationTarget", vals)
+    body = plistlib.dumps({"$version": 100000, "$archiver": "NSKeyedArchiver", "$top": {"mapData": U(1)},
+                           "$objects": objs}, fmt=plistlib.FMT_BINARY)
+    with open(path, "wb") as fh:
+        fh.write(b"CoreData" + struct.pack(">qqqqqq", 1, 64 + len(body), 0, 64, len(body), 0) + b"\0" * 8 + body)
+
+
 def PDF_AREA_LABEL(name):
     """Naam van een gebied zoals hij OP DE PLATTEGROND staat (vet, 8 pt), niet in de dekkingstabel."""
     return re.compile(rb"/F2 8\.00 Tf [-0-9. ]+Td " + re.escape(_pdf_str(name)) + rb" Tj")
@@ -13149,8 +13746,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("kwaliteitsgrenzen en ijking", "inkijkhoek", "tracking area", "PDF", "PDF-pakket", "multicam en heatmap-modi")
-ZT_ADVICE = ("volledig", "de kleurgrenzen, multicam, het projectbestand, Ctrl+Z, Waarden en de PDF zijn gewijzigd")
+ZT_CHANGED = ("showbestand inlezen", "kwaliteitsgrenzen en ijking", "inkijkhoek", "camera's", "PDF", "PDF-pakket",
+              "multicam en heatmap-modi")
+ZT_ADVICE = ("volledig", "showbestand inlezen, nulpunt, de ijking (px/m en hoek), het projectbestand en Ctrl+Z zijn gewijzigd")
 
 
 def ijking_age():
@@ -13213,7 +13811,8 @@ class SelfTest:
                       ("project openen", self.t_open), ("testcase-verwachtingen", self.t_case),
                       ("lay-out", self.t_layout), ("namen en knoppen", self.t_names),
                       ("scrollwiel", self.t_wheel),
-                      ("venster Uit Follow-Me", self.t_fm_window), ("vensters", self.t_dialogs),
+                      ("venster Uit Follow-Me", self.t_fm_window), ("showbestand inlezen", self.t_showfile),
+                      ("vensters", self.t_dialogs),
                       ("camera's", self.t_cameras), ("resolutie en doelhoogte", self.t_res_target),
                       ("slepen: grof/fijn + snelheid", self.t_drag), ("zichtlijn", self.t_sightline),
                       ("zichtlijn-geheugen per camera", self.t_bins),
@@ -13486,21 +14085,37 @@ class SelfTest:
         self.check("ijking: nummer en grenzen in de testcase gelijk aan het programma",
                    (ij.get("nummer"), ij.get("goed"), ij.get("matig")) == (IJKING,) + DEFAULT_THRESHOLDS,
                    "testcase %s, programma IJking %d %s" % (ij or "geen", IJKING, DEFAULT_THRESHOLDS))
-        oord = ex.get("oordelen", [])
-        self.check("ijking: testcase heeft oordelen van de operator", bool(oord), "%d plekken" % len(oord))
-        for o in oord:
-            cam = next((c for c in app.cameras if c.name == o.get("camera")), None)
+        oord = [(next((c for c in app.cameras if c.name == o.get("camera")), None), o.get("camera"), o)
+                for o in ex.get("oordelen", [])]
+        self.check("ijking: testcase heeft oordelen van Fabian", bool(oord), "%d plekken" % len(oord))
+        extra, err = load_ijkpunten(self.fmls)
+        if err:
+            self.check("ijkpunten.json lezen", False, err)
+        for sh in extra:                          # shows zonder tekening: alleen camera's en oordelen
+            for cd in sh.get("cameras", []):
+                v = cd["waarden"]
+                res = fm_import(v["x"], v["y"], v["z"], v["rx"], v["ry"], v["rz"], v["hfov"], cd["flip"], cd["flip"])
+                cam = Camera("t", res["lens"], res["x"], res["y"], res["z"], res["pan"], res["tilt"], res["roll"],
+                             flip=res["flip"])
+                self.check("ijkshow %s %s: lens %s" % (sh["show"], cd["naam"], cd["lens"]), res["lens"] == cd["lens"])
+                oord += [(cam, "%s %s" % (sh["show"], cd["naam"]), o) for o in cd.get("oordelen", [])]
+        self.check("ijking: aantal shows klopt met het programma", not extra or len(extra) + 2 == IJKING_SHOWS,
+                   "%d losse shows + 2 testcases, programma %d" % (len(extra), IJKING_SHOWS))
+        for cam, who, o in oord:
             sm = None if cam is None else PosedCamera(cam, (1920, 1080)).sample_points([tuple(o["xyz"])])[0]
             if sm is None:
-                self.check("oordeel %s, %s: in beeld" % (o.get("camera"), o.get("plek")), False)
+                self.check("oordeel %s, %s: in beeld" % (who, o.get("plek")), False)
                 continue
             deg = view_angle(cam, *o["xyz"])
-            cls = next(st[0] for th, st in zip(DEFAULT_THRESHOLDS + (0.0,), QUALITY_STYLE) if sm[2] >= th)
             flat = angle_class(deg)[0]
-            self.check("oordeel %s, %s: %s" % (o["camera"], o["plek"], o["oordeel"].lower()),
-                       cls == o["oordeel"] and ("hoek" not in o or flat == o["hoek"]),
-                       "programma: %s (%s px/m), hoek %s (%s)  •  bron: %s" % (
-                           cls.lower(), fmt(sm[2], 1), fmt(deg, 0, "°"), flat.lower(), o.get("bron", "-")))
+            mar = float(o.get("marge", 0.0))      # grensgeval: hooguit zoveel px/m naast de grens
+            cls = [next(st[0] for th, st in zip(DEFAULT_THRESHOLDS + (0.0,), QUALITY_STYLE) if q >= th)
+                   for q in (sm[2], sm[2] - mar, sm[2] + mar)]
+            ok = ("oordeel" not in o or o["oordeel"] in cls) and ("hoek" not in o or flat == o["hoek"])
+            self.check("oordeel %s, %s: %s" % (who, o["plek"], o.get("oordeel", "alleen hoek").lower()), ok,
+                       "programma: %s (%s px/m%s), hoek %s (%s)  •  bron: %s" % (
+                           cls[0].lower(), fmt(sm[2], 1), ", grensgeval" if mar else "", fmt(deg, 0, "°"), flat.lower(),
+                           o.get("bron", "-")))
         for note in ex.get("notities", []):
             self.check("notitie", True, note)
 
@@ -13511,7 +14126,7 @@ class SelfTest:
                            "obst": [o.to_dict() for o in app.obstacles], "mc": app.var_multicam.get(),
                            "zpdf": app.var_zones_pdf.get(), "ctx": app.var_context.get(),
                            "info": app.project_info(), "show": app.var_project.get(), "parts": app.pdf_parts,
-                           "quality": app.own_quality},
+                           "quality": app.own_quality, "origin": list(FM_ORIGIN[0])},
                           sort_keys=True)
 
     def t_fixed(self):
@@ -14007,6 +14622,196 @@ class SelfTest:
         app.load_props()
         app.invalidate("analysis")
         self.check("camera teruggezet, zichtlijn klaar", self.settle() and self.state() == self.start)
+
+    def t_showfile(self):
+        """v0.034: .fmdShow lezen, camera terugrekenen, vensters, nulpunt; inloggegevens komen nergens terecht."""
+        app = self.app
+        n0 = len(self.popups)
+        grid = [(x * 4.0, y * 4.0, 0.0) for x in range(-4, 5) for y in range(-3, 9)]
+        stage = [(x * 2.0, 10.0 + y * 2.0, 1.2) for x in range(-3, 4) for y in range(4)]
+        cams = [Camera("a", "6 mm", -5.97, 2.38, 21.58, *fm_to_pose(-36.23, -4.41, -8.82), flip=True),
+                Camera("b", "2.3 mm", 0.44, -4.21, 15.53, *fm_to_pose(-51.91, -1.33, -3.20), flip=True),
+                Camera("c", "4 mm", 3.0, -25.0, 9.0, *fm_to_pose(-20.0, 1.0, 6.0), flip=False),
+                Camera("d", "12 mm", -8.0, -60.0, 14.0, *fm_to_pose(-9.0, 0.5, -6.0), flip=True)]
+        path = lambda n: os.path.join(self.tmp, "%s.fmdShow" % n)
+        far = lambda a, b: max(abs(a["x"] - b.x), abs(a["y"] - b.y), abs(a["z"] - b.z), abs(a["tilt"] - b.tilt),
+                               abs((a["pan"] - b.pan + 180.0) % 360.0 - 180.0), abs((a["roll"] - b.roll + 180.0) % 360.0 - 180.0))
+        for c in cams:
+            fake_showfile(path(c.name), c, grid + stage, attrs=32 if c.name == "c" else 34)
+            t0 = time.perf_counter()
+            res = fmd_camera(fmd_read(path(c.name)))
+            self.check("nagemaakt showbestand %s, %s: camera exact terug" % (
+                c.lens, "ondersteboven" if c.flip else "rechtop"), far(res, c) < 0.005 and res["lens"] == c.lens and
+                res["flip"] == c.flip and res["flip_sure"] and not res["warn"], "grootste verschil %.4f, %d punten, %.0f ms" % (
+                    far(res, c), res["used"], 1000 * (time.perf_counter() - t0)))
+        few = [(5, 1, 0), (5, 6, 0), (0, 0, 0), (-5, 1, 0), (-5, 6, 0)]
+        fake_showfile(path("weinig"), cams[1], few, noise=0.8)
+        res = fmd_camera(fmd_read(path("weinig")))
+        self.check("5 aangeklikte punten (zoals Beth Hart): camera klopt ongeveer, ondersteboven aan met een vraag",
+                   far(res, cams[1]) < 1.0 and res["flip"] and not res["flip_sure"] and "Ondersteboven" in res["warn"],
+                   "verschil %.2f, %s" % (far(res, cams[1]), res["warn"]))
+        fake_showfile(path("matig"), cams[0], grid, noise=8.0)
+        res = fmd_camera(fmd_read(path("matig")))
+        self.check("punten kloppen matig: waarschuwing", FMD_OK_PX < res["error"] <= FMD_MAX_PX and "maar matig" in res["warn"],
+                   "%.1f px" % res["error"])
+        bad = {}
+        fake_showfile(path("slecht"), cams[0], grid, noise=60.0)
+        fake_showfile(path("drie"), cams[0], few[:3])
+        fake_showfile(path("ongekalibreerd"), cams[0], grid, calibrated=False)
+        fake_showfile(path("andere camera"), cams[0], grid, lens="CV344 - 6mm")
+        fake_showfile(path("andere lens"), cams[0], grid, lens="CV574 - 7mm")
+        with open(path("a"), "rb") as fh:
+            raw = fh.read()
+        for n, d in (("leeg", b""), ("tekst", b"dit is geen show" * 20), ("afgekapt", raw[:len(raw) // 2])):
+            with open(path(n), "wb") as fh:
+                fh.write(d)
+        for n in ("slecht", "drie", "ongekalibreerd", "andere camera", "andere lens", "leeg", "tekst", "afgekapt", "bestaat niet"):
+            try:
+                fmd_camera(fmd_read(path(n)))
+                bad[n] = "GEEN FOUT"
+            except ShowfileError as exc:
+                bad[n] = str(exc)
+        self.check("onbruikbare bestanden: geweigerd met uitleg", all(v != "GEEN FOUT" for v in bad.values()),
+                   " | ".join("%s: %s" % kv for kv in bad.items()))
+        # echte showbestanden bij de testcase (alleen op de laptop; staan nooit op GitHub)
+        ex = self.expect if isinstance(self.expect, dict) else {}
+        src = os.path.join(os.path.dirname(os.path.abspath(self.fmls)), "bron")
+        real = [f for f in (os.listdir(src) if os.path.isdir(src) else []) if f.lower().endswith(".fmdshow")]
+        for f in real:
+            try:
+                res = fmd_camera(fmd_read(os.path.join(src, f)))
+            except ShowfileError as exc:
+                self.check("echt showbestand lezen", False, exc)
+                continue
+            c = Camera("t", res["lens"], res["x"], res["y"], res["z"], res["pan"], res["tilt"], res["roll"], flip=res["flip"])
+            got = (c.x, c.y, c.z) + tuple(pose_to_fm(c))
+            best = min((max(abs(a - float(fm["waarden"][k])) for a, k in zip(got, ("x", "y", "z", "rx", "ry", "rz"))),
+                        fm["camera"], fm["lens"]) for fm in ex.get("follow_me", []))
+            self.check("echt showbestand = schermafbeelding van Follow-Me (%s)" % best[1], best[0] < 0.02 and
+                       best[2] == res["lens"] and res["flip"], "grootste verschil %.3f, %d punten, afwijking %.2f px" % (
+                           best[0], res["used"], res["error"]))
+            pts = fmd_read(os.path.join(src, f))["points"]
+            self.check("echt showbestand: nulpunt past bij de tekening, 200 m verschoven niet",
+                       not origin_warning(pts, app.stage.bbox, (0, 0, 0, 0)) and
+                       origin_warning(pts, app.stage.bbox, (200, 0, 0, 0)))
+        if not real:
+            self.check("echt showbestand: niet aanwezig bij deze testcase", True)
+        # nulpunt
+        org = (10.0, 5.0, 1.0, 90.0)
+        res = fmd_camera(fmd_read(path("a")))
+        w = fm_pose_to_world(res, org)
+        c = Camera("t", w["lens"], w["x"], w["y"], w["z"], w["pan"], w["tilt"], w["roll"], flip=w["flip"])
+        back = fm_camera(c, org)
+        self.check("nulpunt: naar de tekening en terug geeft dezelfde camera; punt (0, 1) draait 90° met de klok mee",
+                   far(res, back) < 1e-6 and max(abs(a - b) for a, b in zip(fm_point_to_world(0, 1, 0, org), (11, 5, 1))) < 1e-9)
+        g = stage[17]
+        q1 = PosedCamera(fm_camera(c, org), (1920, 1080)).project(*g)
+        q2 = PosedCamera(c, (1920, 1080)).project(*fm_point_to_world(*g, org))
+        self.check("nulpunt: camera en podium schuiven samen, het camerabeeld blijft gelijk", math.hypot(
+            q1[0] - q2[0], q1[1] - q2[1]) < 1e-6)
+        self.check("nulpunt: onzin wordt 0", valid_origin(None) == valid_origin("x") == valid_origin([1, 2]) == (0, 0, 0, 0))
+        # venster: meerdere bestanden, eerst laten zien
+        keep = (filedialog.askopenfilenames, filedialog.askopenfilename)
+        filedialog.askopenfilenames = lambda *a, **k: (path("a"), path("weinig"), path("tekst"))
+        filedialog.askopenfilename = lambda *a, **k: path("a")
+        n_cam = len(app.cameras)
+        app._show_win = None
+        app.btn_show.invoke()
+        self.wait(lambda: app._show_win is not None, 30)
+        win = app._show_win
+        self.root.update()
+        labels = []
+
+        def walk(x):
+            for ch in x.winfo_children():
+                if ch.winfo_class() in ("TLabel", "TButton"):
+                    labels.append(str(ch.cget("text")))
+                walk(ch)
+        walk(win)
+        shown = " ".join(labels)
+        self.check("venster: 2 camera's en 1 geweigerd bestand, nog niets toegevoegd", len(win._items) == 2 and
+                   len(app.cameras) == n_cam and "2 camera's toevoegen" in shown and "geen showbestand" in shown, shown[:200])
+        self.check("venster Uit showbestand: niets afgesneden", not clipped_widgets(win), "; ".join(clipped_widgets(win)[:4]))
+        self.shot("venster Uit showbestand", win)
+        app._hist_check(force=True)
+        win._apply()
+        self.settle()
+        app._hist_check(force=True)
+        new = app.cameras[n_cam:]
+        names = [c.name for c in app.cameras]
+        self.check("camera's toegevoegd met de volgende vrije naam", len(new) == 2 and len(set(names)) == len(names) and
+                   all(re.match(r"Camera \d+$", c.name) for c in new) and
+                   far({k: getattr(new[0], k) for k in ("x", "y", "z", "pan", "tilt", "roll")}, cams[0]) < 0.01,
+                   ", ".join(names))
+        app.undo()
+        self.settle()
+        self.check("Ctrl+Z haalt ze weer weg", len(app.cameras) == n_cam)
+        # één ongebruikte startcamera maakt plaats
+        keep_c, keep_f = app.cameras, app._first_cam
+        app.cameras = [Camera("Camera 1", "4 mm")]
+        app._first_cam = app.cameras[0].to_dict()
+        app._add_show_cameras([dict(res)])
+        one = [c.name for c in app.cameras]
+        app.cameras[0].x += 1.0
+        app._add_show_cameras([dict(res)])
+        two = [c.name for c in app.cameras]
+        app.cameras, app._first_cam = keep_c, keep_f
+        app.refresh_tree()
+        app.select(0)
+        self.check("nieuw project: startcamera wordt vervangen, een gebruikte camera niet", one == ["Camera 1"] and
+                   two == ["Camera 1", "Camera 2"], "%s / %s" % (one, two))
+        # venster Uit Follow-Me
+        c0 = app.cameras[0].to_dict()
+        app.show_fm_import()
+        win = app._fm_win
+        win._pick()
+        self.root.update()
+        v = {k: x.get() for k, x in win._vars[0].items()}
+        self.check("Uit Follow-Me: showbestand vult de velden", v["X Position"] == "-5,97" and v["X Rotation"] == "-36,23" and
+                   v["Z Rotation"] == "-8,82" and win._vars[1].get() and win._vars[2].get() and
+                   "klopt binnen" in win._vars[3].get() and not win._vars[4].get(), "%s  •  %s" % (v, win._vars[3].get()))
+        self.check("venster Uit Follow-Me met showbestand: niets afgesneden", not clipped_widgets(win),
+                   "; ".join(clipped_widgets(win)[:4]))
+        self.shot("venster Uit Follow-Me (showbestand)", win)
+        for k, x in enumerate(("400", "0", "0", "0")):
+            win._origin_vars[k].set(x)
+        self.root.update()
+        self.check("nulpunt past niet bij de tekening: melding", "nulpunt" in win._vars[4].get().lower(), win._vars[4].get())
+        for k, x in enumerate(("10", "5", "1", "90")):
+            win._origin_vars[k].set(x)
+        win._apply()
+        self.root.update()
+        fv = fm_values(app.cameras[0])
+        self.check("nulpunt toegepast en onthouden; de PDF houdt de waarden van Follow-Me", FM_ORIGIN[0] == org and
+                   abs(app.cameras[0].x - w["x"]) < 0.01 and abs(fv["x"] + 5.97) < 0.011 and abs(fv["rz"] + 8.82) < 0.011,
+                   "tekening X %s, Follow-Me X %s" % (fmt(app.cameras[0].x, 2), fmt(fv["x"], 2)))
+        keep_path = app.project_path
+        app.project_path = os.path.join(self.tmp, "nulpunt.fmls")
+        app.save_project()
+        with open(app.project_path, "r", encoding="utf-8") as fh:
+            saved = fh.read()
+        app.project_path = keep_path
+        d = json.loads(saved)
+        self.check("nulpunt staat in het project; oud project = 0", project_from_dict(d)["fm_origin"] == org and
+                   project_from_dict({})["fm_origin"] == (0, 0, 0, 0))
+        # inloggegevens
+        try:
+            with open(os.path.join(app_data_dir(), "crash.log"), "r", encoding="utf-8", errors="replace") as fh:
+                log = fh.read()
+        except OSError:
+            log = ""
+        everything = " ".join([shown, saved, log, json.dumps(app.settings), str(app._status_full), " ".join(bad.values()),
+                               repr(fmd_read(path("a"))), " ".join(str(q) for q in self.popups[n0:]), str(v)])
+        self.check("inloggegevens uit het showbestand komen nergens terecht", FAKE_SECRETS[1].encode() in raw and
+                   not any(x in everything for x in FAKE_SECRETS))
+        filedialog.askopenfilenames, filedialog.askopenfilename = keep
+        FM_ORIGIN[0] = valid_origin(None)
+        app.settings.pop("last_show_dir", None)
+        app.cameras[0] = Camera.from_dict(c0)
+        app.load_props()
+        app.refresh_tree()
+        app.invalidate("analysis")
+        self.check("terug als eerst", self.settle() and self.state() == self.start)
 
     def t_drag(self):
         """Camera 3 s slepen zoals met de muis (60 bewegingen per seconde) met het meetlog aan."""
@@ -15460,7 +16265,7 @@ class SelfTest:
                                 pr["heatmap"], pr["cameras"], pr["obstacles"], pr["obst_layers"], pr["obst_blocks"],
                                 pr["multicam"], pr["floor_layers"], pr["floor_blocks"], pr["zones"], pr["context"],
                                 pr["floor_max"], pr["zones_pdf"], pr["persons"], pr["info"], pr["pdf_parts"],
-                                quality=pr["quality"])
+                                quality=pr["quality"], fm_origin=pr["fm_origin"])
         self.check("lezen en opnieuw schrijven geeft hetzelfde", json.dumps(again, sort_keys=True) == json.dumps(
             d, sort_keys=True))
         old = json.loads(json.dumps(d))
@@ -16052,10 +16857,11 @@ class SelfTest:
     def t_angle(self):
         """v0.032: inkijkhoek (rekenen, heatmap, camerabeeld, Waarden, teken in de lijst, PDF-regel)."""
         app = self.app
-        names = [angle_class(a)[0] for a in (-5, 0, 19.9, 20, 24.9, 25, 45, 64.9, 65, 79.9, 80, 90)]
-        flat, weak, good, fair, steep = (tx(k) for k in ("an_flat", "an_weak", "an_good", "an_fair", "an_steep"))
-        self.check("klassen: <20 te plat, 20–25 zwak, 25–65 goed, 65–80 matig, >=80 te steil",
-                   names == [flat] * 3 + [weak] * 2 + [good] * 3 + [fair] * 2 + [steep] * 2, " ".join(names))
+        names = [angle_class(a)[0] for a in (-5, 0, 13.9, 14, 25, 45, 64.9, 65, 80, 90)]
+        flat, good, steep = (tx(k) for k in ("an_flat", "an_good", "an_steep"))
+        self.check("klassen: <14 plat, 14–65 goed, >=65 steil; alleen een waarschuwing, geen rood (v0.034)",
+                   names == [flat] * 3 + [good] * 4 + [steep] * 3 and "#E0533D" not in {c for _l, _n, c in ANGLE_CLASSES},
+                   " ".join(names))
         c = Camera()
         c.x, c.y, c.z = 1.0, 2.0, 11.5
         got = [view_angle(c, 1.0, 12.0, 1.5), view_angle(c, 1.0, 2.0, 1.5), view_angle(c, 1.0 + 10.0 * math.sqrt(3), 2.0, 1.5),
@@ -16064,8 +16870,8 @@ class SelfTest:
                    all(abs(a - b) < 1e-6 for a, b in zip(got, (45.0, 90.0, 30.0, 0.0))),
                    " ".join(fmt(a, 2) for a in got))
         flags = [angle_flag(dict(angle_aim=a, angle_flat=f, angle_steep=t)) for a, f, t in (
-            (36, 0, 0), (19.5, 0, 0), (84, 0, 0), (36, 25, 0), (36, 26, 0), (36, 0, 40), (22, 10, 0), (None, 60, 0))]
-        self.check("teken: te plat of te steil in het focuspunt, of op meer dan 25 % van de tracking area",
+            (36, 0, 0), (13.5, 0, 0), (84, 0, 0), (36, 25, 0), (36, 26, 0), (36, 0, 40), (15, 10, 0), (None, 60, 0))]
+        self.check("teken: plat of steil in het focuspunt, of op meer dan 25 % van de tracking area",
                    flags == [None, "flat", "steep", None, "flat", "steep", None, "flat"], str(flags))
         parts = [angle_parts(dict(angle_flat=f, angle_steep=0)) for f in (0, 0.4, 12, 48, 99.1, 99.8, 100)]
         self.check("zinnen: klein deel / groot deel / bijna de hele tracking area, nooit 100 % als het minder is",
@@ -16079,12 +16885,12 @@ class SelfTest:
             angs = [view_angle(cam, *an.cells[k]) for k, v in enumerate(eff) if v is not None and (cnt is None or cnt[k])]
             n = max(1, len(angs))
             ok = not angs or (abs(sum(angs) / n - st["angle_avg"]) < 1e-6 and
-                              abs(100.0 * sum(1 for a in angs if a < 20.0) / n - st["angle_flat"]) < 0.01 and
-                              abs(100.0 * sum(1 for a in angs if a >= 80.0) / n - st["angle_steep"]) < 0.01)
+                              abs(100.0 * sum(1 for a in angs if a < ANGLE_FLAT) / n - st["angle_flat"]) < 0.01 and
+                              abs(100.0 * sum(1 for a in angs if a >= ANGLE_STEEP) / n - st["angle_steep"]) < 0.01)
             aim = st["angle_aim"]
             self.check("%s: gemiddelde en delen kloppen met een losse berekening; focuspunt = tilt" % cam.name,
                        ok and (aim is None or abs(aim + cam.tilt) < 0.05),
-                       "focus %s, gemiddeld %s, te plat %s, te steil %s" % (
+                       "focus %s, gemiddeld %s, plat %s, steil %s" % (
                            fmt(aim, 1, "°"), fmt(st["angle_avg"], 1, "°"), fmt(st["angle_flat"], 1, "%"),
                            fmt(st["angle_steep"], 1, "%")))
         # heatmap
@@ -16117,8 +16923,7 @@ class SelfTest:
         self.check("heatmap: elke plek heeft de kleur van zijn hoek (geblokkeerd en niet in beeld blijven)", bad == 0,
                    "%d van %d fout" % (bad, len(cols)))
         lg = " ".join(t for _c, t in legend_items("angle", compact=True))
-        self.check("legenda: Hoek: van te plat naar te steil", lg.startswith("Hoek: Te plat <20 Zwak 20–25 Goed 25–65 "
-                                                                          "Matig 65–80 Te steil ≥80"), lg)
+        self.check("legenda: Hoek: van plat naar steil", lg.startswith("Hoek: Plat <14 Goed 14–65 Steil ≥65"), lg)
         dots = run_steps(camera_view_steps(app.stage, an, 0, 480, 270, False, light=True, angle=True))[0]
         allowed = {c for _l, _n, c in ANGLE_CLASSES} | {VIEW_BLOCKED_DOT, VIEW_OUT_DOT}
         self.check("camerabeeld: punten in dezelfde hoekkleuren", dots and all(d[2] in allowed for d in dots),
@@ -16143,8 +16948,8 @@ class SelfTest:
             x0, _y0, x1, _y1 = cv.coords("focus")
             m = app.S(7)
             want = m + (cv.winfo_width() - 2 * m) * min(90.0, max(0.0, st["angle_aim"])) / 90.0
-            self.check("schaal: rondje op de hoek van het focuspunt, vijf kleurvakken", abs((x0 + x1) / 2 - want) < 1.5 and
-                       len(cv.find_withtag("klasse")) == 5 and cv.find_withtag("gemiddeld"), "%.0f / %.0f px" % ((x0 + x1) / 2, want))
+            self.check("schaal: rondje op de hoek van het focuspunt, drie kleurvakken", abs((x0 + x1) / 2 - want) < 1.5 and
+                       len(cv.find_withtag("klasse")) == 3 and cv.find_withtag("gemiddeld"), "%.0f / %.0f px" % ((x0 + x1) / 2, want))
         more = [str(kl.cget("text")) for kl, _v in app._val_rows if kl.winfo_manager()]
         self.check("Meer gegevens: standaard dicht, zonder wat al in Eigenschappen staat", not app.val_more.winfo_ismapped() and
                    tx("v_profile") in more and not {tx("v_lens"), tx("v_pos"), tx("v_ptr"), tx("v_flip")} & set(more),
@@ -16157,7 +16962,7 @@ class SelfTest:
         self.root.update()
         self.check("Meer gegevens klapt open en weer dicht", opened and not app.val_more.winfo_manager())
         self.check("Waarden: niets afgekapt", not cut, "; ".join(cut[:4]))
-        # teken in de lijst: camera laag = te plat, recht erboven = te steil
+        # teken in de lijst: camera laag = plat, recht erboven = steil
         cam = app.cameras[0]
         keep = (cam.x, cam.y, cam.z, cam.pan, cam.tilt)
         aim = st["aim"] or (cam.x, cam.y + 10.0, st["plane_z"])
@@ -16173,7 +16978,7 @@ class SelfTest:
         low, low_tip = put(30.0, 5.0)
         mid, mid_tip = put(10.0, 10.0)
         high, high_tip = put(0.5, 12.0)
-        self.check("cameralijst: ▼ bij te plat, ▲ bij te steil (in het focuspunt)", "▼" in low and "▲" in high,
+        self.check("cameralijst: ▼ bij plat, ▲ bij steil (in het focuspunt)", "▼" in low and "▲" in high,
                    "%s | %s | %s" % (low.strip(), mid.strip(), high.strip()))
         self.check("tooltip bij het teken zegt wat er is", tx("an_flat").lower() in low_tip and
                    tx("an_steep").lower() in high_tip and bool(mid_tip) == ("▼" in mid or "▲" in mid),
@@ -16207,7 +17012,7 @@ class SelfTest:
         legend = lambda: " ".join(t for _c, t in legend_items("selected", compact=True))
         g, m = DEFAULT_THRESHOLDS
         self.check("standaard: de ijking, drie klassen", app.own_quality is None and quality_thresholds() == (g, m) and
-                   [n for _t, n, _c in QUALITY_CLASSES] == ["Goed", "Matig", "Slecht"] and usable_min() == m,
+                   [n for _t, n, _c in QUALITY_CLASSES] == ["Goed", "Matig", "Slecht"] and (g, m) == (40.0, 25.0) and usable_min() == m,
                    "%s  •  bruikbaar bij multicam vanaf %s" % (legend(), fmt(usable_min(), 0)))
         self.check("Project: 'Geijkt op echte shows', velden dicht", "Geijkt" in str(app.lbl_quality.cget("text")) and
                    not app.fr_own.winfo_manager(), app.lbl_quality.cget("text"))
@@ -16461,6 +17266,7 @@ class SelfTest:
             app.var_venue.set((app.var_venue.get() or "") + " test")
         roundtrip("projectgegevens", info)
         roundtrip("eigen grenzen", lambda: app.set_own_quality((55.0, 25.0)))
+        roundtrip("nulpunt van Follow-Me", lambda: FM_ORIGIN.__setitem__(0, (1.0, 2.0, 0.5, 90.0)))
         mc0 = app.var_multicam.get()
         roundtrip("multicam aan/uit", lambda: (app.var_multicam.set(not mc0), app.on_multicam()))
         names = app.area_names()
