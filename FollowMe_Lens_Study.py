@@ -58,7 +58,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.039"
+VERSION = "v0.039.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2314,7 +2314,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.039"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.039.1"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -11239,13 +11239,28 @@ def help_spans(text):
     return [(p, k % 2 == 1) for k, p in enumerate(text.split("**")) if p]
 
 
-HELP_IMAGES = "handleiding.dat"          # zip met afbeeldingen (naam.png voor het venster, naam@2.png voor de PDF)
+HELP_IMAGES = "handleiding.dat"          # zip met afbeeldingen: naam@150p.png voor het venster bij 150 %, naam@2.png voor de PDF
 
 
-def help_image(name):
-    """PNG uit handleiding.dat, of None als die er niet bij staat (dan is er gewoon geen plaatje)."""
+def help_image(name, scale=None, room=None):
+    """PNG uit handleiding.dat, of None als die er niet bij staat (dan is er gewoon geen plaatje). scale = schermschaal (1.5 = 150 %):
+    de afbeelding die daar het best bij past, want Tk kan niet netjes verkleinen. room = zoveel pixels breed mag hij zijn (v0.039.1)."""
     try:
         with zipfile.ZipFile(resource_path(HELP_IMAGES)) as z:
+            if scale is not None:
+                best = None
+                for n in z.namelist():
+                    m = re.match(re.escape(name) + r"@(\d+)p\.png$", n)
+                    if m:
+                        with z.open(n) as fh:
+                            w = struct.unpack(">I", fh.read(24)[16:20])[0]
+                        fit = room is None or w <= room
+                        # past het niet, dan de smalste; anders de maat die het dichtst bij de schermschaal zit
+                        rank = (not fit, -abs(int(m.group(1)) - scale * 100.0) if fit else -w)
+                        if best is None or (rank[0], -rank[1]) < (best[0][0], -best[0][1]):
+                            best = (rank, n)
+                if best is not None:
+                    return z.read(best[1])
             return z.read(name + ".png")
     except (OSError, KeyError, zipfile.BadZipFile):
         return None
@@ -11357,7 +11372,7 @@ class ManualPdf:
 
     def image(self, name, draw=True):
         """Afbeelding plaatsen; draw=False: alleen hoeveel ruimte hij nodig heeft."""
-        data = help_image(name + "@2") or help_image(name)
+        data = help_image(name + "@2")
         if data is None:
             return 0
         w, h = png_info(data)[:2]
@@ -11505,6 +11520,7 @@ class HelpWindow:
         self.back = []
         self.question = ""
         self._imgs = []
+        self._job = None
         S = app.S
         win = self.win = tk.Toplevel(app.root)
         app.clicks.watch(win)
@@ -11514,7 +11530,7 @@ class HelpWindow:
         win.transient(app.root)
         set_window_icon(win)
         r = app.root
-        w, h = min(S(700), r.winfo_screenwidth() - 80), min(S(640), r.winfo_screenheight() - 140)
+        w, h = min(S(860), r.winfo_screenwidth() - 80), min(S(640), r.winfo_screenheight() - 140)
         win.minsize(S(560), S(380))
         win.geometry("%dx%d+%d+%d" % (w, h, r.winfo_rootx() + max(0, (r.winfo_width() - w) // 2),
                                       r.winfo_rooty() + max(0, (r.winfo_height() - h) // 3)))
@@ -11539,7 +11555,9 @@ class HelpWindow:
         self.btn_report.pack(side="right")
         body = ttk.Frame(inner, style="Inner.TFrame")
         body.pack(fill="both", expand=True, pady=(S(8), 0))
-        left = ttk.Frame(body, style="Inner.TFrame", width=S(210))
+        fnt = tkfont.Font(root=win, font=ttk.Style(win).lookup("Treeview", "font") or (FONT_FAMILY, 10))
+        room = max(fnt.measure(t.title) for t in HELP) + S(58)               # inspringen en schuifbalk; elke titel past (v0.039.1)
+        left = self.left = ttk.Frame(body, style="Inner.TFrame", width=min(room, S(330)))
         left.pack(side="left", fill="y")
         left.pack_propagate(False)
         self.tree = ttk.Treeview(left, show="tree", selectmode="browse")
@@ -11566,11 +11584,13 @@ class HelpWindow:
         tsb.configure(command=self.txt.yview)
         tsb.pack(side="right", fill="y")
         self.txt.pack(side="left", fill="both", expand=True)
+        self.txt.bind("<Configure>", self._resized)
         win.bind("<Escape>", lambda e: self.close())
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.after(50, lambda: set_titlebar(win))
         self.contents()
         self.style()
+        win.update_idletasks()                   # nu is de breedte van het tekstvak bekend
 
     def close(self):
         self.app.help_pick(False)
@@ -11621,6 +11641,8 @@ class HelpWindow:
         if self.topic is not None and self.tree.exists(self.topic.key):
             if self.tree.selection() != (self.topic.key,):
                 self.tree.selection_set(self.topic.key)
+            if self.tree.exists("h:" + self.topic.chapter):
+                self.tree.see("h:" + self.topic.chapter)         # het hoofdstuk erboven ook in beeld, als het past
             self.tree.see(self.topic.key)
 
     def _picked(self, _ev=None):
@@ -11736,7 +11758,7 @@ class HelpWindow:
         t = self.begin()
         t.insert("end", top.title + "\n", "titel")
         t.insert("end", top.ask + "\n", "vraag")
-        data = help_image(top.img) if top.img else None
+        data = help_image(top.img, self.app.ui, self._room()) if top.img else None
         if data is not None:
             img = tk.PhotoImage(master=self.win, data=data)
             self._imgs.append(img)
@@ -11765,6 +11787,24 @@ class HelpWindow:
         t.configure(state="disabled")
         t.yview_moveto(0)
         self.buttons(top.go is not None)
+
+    def _room(self):
+        """Breedte voor een afbeelding in het tekstvak."""
+        w = self.txt.winfo_width()
+        return (w if w > 50 else self.txt.winfo_reqwidth()) - 2 * self.app.S(6) - 4
+
+    def _resized(self, _ev=None):
+        """Venster breder of smaller: zo nodig een andere maat afbeelding, even na het slepen."""
+        if self._job is not None:
+            self.win.after_cancel(self._job)
+        self._job = self.win.after(200, self._refit)
+
+    def _refit(self):
+        self._job = None
+        if self.topic is not None and self.topic.img and self._imgs:
+            data = help_image(self.topic.img, self.app.ui, self._room())
+            if data is not None and struct.unpack(">I", data[16:20])[0] != self._imgs[0].width():
+                self.render()
 
     def table(self, n, rows):
         """Kolommen op tabs; een lange laatste kolom loopt netjes door onder zichzelf."""
@@ -18590,7 +18630,7 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
 ZT_CHANGED = ("help, wizard en melden", "gebieden uit de tekening", "lenzen vergelijken en dekking", "PDF", "opslaan en openen")
-ZT_ADVICE = ("gericht", "Help, handleiding, wizard en melden zijn nieuw; het rekenwerk is niet veranderd")
+ZT_ADVICE = ("gericht", "schaal van Help; Help, handleiding, wizard en melden zijn nieuw; het rekenwerk is niet veranderd")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -23208,7 +23248,7 @@ wat is een target|woorden"""
         self.check("helpteksten: elke 'Breng me erheen' bestaat", not bad, bad)
         bad = [t.key for t in HELP if "{" in t.text or len(t.text) < 60 or t.text.count("**") % 2 or not t.ask]
         self.check("helpteksten: compleet en netjes ingevuld (%d onderwerpen)" % len(HELP), not bad, bad)
-        bad = [t.img for t in HELP if t.img and (help_image(t.img) is None or help_image(t.img + "@2") is None)]
+        bad = [t.img for t in HELP if t.img and (help_image(t.img, 1.0) is None or help_image(t.img + "@2") is None)]
         self.check("afbeeldingen van de handleiding zitten erbij", not bad, bad or "%d stuks" % sum(1 for t in HELP if t.img))
         # ---- zoeken ----
         ix = HelpIndex()
@@ -23243,6 +23283,19 @@ wat is een target|woorden"""
         root.update()
         txt = lambda: hw.txt.get("1.0", "end")
         self.check("Help opent bij een onderwerp", hw.topic.key == "ta" and "rondje" in txt() and hw.btn_go.winfo_ismapped(), hw.topic.key)
+        fnt = tkfont.Font(root=hw.win, font=ttk.Style(hw.win).lookup("Treeview", "font"))
+        cut = []
+        for t in HELP:
+            box = hw.tree.bbox(t.key, "#0")
+            if box and hw.tree.winfo_width() - 40 < fnt.measure(t.title):
+                cut.append(t.title)
+        hw.show("start")
+        root.update()
+        self.check("Help: titels links passen, eerste hoofdstuk in beeld", not cut and bool(hw.tree.bbox("h:" + HELP_CHAPTERS[0])), cut)
+        img = hw._imgs[0] if hw._imgs else None
+        self.check("Help: afbeelding past bij de schermschaal en in het venster", img is not None and
+                   0.7 * min(app.ui, 2.5) <= img.width() / 440.0 <= 1.2 * app.ui and img.width() <= hw.txt.winfo_width(),
+                   "%s px bij %d %%, tekstvak %d" % (img.width() if img else 0, app.ui * 100, hw.txt.winfo_width()))
         found, sure = hw.search("wat is px/m")
         root.update()
         self.check("vraag stellen: antwoord staat er meteen", sure and hw.topic.key == "pxm" and "pixels per meter" in txt() and
