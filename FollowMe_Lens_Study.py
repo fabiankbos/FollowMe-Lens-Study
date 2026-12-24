@@ -23,6 +23,8 @@ import time
 import gc
 import zlib
 import array
+import bisect
+import glob
 import hashlib
 import cProfile
 import pstats
@@ -45,11 +47,16 @@ try:
 except ImportError:          # pragma: no cover
     ctypes = None
 
+try:
+    import fcntl
+except ImportError:          # Windows
+    fcntl = None
+
 CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook in de PDF-voettekst vanaf v0.028)
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.037.1"
+VERSION = "v0.038"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -1412,8 +1419,9 @@ def main_extent(geo):
 
 class StageModel:
     def __init__(self):
-        self.plan_segs = []     # [(x1, y1, x2, y2)]
-        self.segs3d = []        # [((x,y,z),(x,y,z))]
+        self.plan_sets, self.pixels = ([], [], []), PlanPixels()     # plattegrondlijnen per stuk: zaal, podium, obstakels
+        self.grid_prev = None   # raster van de vorige keuze, om op verder te bouwen
+        self.floor_share = {}   # wat alleen van het gekozen podium afhangt; blijft staan bij een andere keuze (v0.038)
         self.hm_x0 = 0.0
         self.hm_y0 = 0.0
         self.hm_nx = 0
@@ -1692,13 +1700,13 @@ def _dedup_lines(st_plan, st_3d, segs, seen2, seen3):
                 st_3d.append((p, q))
 
 
-def _heightmap(tris, x0, y0, nx, ny, zmax, mode="max", base=None, wide_only=True):
+def _heightmap(tris, x0, y0, nx, ny, zmax, mode="max", base=None, wide_only=True, rows=None):
     """Horizontaal vlak per cel van HEIGHTMAP_RES (rijen y, kolommen x).
     mode "max": hoogste vlak (vloer van boven gezien); "min": laagste vlak; "above": laagste vlak dat meer dan
     5 cm boven base ligt (plafond boven een vloer). Smalle vlakken (leuningen) tellen niet als wide_only;
-    vlakken boven zmax (rig) tellen niet."""
+    vlakken boven zmax (rig) tellen niet. rows: hierin schrijven (_Rows) in plaats van in een volle kaart."""
     res = HEIGHTMAP_RES
-    hm = [[None] * nx for _ in range(ny)]
+    hm = [[None] * nx for _ in range(ny)] if rows is None else rows
     for p1, p2, p3 in tris:
         if p1[2] > zmax or p2[2] > zmax or p3[2] > zmax:
             continue
@@ -1811,6 +1819,7 @@ def stage_prep(geo, contours=None, keep_s=None, keep_t=None, hz=None, gstat=None
             "preview": layer_previews(geo, keep_s, contours)}
 
 
+STAGE_KEEP = 3             # zoveel keuzes van podium en obstakels blijven klaarstaan (v0.038)
 FLOOR_MIN_AREA = 5.0       # m²; zoveel vlak moet er minstens liggen voordat een hoogte als laagste vloer telt
 
 
@@ -1878,162 +1887,392 @@ def group_tri_stats(geo, keep_t):
     return st
 
 
+def union_box(boxes):
+    """Omhullende van een stel (x0, y0, x1, y1)."""
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+class PlanPixels:
+    """Welke pixels de lijnen van elk stuk tekening raken, voor het laatst gebruikte beeld van de plattegrond. Een andere keuze
+    (Volgen, Obstakel, Verbergen) of een ander thema hoeft de lijnen dan niet opnieuw uit te rekenen (v0.038)."""
+
+    def __init__(self):
+        self.sig, self.done, self.boxes = None, {}, {}
+
+    def paint(self, buf, w, h, s, ox, oy, sets, val):
+        """Zet val in buf (1 byte per pixel) op alle lijnen van sets ([polylijnen])."""
+        sig = (s, ox, oy, w, h)
+        if sig != self.sig:
+            self.sig, self.done = sig, {}
+        for chains in sets:
+            if not chains:
+                continue
+            got = self.done.get(id(chains))
+            if got is None:                              # chains erbij bewaren: dan blijft het nummer (id) geldig
+                got = self.done[id(chains)] = (chains, self._pixels(chains, w, h, s, ox, oy))
+            for o in got[1]:
+                buf[o] = val
+
+    def tidy(self, sets):
+        """Stukken die niet meer getekend worden vergeten zodra het er veel zijn."""
+        keep = {id(q) for part in sets for q in part}
+        for d in (self.done, self.boxes):
+            if len(d) > 2 * len(keep) + 200:
+                for k in [k for k in d if k not in keep]:
+                    del d[k]
+
+    def _pixels(self, chains, w, h, s, ox, oy):
+        got = self.boxes.get(id(chains))
+        if got is None:
+            got = self.boxes[id(chains)] = (chains, [(min(p[0] for p in ch), min(p[1] for p in ch), max(p[0] for p in ch),
+                                                      max(p[1] for p in ch)) for ch in chains])
+        vx0, vx1 = -ox / s, (w - ox) / s
+        vy0, vy1 = (oy - h) / s, oy / s
+        out = set()
+        w1, h1 = w - 1, h - 1
+        for ch, (bx0, by0, bx1, by1) in zip(chains, got[1]):
+            if bx1 < vx0 or bx0 > vx1 or by1 < vy0 or by0 > vy1:
+                continue                                 # buiten beeld
+            lx = None
+            for p in ch:
+                px = ox + p[0] * s
+                py = oy - p[1] * s
+                if lx is None:
+                    lx, ly = px, py
+                    continue
+                dx, dy = px - lx, py - ly
+                if abs(dx) + abs(dy) < 1.0:
+                    continue
+                n = int(max(abs(dx), abs(dy))) + 1
+                sx, sy = dx / n, dy / n
+                x, y = lx, ly
+                for _ in range(n + 1):
+                    xi, yi = int(x), int(y)
+                    if 0 <= xi <= w1 and 0 <= yi <= h1:
+                        out.add(yi * w + xi)
+                    x += sx
+                    y += sy
+                lx, ly = px, py
+        return array.array("I", out)
+
+
+class _Rows(dict):
+    """Rijen voor _heightmap die alleen onthouden waar iets ligt (hoogtekaart van één groep)."""
+
+    def __missing__(self, j):
+        row = self[j] = _Row()
+        return row
+
+
+class _Row(dict):
+    def __missing__(self, i):
+        return None
+
+
+class StageParts:
+    """Een DXF per groep (laag + blok) voorbereid, zodat een andere keuze (Volgen, Obstakel, Verbergen) alleen de stukken samenvoegt
+    in plaats van alles opnieuw te rekenen (v0.038). Hoort bij stage_prep. Lijnen staan ontdubbeld bij de eerste groep die ze heeft;
+    dup[g] = lijnen die al bij een andere groep horen (nodig als die andere groep verborgen is)."""
+
+    def __init__(self, geo, pre):
+        n = len(geo.groups)
+        self.segs, self.con_long, self.con_short = [[[] for _ in range(n)] for _ in range(3)]
+        self.tris, self.tris_h = [[[] for _ in range(n)] for _ in range(2)]
+        for sg, g, k in zip(geo.segs, geo.seg_g, pre["keep_s"]):
+            if k:
+                self.segs[g].append(sg)
+        lim2 = CONTOUR_MIN_LEN * CONTOUR_MIN_LEN
+        for sg, g in pre["contours"]:
+            (ax, ay, az), (bx, by, bz) = sg
+            (self.con_long if (ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2 >= lim2 else self.con_short)[g].append(sg)
+        for t, g, k, h in zip(geo.tris, geo.tri_g, pre["keep_t"], pre["hz"]):
+            if k:
+                self.tris[g].append(t)
+                if h:
+                    self.tris_h[g].append(t)
+        self.gstat = pre["gstat"]
+        self.levels = [self._level(q) for q in self.tris_h]
+        own2, own3 = {}, {}
+        self.plan, self.view, self.spheres, self.dup, self.box = [], [], [], [], []
+        for g in range(n):
+            plan, view, dup, box = self._own(self.segs[g] + self.con_long[g], g, own2, own3)
+            self.plan.append(chain_segments(plan, 2))
+            ch = subdivide_chains(chain_segments(view, 3), 0.4)
+            self.view.append(ch)
+            self.spheres.append(chain_spheres(ch))
+            self.dup.append(dup)
+            self.box.append(box)
+        self.tops = [array.array("d", sorted(max(a[2], b[2], c[2]) for a, b, c in q)) for q in self.tris_h]
+        self._rast_key, self._rast = None, {}
+        self._floor, self._obst = {}, {}          # laatste paar keuzes: podium en obstakels
+        self._deck = {}                           # groep -> (stukje hoogtekaart, lijnen) van het podium
+        self.pixels = PlanPixels()
+        self.last_grid = None                     # (omhullende, hoogtekaart, {rij: {kolom: hoogte}}) van het vorige raster
+        boxes = [b for b in self.box if b is not None] + [a[:4] for a in self.gstat if a is not None]
+        self.full = union_box(boxes) if boxes else None
+
+    @staticmethod
+    def _own(segs, g, own2, own3):
+        """Lijnen van één groep, ontdubbeld -> (plattegrond, 3D, [(lijn, eigenaar)], omhullende)."""
+        plan, view, dup = [], [], []
+        box = None
+        for sg in segs:
+            p, q = sg
+            dx, dy, dz = q[0] - p[0], q[1] - p[1], q[2] - p[2]
+            if math.hypot(dx, dy) >= MIN_SEG_LEN:
+                a = (round(p[0], 2), round(p[1], 2))
+                b = (round(q[0], 2), round(q[1], 2))
+                key = (a, b) if a <= b else (b, a)
+                w = own2.get(key)
+                if w is None:
+                    own2[key] = g
+                    plan.append(((p[0], p[1], 0.0), (q[0], q[1], 0.0)))
+                    if box is None:
+                        box = [p[0], p[1], p[0], p[1]]
+                    for x, y in ((p[0], p[1]), (q[0], q[1])):
+                        if x < box[0]:
+                            box[0] = x
+                        if y < box[1]:
+                            box[1] = y
+                        if x > box[2]:
+                            box[2] = x
+                        if y > box[3]:
+                            box[3] = y
+                elif w != g:
+                    dup.append((sg, w))
+            if math.sqrt(dx * dx + dy * dy + dz * dz) >= MIN_SEG_LEN:
+                a = (round(p[0], 2), round(p[1], 2), round(p[2], 2))
+                b = (round(q[0], 2), round(q[1], 2), round(q[2], 2))
+                key = (a, b) if a <= b else (b, a)
+                if key not in own3:
+                    own3[key] = g
+                    view.append(sg)
+                elif own3[key] != g and (not dup or dup[-1][0] is not sg):
+                    dup.append((sg, own3[key]))
+        return plan, view, dup, box
+
+    @staticmethod
+    def _level(tris):
+        """{hoogtevak van 0,25 m: [oppervlakte, laagste punt]} van de horizontale vlakken van één groep."""
+        out = {}
+        for (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) in tris:
+            z = min(z1, z2, z3)
+            a = abs((x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)) / 2.0
+            rec = out.get(int(math.floor(z * 4.0)))
+            if rec is None:
+                out[int(math.floor(z * 4.0))] = [a, z]
+            else:
+                rec[0] += a
+                if z < rec[1]:
+                    rec[1] = z
+        return out
+
+    def lowest_floor(self, groups, zmin):
+        """Laagste hoogte waar echt vloer ligt (minstens FLOOR_MIN_AREA). Een los voorwerp ver onder de vloer telt niet mee: anders
+        zou de hoogste vloer te laag uitkomen en het podium wegvallen (v0.036). zmin: laagste punt van alles."""
+        if zmin is None:
+            return None
+        tot = {}
+        for g in groups:
+            for k, (a, z) in self.levels[g].items():
+                rec = tot.setdefault(k, [0.0, z])
+                rec[0] += a
+                rec[1] = min(rec[1], z)
+        ks = [k for k, rec in tot.items() if rec[0] >= FLOOR_MIN_AREA]
+        if not ks:
+            return zmin
+        k = min(ks)
+        return zmin if zmin >= (k - 1) / 4.0 else max(zmin, tot[k][1])       # niets ver eronder: gewoon het laagste punt
+
+    def heights(self, groups, x0, y0, nx, ny, zmax):
+        """Hoogtekaart (bovenste vloer) van deze groepen; elke groep wordt maar één keer gerekend, ook als de hoogste vloer
+        verandert (alleen groepen met vlakken tussen de oude en de nieuwe hoogte tellen dan anders)."""
+        key = (x0, y0, nx, ny)
+        if self._rast_key != key:
+            self._rast_key, self._rast = key, {}
+        flat = [None] * (nx * ny)
+        for g in groups:
+            low = bisect.bisect_right(self.tops[g], zmax)        # zoveel vlakken liggen onder de hoogste vloer
+            if not low:
+                continue
+            got = self._rast.get((g, low))
+            if got is None:
+                rows = _heightmap(self.tris_h[g], x0, y0, nx, ny, zmax, rows=_Rows())
+                got = self._rast[g, low] = (array.array("I", [j * nx + i for j, row in rows.items() for i in row]),
+                                            array.array("d", [z for row in rows.values() for z in row.values()]))
+            for k, z in zip(*got):
+                cur = flat[k]
+                if cur is None or z > cur:
+                    flat[k] = z
+        return [flat[j * nx:(j + 1) * nx] for j in range(ny)]
+
+    def lines(self, segs):
+        """Losse lijnen -> (plattegrond, 3D, bollen) als polylijnen, ontdubbeld."""
+        plan, view = [], []
+        _dedup_lines(plan, view, segs, set(), set())
+        ch = subdivide_chains(chain_segments(view, 3), 0.4)
+        return chain_segments([((a, b, 0.0), (c, d, 0.0)) for a, b, c, d in plan], 2), ch, chain_spheres(ch)
+
+    def deck_lines(self, g, st, many):
+        """Lijnen van één groep van het podium -> (plattegrond, 3D, bollen). Contourlijnen die onder het dek zitten (balken,
+        steigerwerk) niet: dat zou de heatmap en de punten in het camerabeeld onleesbaar maken (v0.036)."""
+        con = self.con_long[g] if many else self.con_long[g] + self.con_short[g]
+        a = self.gstat[g] if con else None
+        if a is None:
+            a = (st.hm_x0, st.hm_y0, st.hm_x0, st.hm_y0)
+        i0 = max(0, int((a[0] - st.hm_x0) / HEIGHTMAP_RES) - 1)
+        i1 = int((a[2] - st.hm_x0) / HEIGHTMAP_RES) + 2
+        j0 = max(0, int((a[1] - st.hm_y0) / HEIGHTMAP_RES) - 1)
+        j1 = int((a[3] - st.hm_y0) / HEIGHTMAP_RES) + 2
+        here = (many, [row[i0:i1] for row in st.hm[j0:j1]])
+        got = self._deck.get(g)
+        if got is None or got[0] != here:             # de vloer op deze plek is anders dan de vorige keer
+            top = []
+            for (ax, ay, az), (bx, by, bz) in con:
+                z = st.height_at((ax + bx) / 2.0, (ay + by) / 2.0)
+                if z is None or (az + bz) / 2.0 > z - UNDER_DECK:
+                    top.append(((ax, ay, az), (bx, by, bz)))
+            got = self._deck[g] = (here, self.lines(self.segs[g] + top))
+        return got[1]
+
+    def joined(self, groups, gone):
+        """De voorbereide stukken van deze groepen samen -> (plattegrond, 3D, bollen, [plattegrond per stuk]). gone: groepen die
+        niet getekend worden; hun lijnen die ook bij een van deze groepen horen, komen er dan bij."""
+        plan, view, sph = [], [], []
+        for g in groups:
+            plan.extend(self.plan[g])
+            view.extend(self.view[g])
+            sph.extend(self.spheres[g])
+        if gone:
+            extra = [sg for g in groups for sg, w in self.dup[g] if w in gone]
+            if extra:
+                a, b, c = self.lines(extra)
+                return plan + a, view + b, sph + c, [self.plan[g] for g in groups] + [a]
+        return plan, view, sph, [self.plan[g] for g in groups]
+
+
 def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_blocks=(), floor_max=None, pre=None,
                 hidden=(), auto=True):
     """FlatGeometry -> StageModel. Geometrie op een obstakellaag of in een obstakelblok telt niet als
     speelvlak; de vlakken ervan blokkeren het zicht (st.obst_tris). floor_layers / floor_blocks: alleen
     die vlakken vormen het speelvlak (leeg = automatisch: alles, zonder grote zaalvloer).
-    pre: uitkomst van stage_prep (hergebruik). hidden: [("L"/"B", naam)] die helemaal wegblijven (v0.030)."""
+    pre: uitkomst van stage_prep (hergebruik). hidden: [("L"/"B", naam)] die helemaal wegblijven (v0.030).
+    Sinds v0.038 per groep voorbereid (StageParts): een andere keuze voegt alleen samen."""
     st = StageModel()
     if pre is None:
         pre = stage_prep(geo)
-    keep_s, keep_t, contours = pre["keep_s"], pre["keep_t"], pre["contours"]
+    sp = pre.get("parts")
+    if sp is None:
+        sp = pre["parts"] = StageParts(geo, pre)
     st.dropped = pre["dropped"]
     st.hidden = sorted(set((k, n) for k, n in hidden))
-    if st.hidden:
-        is_hid = obstacle_groups(geo.groups, [n for k, n in st.hidden if k == "L"],
-                                 [n for k, n in st.hidden if k == "B"])
-        if any(is_hid):
-            keep_s = [k and not is_hid[g] for k, g in zip(keep_s, geo.seg_g)]
-            keep_t = [k and not is_hid[g] for k, g in zip(keep_t, geo.tri_g)]
-            contours = [c for c in contours if not is_hid[c[1]]]
-    else:
-        is_hid = None
-    st.obst_layers = sorted(set(obst_layers))
-    st.obst_blocks = sorted(set(obst_blocks))
+    st.obst_layers, st.obst_blocks = sorted(set(obst_layers)), sorted(set(obst_blocks))
+    st.floor_layers, st.floor_blocks = sorted(set(floor_layers)), sorted(set(floor_blocks))
     st.layer_counts, st.block_counts = pre["counts"]
-    is_obst = obstacle_groups(geo.groups, st.obst_layers, st.obst_blocks)
-    st.floor_layers = sorted(set(floor_layers))
-    st.floor_blocks = sorted(set(floor_blocks))
     chosen_floor = bool(st.floor_layers or st.floor_blocks)
-    is_floor = obstacle_groups(geo.groups, st.floor_layers, st.floor_blocks) if chosen_floor else None
-    st.contour_count = len(contours)
+    n = range(len(geo.groups))
+    is_hid = obstacle_groups(geo.groups, [q for k, q in st.hidden if k == "L"], [q for k, q in st.hidden if k == "B"])
+    is_obst = obstacle_groups(geo.groups, st.obst_layers, st.obst_blocks)
+    is_floor = obstacle_groups(geo.groups, st.floor_layers, st.floor_blocks) if chosen_floor else [False] * len(geo.groups)
+    g_obst = tuple(g for g in n if is_obst[g] and not is_hid[g])
+    g_floor = tuple(g for g in n if is_floor[g] and not is_obst[g] and not is_hid[g])
+    g_free = [g for g in n if not is_obst[g] and not is_hid[g]]             # alles behalve obstakels
+    g_rest = [g for g in g_free if not is_floor[g]]
+    g_hid = {g for g in n if is_hid[g]}
+    st.contour_count = sum(len(sp.con_long[g]) + len(sp.con_short[g]) for g in n if not is_hid[g])
     # heel veel contourlijnen (steigerwerk als 3D-solids): de korte weglaten, ook bij het speelvlak en obstakels (v0.036)
-    many = sum(1 for _sg, g in contours if is_obst[g] or (is_floor is not None and is_floor[g])) > CONTOUR_MANY
-    lim2 = CONTOUR_MIN_LEN * CONTOUR_MIN_LEN
-
-    def long_enough(sg):
-        (ax, ay, az), (bx, by, bz) = sg
-        return (ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2 >= lim2
-
-    # hoofdlijnen (speelvlak) en context (zaal, rig, decor): context wordt lichter getekend
-    segs = []
-    ctx_segs = []
-    floor_con = []                     # contourlijnen van het speelvlak zelf
-    for sg, g, k in zip(geo.segs, geo.seg_g, keep_s):
-        if k and not is_obst[g]:
-            (segs if is_floor is None or is_floor[g] else ctx_segs).append(sg)
-    for sg, g in contours:
-        if is_obst[g]:
-            continue
-        if is_floor is not None and is_floor[g] and (not many or long_enough(sg)):
-            floor_con.append(sg)
-        elif long_enough(sg):
-            (segs if is_floor is None else ctx_segs).append(sg)
-    hz = pre["hz"]
-    tris = [t for t, g, k in zip(geo.tris, geo.tri_g, keep_t) if k and not is_obst[g]]
-    floor_tris = tris if is_floor is None else [t for t, g, k in zip(geo.tris, geo.tri_g, keep_t)
-                                                if k and not is_obst[g] and is_floor[g]]
-    # horizontale vlakken vooraf (v0.030): de hoogtekaart slaat schuine vlakken toch over
-    tris_h = [t for t, g, k, h in zip(geo.tris, geo.tri_g, keep_t, hz) if k and h and not is_obst[g]]
-    floor_h = tris_h if is_floor is None else [t for t, g, k, h in zip(geo.tris, geo.tri_g, keep_t, hz)
-                                               if k and h and not is_obst[g] and is_floor[g]]
-    obst_segs = [sg for sg, g, k in zip(geo.segs, geo.seg_g, keep_s) if k and is_obst[g]]
-    obst_segs += [sg for sg, g in contours if is_obst[g] and (not many or long_enough(sg))]
-    st.obst_tris = [t for t, g, k in zip(geo.tris, geo.tri_g, keep_t) if k and is_obst[g]]
+    many = sum(len(sp.con_long[g]) + len(sp.con_short[g]) for g in g_obst + g_floor) > CONTOUR_MANY
+    st.obst_tris = [t for g in g_obst for t in sp.tris[g]]
     # --- lijnen voor plattegrond (2D) en camerabeeld (3D), ontdubbeld ---
-    seen2 = set()
-    seen3 = set()
-    _dedup_lines(st.plan_segs, st.segs3d, segs, seen2, seen3)
-    obst_plan = []
-    obst_3d = []
-    _dedup_lines(obst_plan, obst_3d, obst_segs, seen2, seen3)
-    ctx_plan = []
-    ctx_3d = []
-    _dedup_lines(ctx_plan, ctx_3d, ctx_segs, seen2, seen3)
-    xs = []
-    ys = []
+    got = sp._obst.get((g_obst, many))
+    if got is None:
+        got = sp.joined(g_obst, set(n).difference(g_obst))
+        if not many:
+            short = sp.lines([sg for g in g_obst for sg in sp.con_short[g]])
+            got = tuple(a + b for a, b in zip(got, short)) + (got[3] + [short[0]],)
+        lru_put(sp._obst, (g_obst, many), got, STAGE_KEEP)
+    st.obst_plan_chains, st.obst_view_chains, st.obst_view_spheres, obst_sets = got
+    rest = sp.joined(g_rest, g_hid)
+    boxes = [sp.box[g] for g in n if not is_hid[g] and sp.box[g] is not None]
     zmin_t = None
-    for g, a in enumerate(pre["gstat"]):            # omhullende van de vlakken per groep (vooraf berekend)
-        if a is None or (is_hid is not None and is_hid[g]):
+    for g in n:                                     # omhullende van de vlakken per groep (vooraf berekend)
+        a = sp.gstat[g]
+        if a is None or is_hid[g]:
             continue
-        xs.append(a[0]); xs.append(a[2]); ys.append(a[1]); ys.append(a[3])
+        boxes.append(a[:4])
         if not is_obst[g] and (zmin_t is None or a[4] < zmin_t):
             zmin_t = a[4]
-    for pl in (st.plan_segs, obst_plan, ctx_plan):
-        for x1, y1, x2, y2 in pl:
-            xs.append(x1); xs.append(x2); ys.append(y1); ys.append(y2)
-    if not xs:
+    if not boxes:
         raise ValueError("Geen geometrie gevonden in model space.")
-    st.bbox = (min(xs), min(ys), max(xs), max(ys))
+    st.bbox = sp.full                # ook met verborgen onderdelen: anders verschuift het raster bij elke keuze (v0.038)
     # --- hoogtekaart ---
     x0, y0, x1, y1 = st.bbox
     st.hm_x0, st.hm_y0 = x0, y0
     st.hm_nx = max(1, int(math.ceil((x1 - x0) / HEIGHTMAP_RES)) + 1)
     st.hm_ny = max(1, int(math.ceil((y1 - y0) / HEIGHTMAP_RES)) + 1)
     res = HEIGHTMAP_RES
-    zs_all = []
-    zlow = lowest_floor(tris_h, zmin_t)
-    zfloor_max = (zlow + MAX_FLOOR_HEIGHT) if (tris and zlow is not None) else 0.0
+    zlow = sp.lowest_floor(g_free, zmin_t)
+    zfloor_max = 0.0 if zlow is None else zlow + MAX_FLOOR_HEIGHT
     st.floor_max = floor_max
     st.auto_floor_max = zfloor_max
     # vloerkaart van álle geometrie (voor getekende heatmap-gebieden) en van het gekozen speelvlak;
     # de instelbare 'hoogste vloer' geldt alleen voor de gekozen heatmap-lagen
-    hm_all = _heightmap(tris_h, x0, y0, st.hm_nx, st.hm_ny, zfloor_max)
+    st.hm_all = sp.heights(g_free, x0, y0, st.hm_nx, st.hm_ny, zfloor_max)
+    st.hz_tris = [t for g in n if not is_hid[g] for t in sp.tris_h[g]]       # voor 'onderste vloer': kaart pas maken als het nodig is
     if chosen_floor:
         cap = floor_max if floor_max is not None else zfloor_max
-        hm = _heightmap(floor_h, x0, y0, st.hm_nx, st.hm_ny, cap)
+        key = (g_floor, cap)
+        share = sp._floor.get(key)
+        if share is None:
+            share = {"hm": sp.heights(g_floor, x0, y0, st.hm_nx, st.hm_ny, cap),
+                     "tris": [t for g in g_floor for t in sp.tris[g]]}
+            lru_put(sp._floor, key, share, STAGE_KEEP)
+        st.hm = share["hm"]
+        if share.get("many") is not many:
+            share["many"] = many
+            got = [sp.deck_lines(g, st, many) for g in g_floor]
+            share["lines"] = tuple([q for part in got for q in part[k]] for k in range(3)) + ([part[0] for part in got],)
+        st.floor_share = share
+        st.hm = share["hm"]
+        st.heat_tris = share["tris"]                         # het podium, een tribune: blokkeert ook het zicht
+        st.plan_chains, st.view_chains, st.view_spheres, plan_sets = share["lines"]
+        st.ctx_plan_chains, st.ctx_view_chains, st.ctx_view_spheres, ctx_sets = rest
     else:
-        hm = [list(row) for row in hm_all]
-        area = sum(1 for row in hm for z in row if z is not None) * res * res
+        share = st.floor_share = {}
+        st.plan_chains, st.view_chains, st.view_spheres, plan_sets = rest
+        ctx_sets = []
+        area = sum(1 for row in st.hm_all for z in row if z is not None) * res * res
         if area > HALL_AREA or not auto:
             # complete zaal in de DXF, of een nieuwe tekening (v0.037): niet gokken, de gebruiker kiest wat hij volgt
             st.needs_choice = True
-            hm = [[None] * st.hm_nx for _ in range(st.hm_ny)]
-    st.hm_all = hm_all
-    st.hm = hm
-    # contourlijnen van het speelvlak: wat onder het dek zit (balken, steigerwerk) niet tekenen: dat zou de
-    # heatmap en de punten in het camerabeeld onleesbaar maken (v0.036)
-    top = []
-    for sg in floor_con:
-        (ax, ay, az), (bx, by, bz) = sg
-        z = st.height_at((ax + bx) / 2.0, (ay + by) / 2.0)
-        if z is None or (az + bz) / 2.0 > z - UNDER_DECK:
-            top.append(sg)
-    _dedup_lines(st.plan_segs, st.segs3d, top, seen2, seen3)
-    # voor 'onderste vloer' van gebieden: horizontale vlakken bewaren, kaart pas maken als het nodig is
-    st.hz_tris = tris_h + [t for t, g, k, h in zip(geo.tris, geo.tri_g, keep_t, hz) if k and h and is_obst[g]]
-    # heatmap-geometrie (podium, tribune) blokkeert ook het zicht
-    st.heat_tris = [] if st.needs_choice else list(floor_tris)
-    st.plan_chains = chain_segments([((x1, y1, 0.0), (x2, y2, 0.0)) for x1, y1, x2, y2 in st.plan_segs], 2)
-    st.view_chains = subdivide_chains(chain_segments(st.segs3d, 3), 0.4)
-    st.view_spheres = chain_spheres(st.view_chains)
-    st.obst_plan_chains = chain_segments([((x1, y1, 0.0), (x2, y2, 0.0)) for x1, y1, x2, y2 in obst_plan], 2)
-    st.obst_view_chains = subdivide_chains(chain_segments(obst_3d, 3), 0.4)
-    st.obst_view_spheres = chain_spheres(st.obst_view_chains)
-    st.ctx_plan_chains = chain_segments([((x1, y1, 0.0), (x2, y2, 0.0)) for x1, y1, x2, y2 in ctx_plan], 2)
-    st.ctx_view_chains = subdivide_chains(chain_segments(ctx_3d, 3), 0.4)
-    st.ctx_view_spheres = chain_spheres(st.ctx_view_chains)
-    for row in (hm_all if st.needs_choice else hm):
-        for z in row:
-            if z is not None:
-                zs_all.append(z)
-    if zs_all:
-        st.zmin = min(zs_all)
-        st.zmax = max(zs_all)
-        buckets = {}
-        for z in zs_all:
-            b = round(z, 1)
-            buckets[b] = buckets.get(b, 0) + 1
-        st.surface_z = max(buckets.items(), key=lambda kv: kv[1])[0]
+            st.hm = [[None] * st.hm_nx for _ in range(st.hm_ny)]
+        else:
+            st.hm = [list(row) for row in st.hm_all]
+            st.heat_tris = [t for g in g_free for t in sp.tris[g]]
+    if "z" not in share:
+        zs = [z for row in (st.hm_all if st.needs_choice else st.hm) for z in row if z is not None]
+        share["z"] = None
+        if zs:
+            buckets = {}
+            for z in zs:
+                b = round(z, 1)
+                buckets[b] = buckets.get(b, 0) + 1
+            share["z"] = (min(zs), max(zs), max(buckets.items(), key=lambda kv: kv[1])[0])
+    if share["z"] is not None:
+        st.zmin, st.zmax, st.surface_z = share["z"]
     st.preview = pre["preview"]
+    st.plan_sets, st.pixels = (ctx_sets, plan_sets, obst_sets), sp.pixels
+    st.grid_prev = sp.last_grid
     st.grid = StageGrid(st)
+    sp.last_grid, st.grid_prev = st.grid_prev, None
     if st.grid.cells:
-        g = st.grid.res / 2.0
-        st.area_bbox = (min(c[2] for c in st.grid.cells) - g, min(c[3] for c in st.grid.cells) - g,
-                        max(c[2] for c in st.grid.cells) + g, max(c[3] for c in st.grid.cells) + g)
+        if "area" not in share:
+            h = st.grid.res / 2.0
+            xs, ys = [c[2] for c in st.grid.cells], [c[3] for c in st.grid.cells]
+            share["area"] = (min(xs) - h, min(ys) - h, max(xs) + h, max(ys) + h)
+        st.area_bbox = share["area"]
     else:
-        st.area_bbox = st.bbox
+        st.area_bbox = union_box(boxes)
     return st
 
 
@@ -2073,7 +2312,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.037.1"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.038"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -2585,6 +2824,40 @@ class PosedCamera:
         sqrt = math.sqrt
         out = []
         append = out.append
+        if not self.lens.fisheye:                 # zelfde som als de kernel, zonder aanroep per punt (v0.038)
+            fx, fy, ox, oy, limit = self.lens.fx, self.lens.fy, self.lens.cx, self.lens.cy, self.lens._limit
+            k1, k2, p1, p2, k3 = self.lens.D
+            for (x, y, z) in points:
+                dx = x - cx
+                dy = y - cy
+                dz = z - cz
+                c = dx * f0 + dy * f1 + dz * f2
+                if c <= 1e-9:
+                    append(None)
+                    continue
+                pa = dx * r0 + dy * r1 + dz * r2
+                pb = dx * u0 + dy * u1 + dz * u2
+                a = pa / c
+                b = -pb / c
+                r2_ = a * a + b * b
+                if r2_ >= limit:
+                    append(None)
+                    continue
+                rad = 1.0 + k1 * r2_ + k2 * r2_ * r2_ + k3 * r2_ * r2_ * r2_
+                u = fx * (a * rad + 2.0 * p1 * a * b + p2 * (r2_ + 2.0 * a * a)) + ox
+                if u < 0.0 or u > W:
+                    append(None)
+                    continue
+                v = fy * (b * rad + p1 * (r2_ + 2.0 * b * b) + 2.0 * p2 * a * b) + oy
+                if v < 0.0 or v > H:
+                    append(None)
+                    continue
+                one = 1.0 + r2_
+                radial = fx * (1.0 + 3 * k1 * r2_ + 5 * k2 * r2_ * r2_ + 7 * k3 * r2_ * r2_ * r2_) * one
+                tang = fx * rad * sqrt(one)
+                dist = sqrt(pa * pa + pb * pb + c * c)
+                append((u, v, (radial if radial < tang else tang) * scale / dist) if dist > 1e-6 else None)
+            return out
         for (x, y, z) in points:
             dx = x - cx
             dy = y - cy
@@ -3956,26 +4229,52 @@ DRAG_DELAY = 30      # ms; tijdens slepen hooguit zo lang wachten met verversen 
 FLOOR_SNIPPET = 3.0        # m²; kleinere losse stukjes vloer (steigervoeten, plateaus in een decor) zijn geen speelvlak
 
 
+def connected(cells, where):
+    """Vakjes die aan elkaar grenzen krijgen hetzelfde nummer -> (nummer per cel, aantal). cells per rij van links naar rechts;
+    where: (i, j) -> index. Per rij aaneengesloten stukken, en die koppelen aan de rij ervoor (v0.038: 5x sneller)."""
+    run = []
+    up = []                                      # per stuk: waar het bij hoort
+    pi = pj = None
+    last = None
+    for i, j, _x, _y, _z in cells:
+        if j != pj or i != pi + 1:
+            up.append(len(up))
+            last = None
+        a = len(up) - 1
+        run.append(a)
+        pi, pj = i, j
+        k = where.get((i, j - 1))
+        if k is not None and run[k] != last:
+            last = b = run[k]
+            while up[a] != a:
+                a = up[a]
+            while up[b] != b:
+                up[b] = up[up[b]]
+                b = up[b]
+            up[max(a, b)] = min(a, b)
+    num, n = [0] * len(up), 0
+    for a, b in enumerate(up):                   # up wijst altijd naar een eerder stuk
+        if a == b:
+            num[a] = n
+            n += 1
+        else:
+            num[a] = num[b]
+    return [num[a] for a in run], n
+
+
 def without_snippets(cells, found, res):
     """Losse stukjes kleiner dan FLOOR_SNIPPET uit het speelvlak halen (v0.036: sinds 3D-solids gelezen worden, zitten ook
     de plateautjes van steigerwerk erin). Een getekend gebied erop werkt gewoon. found: (i, j) -> index, wordt bijgewerkt."""
     need = FLOOR_SNIPPET / (res * res)
     if len(cells) < need:
         return cells
-    left = set(found)
-    small = set()
-    while left:
-        part = [left.pop()]
-        for i, j in part:                        # lijst groeit tijdens het lopen: alle buren erbij
-            for nb in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
-                if nb in left:
-                    left.discard(nb)
-                    part.append(nb)
-        if len(part) < need:
-            small.update(part)
-    if not small or len(small) == len(cells):
+    label, n = connected(cells, found)
+    size = [0] * n
+    for q in label:
+        size[q] += 1
+    if min(size) >= need or max(size) < need:
         return cells
-    out = [c for c in cells if (c[0], c[1]) not in small]
+    out = [c for c, q in zip(cells, label) if size[q] >= need]
     found.clear()
     for k, c in enumerate(out):
         found[(c[0], c[1])] = k
@@ -4035,26 +4334,12 @@ class Island:
 def stage_islands(stage):
     """Losse stukken van het speelvlak uit de tekening, grootste eerst -> ([Island], nummer per cel). Kieren tot PART_GAP tellen
     niet. Eén keer per stage."""
-    got = stage.__dict__.get("_islands")
+    got = stage.floor_share.get("islands")
     if got is not None:
         return got
     grid = stage.grid
     where = {(c[0], c[1]): k for k, c in enumerate(grid.cells)}
-    label = [-1] * len(grid.cells)
-    n = 0
-    for k0 in range(len(label)):
-        if label[k0] >= 0:
-            continue
-        label[k0] = n
-        stack = [k0]
-        while stack:
-            i, j = grid.cells[stack.pop()][:2]
-            for nb in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
-                k = where.get(nb)
-                if k is not None and label[k] < 0:
-                    label[k] = n
-                    stack.append(k)
-        n += 1
+    label, n = connected(grid.cells, where)
     root = list(range(n))
 
     def find(a):
@@ -4080,7 +4365,7 @@ def stage_islands(stage):
     for q, it in enumerate(isl):
         for k in it.idxs:
             num[k] = q
-    got = stage.__dict__["_islands"] = (isl, num)
+    got = stage.floor_share["islands"] = (isl, num)
     return got
 
 
@@ -4179,6 +4464,26 @@ def guess_podium(scene):
     return [t for _a, t in out]
 
 
+def _same_floor(stage, y0, rows, x0, res):
+    """{rij: (hoogtes van het vorige raster in die rij, eerste, laatste kolom die anders kan zijn)}; leeg = alles opnieuw."""
+    if stage.grid_prev is None or abs(res - GRID_RES) > 1e-9 or stage.grid_prev[0] != stage.bbox:
+        return {}
+    was, old = stage.grid_prev[1:]
+    diff = {}
+    for r, (p, q) in enumerate(zip(was, stage.hm)):
+        if p != q:
+            ks = [k for k, (u, v) in enumerate(zip(p, q)) if u != v]
+            diff[r] = (ks[0], ks[-1])
+    out = {}
+    f = HEIGHTMAP_RES / res
+    for j in rows:
+        cy = y0 + (j + 0.5) * res
+        hits = [diff[r] for r in range(int((cy - y0) / HEIGHTMAP_RES) - 2, int((cy - y0) / HEIGHTMAP_RES) + 3) if r in diff]
+        out[j] = (old.get(j, {}), int(min(h[0] for h in hits) * f) - 2, int(max(h[1] for h in hits) * f) + 2) if hits else \
+            (old.get(j, {}), 1, 0)
+    return out
+
+
 class StageGrid:
     """Raster van de heatmap: het heatmap-deel uit de DXF plus de getekende gebieden.
     cells: [(i, j, x, y, vloer_z)] in vaste volgorde; alle cel-lijsten (analyse, kleuren, heatmap) volgen
@@ -4189,11 +4494,12 @@ class StageGrid:
     def __init__(self, stage, zones=(), dxf_name="Speelvlak", res=GRID_RES, parts=None):
         x0, y0, x1, y1 = stage.bbox
         found = {}
-        cells = []
+        ready = stage.floor_share.get("cells") if abs(res - GRID_RES) < 1e-9 else None      # al gerekend voor dit podium
+        cells = [] if ready is None else list(ready)
         nx = max(1, int(math.ceil((x1 - x0) / res)))
         ny = max(1, int(math.ceil((y1 - y0) / res)))
         # alleen rijen en kolommen waar in de hoogtekaart iets ligt (v0.036): in een grote zaal is bijna alles leeg
-        rows = [k for k, row in enumerate(stage.hm) if any(z is not None for z in row)]
+        rows = [k for k, row in enumerate(stage.hm) if any(z is not None for z in row)] if ready is None else []
         if rows:
             c0 = min(next(k for k, z in enumerate(stage.hm[r]) if z is not None) for r in rows)
             c1 = max(len(stage.hm[r]) - 1 - next(k for k, z in enumerate(reversed(stage.hm[r])) if z is not None) for r in rows)
@@ -4203,16 +4509,28 @@ class StageGrid:
             j_rng = range(max(0, int(rows[0] * f + oy) - 2), min(ny, int((rows[-1] + 1) * f + oy) + 3))
         else:
             i_rng = j_rng = range(0)
+        same = _same_floor(stage, y0, j_rng, x0, res)
+        by_row = {}
         for j in j_rng:
+            cy = y0 + (j + 0.5) * res
+            old, a, b = same.get(j, (None, 0, 0))        # kolommen buiten a..b: gelijk aan de vorige keer (v0.038)
+            row = by_row[j] = {}
             for i in i_rng:
                 cx = x0 + (i + 0.5) * res
-                cy = y0 + (j + 0.5) * res
-                z = _floor_sample(stage.height_at, cx, cy)
+                z = _floor_sample(stage.height_at, cx, cy) if old is None or a <= i <= b else old.get(i)
                 if z is None:
                     continue
+                row[i] = z
                 found[(i, j)] = len(cells)
                 cells.append((i, j, cx, cy, z))
-        cells = without_snippets(cells, found, res)
+        if ready is None:
+            if abs(res - GRID_RES) < 1e-9:
+                stage.grid_prev = (stage.bbox, stage.hm, by_row)
+            cells = without_snippets(cells, found, res)
+            if abs(res - GRID_RES) < 1e-9:
+                stage.floor_share["cells"] = list(cells)
+        else:
+            found = {(c[0], c[1]): k for k, c in enumerate(cells)}
         if parts is None:
             areas = [(dxf_name, list(range(len(cells))))] if cells else []
         else:
@@ -4296,6 +4614,9 @@ class StageGrid:
         """Cellen uit de tekening verdelen over de losse stukken -> (cellen, gebieden); found wordt bijgewerkt."""
         fine, num = stage.grid, stage_islands(stage)[1]
         by = {p.island: p for p in parts}
+        if cells == fine.cells and not any(p.off or p.hz is not None for p in parts) and all(
+                q in by for q in range(len(stage_islands(stage)[0]))):
+            return cells, [(p.name, list(stage_islands(stage)[0][p.island].idxs)) for p in parts if p.island is not None]
         if len(cells) == len(fine.cells) and abs(res - fine.res) < 1e-9:
             which = num
         else:                                    # grof raster (tijdens slepen): het dichtstbijzijnde fijne vakje
@@ -4353,6 +4674,7 @@ TA_TIP = ("Tracking area van de geselecteerde camera: de gebieden waar hij voor 
 VIEW_OUT_DOT = "#5C6470"         # punt in het camerabeeld buiten de tracking area (klein en grijs)
 
 
+SAMPLE_KEEP = 3             # zoveel camerastanden houden hun beeldpunten vast (v0.038)
 ANALYSIS_KEEP = 24          # zoveel eerdere camera-uitkomsten neemt een nieuwe analyse mee
 
 
@@ -4447,7 +4769,8 @@ class Analysis:
         self.occ_sig = obstacle_signature(stage, self.obstacles)
         masks = masks or {}
         same = previous is not None and previous.stage is stage and previous.grid is grid
-        reuse_raw = previous._raw if same else {}
+        # andere keuze, zelfde plekken: de beeldkwaliteit zonder zichtlijn blijft geldig (v0.038)
+        reuse_raw = previous._raw if same or (previous is not None and previous.cells == self.cells) else {}
         reuse_st = previous._st if same and previous.quality == quality_thresholds() else {}
         self.quality = quality_thresholds()
         self._raw = {}
@@ -4462,7 +4785,7 @@ class Analysis:
         for ci, (cam, key) in enumerate(zip(self.cameras, self.keys)):
             raw = self._raw.get(key) or reuse_raw.get(key)
             if raw is None:
-                raw = [None if sm is None else sm[2] for sm in PosedCamera(cam, self.res).sample_points(self.cells)]
+                raw = [None if sm is None else sm[2] for sm in self.samples(ci)]
             self._raw[key] = raw
             okey = None if self.occ_sig is None else occlusion_key(self.occ_sig, cam, target_h, grid.geo_sig)
             entry = None if okey is None else masks.get(okey)
@@ -4547,6 +4870,15 @@ class Analysis:
 
     def key(self, i):
         return self.keys[i]
+
+    def samples(self, i):
+        """Waar elke plek in het beeld van camera i ligt (sample_points); de laatste paar blijven bewaard (v0.038)."""
+        cache = self.grid.__dict__.setdefault("_samples", {})
+        got = cache.get(self.keys[i])
+        if got is None:
+            got = PosedCamera(self.cameras[i], self.res).sample_points(self.cells)
+            lru_put(cache, self.keys[i], got, SAMPLE_KEEP)
+        return got
 
     def view_key(self, i):
         """Alles waar het camerabeeld van camera i van afhangt."""
@@ -5069,7 +5401,7 @@ def camera_view_steps(stage, analysis, cam_index, w, h, context=True, light=Fals
     cnt = analysis.counts[cam_index]
     want_dots = dots
     dots = []
-    for idx, sm in enumerate(pc.sample_points(analysis.cells) if want_dots else ()):
+    for idx, sm in enumerate(analysis.samples(cam_index) if want_dots else ()):
         if sm is not None:
             if cnt is not None and not cnt[idx]:
                 col = VIEW_OUT_DOT                                  # buiten de tracking area: klein en grijs
@@ -5398,16 +5730,6 @@ def _draw_polylines(buf, w, h, polys, cb):
             y0 = y1
 
 
-def _chain_bboxes(stage, chains):
-    """Omhullende rechthoek per polylijn (plattegrond), één keer per stage berekend."""
-    cache = stage.__dict__.setdefault("_chain_bb", {})
-    bbs = cache.get(id(chains))
-    if bbs is None:
-        bbs = cache[id(chains)] = [(min(p[0] for p in ch), min(p[1] for p in ch), max(p[0] for p in ch),
-                                    max(p[1] for p in ch)) for ch in chains]
-    return bbs
-
-
 _NONZERO = bytes([0] + [255] * 255)
 LINES_PAD_H = 240          # extra rijen onder het canvas in de lijnenlaag (canvas mag zoveel groeien zonder herrasteren)
 
@@ -5453,29 +5775,15 @@ class LinesLayer:
 def plan_lines_rgb(stage, s, ox, oy, w, h, context=True):
     """Alle tekeninglijnen van de plattegrond in een RGB-buffer (zwart = geen lijn) voor het zichtbare deel van
     het canvas (schaal s, oorsprong ox/oy)."""
+    one = bytearray(w * h)
+    for val, sets in enumerate(stage.plan_sets, 1):
+        if val > 1 or context:
+            stage.pixels.paint(one, w, h, s, ox, oy, sets, val)
+    stage.pixels.tidy(stage.plan_sets)
+    cols = [_rgb(THEME[q]) for q in ("plan_ctx", "plan_line", "plan_obst")]      # schermkleuren (thema)
     buf = bytearray(w * h * 3)
-    sets = [(stage.ctx_plan_chains, THEME["plan_ctx"])] if context else []      # schermkleuren (thema)
-    sets += [(stage.plan_chains, THEME["plan_line"]), (stage.obst_plan_chains, THEME["plan_obst"])]
-    vx0, vx1 = -ox / s, (w - ox) / s
-    vy0, vy1 = (oy - h) / s, oy / s
-    for chains, col in sets:
-        polys = []
-        for ch, (bx0, by0, bx1, by1) in zip(chains, _chain_bboxes(stage, chains)):
-            if bx1 < vx0 or bx0 > vx1 or by1 < vy0 or by0 > vy1:
-                continue                          # buiten beeld
-            pl = []
-            lx = ly = None
-            for p in ch:
-                px = ox + p[0] * s
-                py = oy - p[1] * s
-                if lx is not None and abs(px - lx) + abs(py - ly) < 1.0:
-                    continue
-                pl.append(px)
-                pl.append(py)
-                lx, ly = px, py
-            if len(pl) >= 4:
-                polys.append(pl)
-        _draw_polylines(buf, w, h, polys, _rgb(col))
+    for c in range(3):
+        buf[c::3] = one.translate(bytes([0] + [col[c] for col in cols] + [0] * 252))
     return buf
 
 
@@ -5563,18 +5871,17 @@ def heat_image(grid, colors, s, ox, oy, w, h, hatch=None, lines=None):
             parts = []
             if bounds[0] > 0:
                 parts.append(white * bounds[0])
-            for i in range(gnx):
-                n = bounds[i + 1] - bounds[i]
-                if n <= 0:
+            prev, at = row[0], 0
+            for i, c in enumerate(row + [0]):             # per stuk met dezelfde kleur
+                if c == prev:
                     continue
-                c = row[i]
-                if c is None:
-                    parts.append(white * n)
-                else:
-                    cb = rgb_cache.get(c)
+                n = bounds[i] - bounds[at]
+                if n > 0:
+                    cb = white if prev is None else rgb_cache.get(prev)
                     if cb is None:
-                        cb = rgb_cache[c] = _rgb(c)
+                        cb = rgb_cache[prev] = _rgb(prev)
                     parts.append(cb * n)
+                prev, at = c, i
             if bounds[gnx] < iw:
                 parts.append(white * (iw - bounds[gnx]))
             rb = b"".join(parts)
@@ -7534,6 +7841,207 @@ PERSON_NUDGE = {"x": (0.1, 2), "y": (0.1, 2), "h": (0.05, 2), "rot": (5.0, 0)}
 PERSON_LABELS = [("x", "X (m)"), ("y", "Y (m)"), ("h", "Lengte (m)"), ("rot", "Kijkrichting (°)")]
 
 
+def documents_dir():
+    """De map Documenten van deze gebruiker (ook als OneDrive hem verplaatst heeft)."""
+    if sys.platform.startswith("win") and ctypes is not None:
+        try:
+            buf = ctypes.create_unicode_buffer(300)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:       # 5 = CSIDL_PERSONAL
+                return buf.value
+        except (AttributeError, OSError):
+            pass
+    return os.path.join(os.path.expanduser("~"), "Documents")
+
+
+def open_folder(path):
+    """Map tonen in Verkenner. -> False als dat niet lukt."""
+    try:
+        os.makedirs(path, exist_ok=True)
+        os.startfile(path)
+        return True
+    except (AttributeError, OSError):
+        return False
+
+
+def when_text(ts, now=None):
+    """Tijdstip zoals je het zegt: 'vandaag 12:58', 'gisteren 17:20', '19-12-2026 09:05'."""
+    t = datetime.datetime.fromtimestamp(ts)
+    days = ((datetime.datetime.now() if now is None else datetime.datetime.fromtimestamp(now)).date() - t.date()).days
+    return "%s %s" % ({0: "vandaag", 1: "gisteren"}.get(days, t.strftime("%d-%m-%Y")), t.strftime("%H:%M"))
+
+
+AUTOSAVE_S = 120           # elke zoveel seconden een kopie, als er iets veranderd is
+AUTOSAVE_DAYS = 7          # kopieën die ouder zijn gaan weg, behalve de laatste van elk project
+AUTOSAVE_NAME = re.compile(r"^(.+) (\d{4}-\d\d-\d\d \d{6})" + re.escape(PROJECT_EXT) + "$")
+
+
+class AutoSave:
+    """Kopie van het project bij niet-opgeslagen werk (v0.038). Het eigen project wordt nooit overschreven: elke kopie is een nieuw
+    bestand in folder. Zolang het programma draait staat er een merkbestand in marks; blijft dat liggen, dan is het programma niet
+    netjes afgesloten en is found() het werk om mee verder te gaan.
+    Interface: start(), tick(), fresh() (opgeslagen of iets anders geopend), found(), forget(gevonden), stop(), last (tijd)."""
+
+    def __init__(self, app, folder=None, marks=None):
+        self.app = app
+        self.folder = folder or os.path.join(documents_dir(), APP_NAME, "autosave")
+        self.marks = marks or app_data_dir()
+        self.last = None                  # tijd van de laatste kopie
+        self._state = None                # projectstand in de laatste kopie
+        self._mark = None                 # open merkbestand van dit programma
+        self._late = 0
+        self._told = False
+        self.pending = None               # gevonden werk dat nu geopend wordt
+
+    # ---- merkbestand ----
+    def start(self):
+        try:
+            os.makedirs(self.folder, exist_ok=True)
+            self.clean()
+        except OSError:
+            pass                          # tick() meldt het als er echt iets te bewaren is
+        try:
+            self._mark = open(os.path.join(self.marks, "sessie-%d.json" % time.time_ns()), "w", encoding="utf-8")
+            if fcntl is not None:
+                fcntl.flock(self._mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self._mark = None
+        self._write_mark(None)
+
+    def _write_mark(self, copy):
+        if self._mark is None:
+            return
+        try:
+            self._mark.seek(0)
+            self._mark.truncate()
+            json.dump({"copy": copy, "project": self.app.project_path, "name": self.name(), "time": time.time()}, self._mark)
+            self._mark.flush()
+        except (OSError, ValueError):
+            pass
+
+    def stop(self):
+        """Netjes afgesloten: het merkbestand weg, de kopieën blijven AUTOSAVE_DAYS dagen staan."""
+        if self._mark is not None:
+            path = self._mark.name
+            self._mark.close()
+            self._mark = None
+            self._remove(path)
+
+    @staticmethod
+    def _remove(path):
+        try:
+            os.remove(path)
+            return True
+        except OSError:
+            return False
+
+    def found(self):
+        """Niet-opgeslagen werk van een keer dat het programma niet netjes stopte -> {copy, project, name, time} of None."""
+        out = None
+        for path in glob.glob(os.path.join(glob.escape(self.marks), "sessie-*.json")):
+            if self._mark is not None and path == self._mark.name or self._in_use(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    d = json.load(fh)
+                ok = bool(d["copy"]) and os.path.isfile(d["copy"])
+                d["time"] = float(d["time"])
+            except (OSError, ValueError, KeyError, TypeError):
+                ok = False
+            if not ok:
+                self._remove(path)
+            elif out is None or d["time"] > out["time"]:
+                out = dict(d, mark=path)
+        return out
+
+    @staticmethod
+    def _in_use(path):
+        """Hoort dit merkbestand bij een programma dat nu draait? Dat houdt het bestand vast."""
+        if fcntl is None:                 # Windows: een bestand dat ergens open staat, kan niet hernoemd worden
+            try:
+                os.rename(path, path + "x")
+                os.rename(path + "x", path)
+                return False
+            except OSError:
+                return True
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except OSError:
+            return True
+
+    def forget(self, found):
+        self._remove(found["mark"])
+
+    # ---- kopie ----
+    def name(self):
+        """Naam van het project, bruikbaar als bestandsnaam."""
+        app = self.app
+        nm = app.var_project.get().strip() or os.path.splitext(os.path.basename(app.project_path or ""))[0] or "Lens study"
+        return re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", nm)[:80].strip(" .") or "Lens study"
+
+    def fresh(self):
+        """Opgeslagen, of een ander project geopend: er is niets te redden."""
+        self._state = None
+        self._write_mark(None)
+
+    def keep(self, copy):
+        """Verder met deze kopie: die geldt tot de volgende als het werk om te redden. Pas nu mag het oude merkbestand weg."""
+        self._state = self.app.history.cur
+        self._write_mark(copy)
+        if self.pending is not None:
+            self.forget(self.pending)
+            self.pending = None
+
+    def tick(self, now=None):
+        """Kopie maken als er iets veranderd is. -> pad, None (niets te doen) of False (nu niet, zo meteen nog eens)."""
+        app = self.app
+        if not app.settings.get("autosave", True) or app.stage is None:
+            return None
+        busy = app.drag is not None or app._loading or app.world_pending is not None or app._lens_win is not None
+        if busy or (app.sightline.busy and self._late < 6):       # niet tijdens slepen of rekenen
+            self._late += 1
+            return False
+        self._late = 0
+        app._hist_check()
+        state = app.history.cur
+        if not app.history.dirty or state == self._state:
+            return None
+        now = time.time() if now is None else now
+        path = os.path.join(self.folder, "%s %s%s" % (self.name(), datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H%M%S"),
+                                                      PROJECT_EXT))
+        try:
+            os.makedirs(self.folder, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(app.project_data(), fh, indent=2, ensure_ascii=False)
+        except OSError as exc:
+            if not self._told:
+                self._told = True
+                app.status("Automatisch bewaren lukt niet: %s" % exc)
+            return None
+        self._told = False
+        self._state = state
+        self.last = now
+        self._write_mark(path)
+        return path
+
+    def clean(self, now=None):
+        """Oude kopieën weg, behalve de laatste van elk project. Alleen bestanden die dit programma zelf zo genoemd heeft."""
+        now = time.time() if now is None else now
+        seen = {}
+        for f in os.listdir(self.folder):
+            m = AUTOSAVE_NAME.match(f)
+            if m:
+                seen.setdefault(m.group(1), []).append((m.group(2), f))
+        gone = 0
+        for fs in seen.values():
+            for _when, f in sorted(fs)[:-1]:
+                path = os.path.join(self.folder, f)
+                if now - os.path.getmtime(path) > AUTOSAVE_DAYS * 86400:
+                    gone += self._remove(path)
+        return gone
+
+
 def load_settings():
     try:
         with open(SETTINGS_FILE, "r", encoding="utf-8") as fh:
@@ -8145,8 +8653,9 @@ def run_in_background(root, work, on_done, on_progress=None, interval=100, log_e
         state["done"] = True
 
     def poll():
-        if on_progress is not None and state["progress"] is not None:
-            on_progress(*state["progress"])
+        news, state["progress"] = state["progress"], None          # alleen als er iets te melden is (v0.038)
+        if on_progress is not None and news is not None:
+            on_progress(*news)
         if state["done"]:
             result, error = state["result"], state["error"]
             state.clear()                      # poll verwijst naar zichzelf: anders blijft het resultaat (de hele stage) in het
@@ -10487,7 +10996,12 @@ class App:
         root.after(150, self._fit_bars)
         root.report_callback_exception = self._tk_exception
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.autosave = AutoSave(self)
+        self._unsaved_next = None
+        self._start_win = None
         if check_updates:                 # niet tijdens de zelftest
+            self.autosave.start()
+            root.after(AUTOSAVE_S * 1000, self._autosave_tick)
             self.root.after(400, self._start_update_check)
         self._draw_empty()
 
@@ -12237,7 +12751,8 @@ class App:
             st = sc.stage(layout, report)
             return sc, st, guess_podium(sc) if new else []
         self._load_t0 = time.perf_counter()
-        run_in_background(self.root, work, lambda result, err: self._load_done(path, result, err), progress)
+        run_in_background(self.root, work, lambda result, err: self._load_done(path, result, err), progress,
+                          interval=15 if reuse else 100)
 
     def layout(self):
         """De toegepaste DXF-indeling."""
@@ -12335,6 +12850,11 @@ class App:
         if self._hist_reset_next:            # v0.031: project/DXF geopend -> nieuwe geschiedenis, niets gewijzigd
             self._hist_reset_next = False
             self.history.reset(self.hist_state())
+            self.autosave.fresh()
+            copy, self._unsaved_next = self._unsaved_next, None
+            if copy is not None:             # verder met een automatische kopie: nog niet opgeslagen (v0.038)
+                self.history.saved = ""
+                self.autosave.keep(copy)
             self._hist_ui()
         elif not self._hist_restoring:
             self._hist_soon(force=True)      # indeling / eenheid: één stap
@@ -12354,6 +12874,22 @@ class App:
         self.load_dxf(self.dxf_path, u, list(self.cameras))
 
     # ------------------------------------------------------------- project
+    def project_data(self):
+        """Het project zoals het in een projectbestand komt."""
+        return project_to_dict(self.var_project.get(), self.dxf_path, self.unit, self.target_h(),
+                               self.var_res.get(), self.heat_mode(), self.cameras, self.obstacles,
+                               self.obst_layers, self.obst_blocks, self.var_multicam.get(),
+                               self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
+                               self.floor_max, self.var_zones_pdf.get(), self.persons.items,
+                               self.project_info(), self.pdf_parts, self.hidden, self.own_quality,
+                               FM_ORIGIN[0], self.parts, self.names, self.floor_auto)
+
+    def remember_project(self):
+        """Onthouden voor de startvraag: met welk project was je bezig, en wanneer."""
+        if self.project_path:
+            self.settings["last_project"] = {"path": os.path.abspath(self.project_path), "name": self.autosave.name(), "time": time.time()}
+            save_settings(self.settings)
+
     def save_project(self):
         if self.stage is None:
             return
@@ -12370,13 +12906,7 @@ class App:
         self.blocks.apply()
         self.areas.apply()
         self.persons.apply()
-        data = project_to_dict(self.var_project.get(), self.dxf_path, self.unit, self.target_h(),
-                               self.var_res.get(), self.heat_mode(), self.cameras, self.obstacles,
-                               self.obst_layers, self.obst_blocks, self.var_multicam.get(),
-                               self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
-                               self.floor_max, self.var_zones_pdf.get(), self.persons.items,
-                               self.project_info(), self.pdf_parts, self.hidden, self.own_quality,
-                               FM_ORIGIN[0], self.parts, self.names, self.floor_auto)
+        data = self.project_data()
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, indent=2, ensure_ascii=False)
@@ -12386,6 +12916,8 @@ class App:
         self.project_path = path
         self._hist_check(force=True)
         self.history.mark_saved()            # v0.031: ster uit de titel
+        self.autosave.fresh()
+        self.remember_project()
         self._hist_ui()
         self.status("Project opgeslagen: %s" % path)
 
@@ -12399,7 +12931,9 @@ class App:
             return
         self.open_project_path(path)
 
-    def open_project_path(self, path):
+    def open_project_path(self, path, own=None):
+        """Project openen. own: path is een automatisch bewaarde kopie van dit project ("" = nog nooit opgeslagen); opslaan gaat
+        dan naar own en het werk geldt als niet opgeslagen."""
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 proj = project_from_dict(json.load(fh))
@@ -12412,11 +12946,14 @@ class App:
             dxf = filedialog.askopenfilename(title="DXF van dit project", filetypes=[("DXF-bestanden", "*.dxf")])
             if not dxf:
                 return
-        self.project_path = path
+        self.project_path = path if own is None else own
         self._hist_reset_next = True
-        self.settings["last_dir"] = os.path.dirname(path)
-        save_settings(self.settings)
+        self._unsaved_next = None if own is None else path
+        if own != "":
+            self.settings["last_dir"] = os.path.dirname(own or path)
+            save_settings(self.settings)
         self.var_project.set(proj["project"])
+        self.remember_project()
         self.set_project_info(proj["info"], proj["pdf_parts"])
         self.set_own_quality(proj["quality"])
         FM_ORIGIN[0] = proj["fm_origin"]
@@ -13813,7 +14350,7 @@ class App:
         mask = an.masks[self.sel]
         acol = an.angle_colors(self.sel) if angle else None
         dots = []
-        for idx, sm in enumerate(pc.sample_points(an.cells)):
+        for idx, sm in enumerate(an.samples(self.sel)):
             if sm is not None:
                 dots.append((sm[0] * sxv, sm[1] * syv,
                              VIEW_BLOCKED_DOT if (mask is not None and mask[idx]) else
@@ -15268,8 +15805,16 @@ class App:
                                                                                        pady=3)
         win._ent_author = ttk.Entry(inner, textvariable=var_author, width=18)
         win._ent_author.grid(row=8, column=1, sticky="e", padx=(16, 0), pady=3)
+        auto = ttk.Frame(inner, style="Inner.TFrame")
+        auto.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        var_copy = win._var_copy = tk.BooleanVar(master=win, value=bool(self.settings.get("autosave", True)))
+        win._chk_copy = ttk.Checkbutton(auto, text="Elke %d minuten een kopie bewaren" % (AUTOSAVE_S // 60), variable=var_copy,
+                                        style="Card.TCheckbutton")
+        win._chk_copy.pack(side="left")
+        win._btn_copy = ttk.Button(auto, text="Map openen", style="Soft.TButton", command=lambda: open_folder(self.autosave.folder))
+        win._btn_copy.pack(side="right", padx=(16, 0))
         about = ttk.Frame(inner, style="Inner.TFrame")
-        about.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        about.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(14, 0))
         ttk.Label(about, text="Over", style="Head.TLabel").pack(anchor="w")
         ttk.Label(about, text="%s %s" % (APP_NAME, VERSION), style="Card.TLabel").pack(anchor="w")
         ttk.Label(about, text=CREDIT, style="Card.TLabel").pack(anchor="w")
@@ -15279,9 +15824,10 @@ class App:
         win._btn_updates.pack(anchor="w", pady=(8, 0))
         win._about = about
         bf = ttk.Frame(inner, style="Inner.TFrame")
-        bf.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        bf.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(12, 0))
 
         def save():
+            self.settings["autosave"] = bool(var_copy.get())
             self.settings["author"] = var_author.get().strip()
             save_settings(self.settings)
             win.destroy()
@@ -15593,8 +16139,89 @@ class App:
     def on_close(self):
         if not self._confirm_discard():
             return
+        self.remember_project()
         save_settings(self.settings)
         self.root.destroy()
+
+    def _autosave_tick(self):
+        """Elke AUTOSAVE_S een kopie; komt het nu niet uit (slepen, rekenen), dan 5 seconden later."""
+        wait = AUTOSAVE_S
+        try:
+            if self.autosave.tick() is False:
+                wait = 5
+        finally:
+            self.root.after(wait * 1000, self._autosave_tick)
+
+    # ------------------------------------------------------------- starten (v0.038)
+    def start_question(self, arg=None):
+        """Eén vraag bij het starten: verdergaan met het vorige project, of met niet-opgeslagen werk als het programma de vorige keer
+        niet netjes stopte. arg: het programma is geopend met dit project; dan alleen vragen als daar werk van klaarstaat.
+        -> het venster, of None als er niets te vragen is."""
+        lost = self.autosave.found()
+        if lost is not None and (arg is None or lost["project"] and os.path.normcase(os.path.abspath(lost["project"])) ==
+                                 os.path.normcase(os.path.abspath(arg))):
+            own = lost["project"] if lost["project"] and os.path.isfile(lost["project"]) else ""
+
+            def answer(go):
+                if go:
+                    self.autosave.pending = lost
+                    self.open_project_path(lost["copy"], own)
+                    return
+                self.autosave.forget(lost)           # de kopie zelf blijft nog een week in de map staan
+                if own:
+                    self.open_project_path(own)
+            return self._ask_start("Verdergaan met %s?" % lost["name"],
+                                   "Er is nog niet-opgeslagen werk van %s." % when_text(lost["time"]).replace("vandaag ", ""),
+                                   "Laatst opgeslagen versie" if own else "Nieuw beginnen", answer)
+        if arg is not None:
+            self.open_project_path(arg)
+            return None
+        last = self.settings.get("last_project")
+        if not isinstance(last, dict) or not os.path.isfile(str(last.get("path"))):
+            return None                       # nog nooit iets opgeslagen, of het bestand is weg: leeg beginnen
+        return self._ask_start("Verdergaan met %s?" % last.get("name", "je laatste project"),
+                               "Laatst open: %s" % when_text(float(last.get("time") or 0)), "Nieuw beginnen",
+                               lambda go: self.open_project_path(last["path"]) if go else None)
+
+    def _ask_start(self, head, info, other, answer):
+        win = self._start_win = tk.Toplevel(self.root)
+        self.clicks.watch(win)
+        win.title(APP_NAME)
+        self._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(self.root)
+        set_window_icon(win)
+        outer, inner = self._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        ttk.Label(inner, text=head, style="Head.TLabel", wraplength=self.S(420)).pack(anchor="w")
+        ttk.Label(inner, text=info, style="Muted.TLabel").pack(anchor="w", pady=(4, 14))
+        bf = ttk.Frame(inner, style="Inner.TFrame")
+        bf.pack(fill="x")
+
+        def done(go):
+            win.destroy()
+            self._start_win = None
+            if go is not None:
+                self.root.update_idletasks()
+                answer(go)
+        win._go = ttk.Button(bf, text="Verdergaan", style="Accent.TButton", command=lambda: done(True))
+        win._go.pack(side="right")
+        win._other = ttk.Button(bf, text=other, style="Soft.TButton", command=lambda: done(False))
+        win._other.pack(side="right", padx=(24, 8))
+        win.bind("<Return>", lambda e: done(self.root.focus_get() is not win._other))
+        win.bind("<Escape>", lambda e: done(None))
+        win.protocol("WM_DELETE_WINDOW", lambda: done(None))       # niets kiezen: leeg beginnen, de volgende keer weer de vraag
+        win.update_idletasks()
+        r = self.root
+        win.geometry("+%d+%d" % (r.winfo_rootx() + max(0, (r.winfo_width() - win.winfo_reqwidth()) // 2),
+                                 r.winfo_rooty() + max(0, (r.winfo_height() - win.winfo_reqheight()) // 3)))
+        win.after(50, lambda: set_titlebar(win))
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+        win._go.focus_set()
+        return win
 
     # ------------------------------------------------------------- ongedaan maken (v0.031)
     def hist_state(self):
@@ -16259,9 +16886,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("personen (meetpoppen)", "tracking area", "gebieden uit de tekening", "gebieden", "obstakels",
-              "aanwijzen, lagen en blokken", "ongedaan maken (Ctrl+Z)", "PDF")
-ZT_ADVICE = ("gericht", "personen, gekozen gebied vooraan en geheugen na een keuze; v0.037 is al volledig getest")
+ZT_CHANGED = ("aanwijzen, lagen en blokken", "automatisch bewaren en startvraag", "snelheid: klikken in menu's", "tracking area",
+              "gebieden uit de tekening", "gebieden", "obstakels", "ongedaan maken (Ctrl+Z)", "snelle kopie (DXF-cache) en geheugen")
+ZT_ADVICE = ("volledig", "het rekenwerk achter elke keuze is vernieuwd: alles een keer nalopen op alle shows")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -16350,6 +16977,7 @@ class SelfTest:
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
                       ("aanwijzen, lagen en blokken", self.t_world), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
                       ("ongedaan maken (Ctrl+Z)", self.t_history),
+                      ("automatisch bewaren en startvraag", self.t_autosave),
                       ("afronden", self.t_finish)]
         self.kind = "los" if only else kind
         self.all_titles = [t for t, _f in self.steps]
@@ -19541,7 +20169,7 @@ class SelfTest:
         self.check("kiezen: zichtlijn rekent niet mee tijdens het rekenwerk (v0.030.1)", busy[0] == 0,
                    "%d stappen" % busy[0])
         self.check("kiezen: zelfde DXF in het geheugen (niet opnieuw gelezen)", app.scene is scene0)
-        self.speed("keuze doorgerekend < 3,5 s", t_apply < 3.5, "%.1f s" % t_apply)
+        self.speed("keuze doorgerekend en getekend < 1 s (v0.038)", t_apply < 1.0, "%.2f s" % t_apply)
         self.check("kiezen werkt meteen, zonder Toepassen", app.layout().role(*hit) == new and app.world_pending is None)
         if new is not None:
             self.check("staat meteen in de groep Obstakels", self._row(app.world_name(hit)) is not None and
@@ -19560,6 +20188,7 @@ class SelfTest:
         else:
             app.world_set_role([hit], role0)
             self._wait_load()
+        self._quick_choices(hit)
         # twee keuzes vlak na elkaar: de tweede wacht op de eerste, samen één stap in Ctrl+Z
         app._hist_check(force=True)
         n_u = len(app.history.undo_stack)
@@ -19641,7 +20270,7 @@ class SelfTest:
         st2 = sc2.stage(app.layout())
         t_open = time.perf_counter() - t0
         st = app.stage
-        same = (st2.bbox == st.bbox and len(st2.plan_segs) == len(st.plan_segs) and len(st2.grid.cells) ==
+        same = (st2.bbox == st.bbox and len(st2.plan_chains) == len(st.plan_chains) and len(st2.grid.cells) ==
                 len(st.grid.cells) and len(st2.obst_tris) == len(st.obst_tris) and abs(st2.surface_z - st.surface_z) < 1e-9)
         self.check("openen via de snelle kopie: zelfde speelvlak als uit de DXF", sc2.from_cache and same,
                    "uit kopie: %s" % sc2.from_cache)
@@ -20311,7 +20940,7 @@ class SelfTest:
         # losse snippers
         grid = {(i, j): 0 for i in range(20) for j in range(20)}
         grid.update({(40 + i, 0): 0 for i in range(10)})
-        cells = [(i, j, 0.0, 0.0, 0.0) for i, j in grid]
+        cells = [(i, j, 0.0, 0.0, 0.0) for i, j in sorted(grid, key=lambda q: (q[1], q[0]))]        # per rij, zoals het raster
         found = {c[:2]: k for k, c in enumerate(cells)}
         self.check("losse stukjes vloer kleiner dan 3 m² tellen niet mee", len(without_snippets(cells, found, 0.25)) == 400 and
                    len(found) == 400)
@@ -20352,6 +20981,49 @@ class SelfTest:
         app.show_section("cam")
         self.settle()
         self.check("terug als eerst", self.state() == self.start)
+
+    def _quick_choices(self, hit):
+        """v0.038: een keuze voegt voorbereide stukken samen. Even snel bij elk soort keuze, en precies hetzelfde als alles opnieuw."""
+        app = self.app
+        app._hist_check(force=True)
+        lay0, n_u, was = app.layout(), len(app.history.undo_stack), self.state()
+        floor = [("L", q) for q in lay0.heat_layers] + [("B", q) for q in lay0.heat_blocks]
+        steps = [("Verbergen", lambda: app.world_hide([hit])), ("Tonen", lambda: app.world_hide([hit], False))]
+        if len(floor) > 1:
+            steps += [("stuk podium wordt Obstakel", lambda: app.world_set_role([floor[-1]], "obst")),
+                      ("weer Volgen", lambda: app.world_set_role([floor[-1]], "heat"))]
+        rows, bad = [], []
+        for name, fn in steps:
+            app._hold_bg = True
+            t0 = time.perf_counter()
+            fn()
+            self.wait(lambda: not app._loading and app.world_pending is None, 120)
+            app.render_now()
+            self.root.update()
+            rows.append((name, time.perf_counter() - t0))
+            app._hold_bg = False
+            parts = app.scene.pre.pop("parts")
+            try:
+                new = app.scene.stage(app.layout())
+            finally:
+                app.scene.pre["parts"] = parts
+            st = app.stage
+            if not (new.hm == st.hm and new.hm_all == st.hm_all and new.grid.cells == st.grid.cells and new.surface_z == st.surface_z and
+                    new.obst_tris == st.obst_tris and new.heat_tris == st.heat_tris and new.view_chains == st.view_chains and
+                    new.obst_plan_chains == st.obst_plan_chains and new.ctx_plan_chains == st.ctx_plan_chains and
+                    new.bbox == st.bbox and new.area_bbox == st.area_bbox):
+                bad.append(name)
+        self.check("snelle keuze = precies hetzelfde als alles opnieuw rekenen", not bad, ", ".join(bad))
+        self.speed("Volgen, Obstakel en Verbergen kiezen < 1 s", max(t for _n, t in rows) < 1.0,
+                   "; ".join("%s %.2f s" % r for r in rows))
+        a = LinesLayer(app.stage, app.view_s, app.view_ox, app.view_oy, 400, 300)
+        app.stage.pixels.sig = None
+        b = LinesLayer(app.stage, app.view_s, app.view_ox, app.view_oy, 400, 300)
+        self.check("onthouden lijnen op de plattegrond = opnieuw getekend", a.rows == b.rows and bool(a.rows))
+        while len(app.history.undo_stack) > n_u:             # terug met Ctrl+Z: ook de losse stukken en rondjes
+            app.undo()
+            self._wait_load()
+        self.check("na die keuzes: Ctrl+Z zet alles terug", self.state() == was)
 
     def t_history(self):
         """v0.031: Ctrl+Z / Ctrl+Y voor elke projectwijziging, 100 stappen, ster in de titel en vragen bij
@@ -20612,6 +21284,156 @@ class SelfTest:
                    len(h.undo_stack) == n_steps)
         commit()
 
+    def t_autosave(self):
+        """v0.038: kopie bij niet-opgeslagen werk, startvraag, en verdergaan nadat het programma niet netjes stopte."""
+        app = self.app
+        real, path0 = app.autosave, app.project_path
+        name0 = app.var_project.get()
+        sets = {k: app.settings.get(k) for k in ("autosave", "last_project")}
+        folder, marks = os.path.join(self.tmp, "autosave"), os.path.join(self.tmp, "merk")
+        os.makedirs(marks, exist_ok=True)
+        own = os.path.join(self.tmp, "Eigen project.fmls")
+        app.settings["autosave"] = True
+
+        def load(fn):
+            fn()
+            self._wait_load()
+
+        def texts(w):
+            out = [str(w.cget("text"))] if "text" in w.keys() else []
+            for c in w.winfo_children():
+                out += texts(c)
+            return out
+        try:
+            a = app.autosave = AutoSave(app, folder, marks)
+            a.start()
+            self.check("map voor kopieën wordt bij het starten gemaakt", os.path.isdir(folder), a.folder)
+            app.var_project.set("Zelf/test")
+            app.project_path = own
+            app.save_project()
+            with open(own, "rb") as fh:
+                raw = fh.read()
+            a._late = 99                              # niet op de zichtlijn wachten
+            self.check("niets veranderd: geen kopie", a.tick() is None and os.listdir(folder) == [])
+            x0 = app.cameras[0].x
+            app.cameras[0].x = x0 + 0.75
+            app._hist_check(force=True)
+            app.settings["autosave"] = False
+            self.check("vinkje uit in Instellingen: geen kopie", a.tick() is None and os.listdir(folder) == [])
+            app.settings["autosave"] = True
+            app.drag = {"kind": "zelftest"}
+            late = a.tick()
+            app.drag = None
+            app._loading = True
+            late2 = a.tick()
+            app._loading = False
+            self.check("tijdens slepen of rekenen: nu niet, zo meteen wel", late is False and late2 is False and
+                       os.listdir(folder) == [])
+            a._late = 99
+            t = time.perf_counter()
+            copy = a.tick()
+            t = time.perf_counter() - t
+            with open(own, "rb") as fh:
+                same = fh.read() == raw
+            self.check("na een wijziging: kopie erbij, eigen project niet aangeraakt", bool(copy) and os.path.isfile(copy) and same and
+                       os.path.basename(copy).startswith("Zelf_test ") and app.history.dirty, copy)
+            self.speed("kopie maken merk je niet (< 100 ms)", t < 0.1, "%.0f ms" % (t * 1000))
+            a._late = 99
+            self.check("zelfde stand: geen tweede kopie", a.tick() is None and len(os.listdir(folder)) == 1)
+            b = AutoSave(app, folder, marks)
+            self.check("programma draait nog: geen gevonden werk", b.found() is None)
+            a._mark.close()                           # alsof het programma eruit klapte: het merkbestand blijft liggen
+            a._mark = None
+            b = app.autosave = AutoSave(app, folder, marks)
+            b.start()
+            lost = b.found()
+            self.check("niet netjes gestopt: het werk wordt gevonden", lost is not None and lost["copy"] == copy and lost["project"] == own)
+            win = app.start_question(own + "x")
+            self.wait(lambda: not app._loading, 60)
+            self.check("met een ander project geopend: geen vraag, het werk blijft bewaard", win is None and b.found() is not None)
+            self.popups[:] = [p for p in self.popups if "Eigen project.fmlsx" not in p[1]]
+            win = app.start_question()
+            tx_ = texts(win) if win is not None else []
+            self.check("startvraag na een crash: één venster met Verdergaan en Laatst opgeslagen versie", win is not None and
+                       "Verdergaan met Zelf_test?" in tx_ and any(q.startswith("Er is nog niet-opgeslagen werk van ") for q in tx_) and
+                       str(win._go.cget("text")) == "Verdergaan" and str(win._other.cget("text")) == "Laatst opgeslagen versie", tx_)
+            win._go.invoke()
+            self._wait_load()
+            self.check("Verdergaan: het werk is terug, nog niet opgeslagen, en opslaan gaat naar het eigen project",
+                       abs(app.cameras[0].x - x0 - 0.75) < 1e-9 and app.history.dirty and app.project_path == own and
+                       str(self.root.title()).startswith("●"), (app.cameras[0].x, x0, app.project_path))
+            self.check("oud merkbestand weg, nieuw merkbestand wijst naar dezelfde kopie", len(os.listdir(marks)) == 1 and
+                       b.found() is None and self._mark_copy(marks) == copy, os.listdir(marks))
+            app.save_project()
+            self.check("opgeslagen: niets meer te redden", not app.history.dirty and self._mark_copy(marks) is None)
+            b.stop()
+            self.check("netjes afgesloten: merkbestand weg, kopie blijft staan", os.listdir(marks) == [] and os.path.isfile(copy))
+            # gewone start
+            win = app.start_question()
+            tx_ = texts(win) if win is not None else []
+            self.check("gewone start: Verdergaan met …? en Nieuw beginnen, met de tijd erbij", win is not None and
+                       "Verdergaan met Zelf_test?" in tx_ and any(q.startswith("Laatst open: vandaag ") for q in tx_) and
+                       str(win._other.cget("text")) == "Nieuw beginnen", tx_)
+            st0 = app.stage
+            win._other.invoke()
+            self.root.update()
+            self.check("Nieuw beginnen: er wordt niets geopend", app.stage is st0 and not app._loading and app._start_win is None)
+            load(lambda: app.start_question()._go.invoke())
+            self.check("Verdergaan opent het laatste project, zonder ster", app.project_path == own and not app.history.dirty)
+            os.rename(own, own + ".weg")
+            self.check("projectbestand weg: geen vraag, leeg beginnen", app.start_question() is None)
+            os.rename(own + ".weg", own)
+            # opruimen
+            now = time.time()
+            old = ["Alfa 2026-01-0%d 120000.fmls" % k for k in (1, 2, 3)] + ["Beta 2026-01-01 120000.fmls"]
+            keep = ["eigen bestand.fmls", "Alfa.fmls"]
+            for f in old + keep:
+                with open(os.path.join(folder, f), "w", encoding="utf-8") as fh:
+                    fh.write("{}")
+                os.utime(os.path.join(folder, f), (now - 8 * 86400, now - 8 * 86400))
+            gone = b.clean(now)
+            left = set(os.listdir(folder))
+            self.check("opruimen na %d dagen: de laatste van elk project blijft, eigen bestanden ook" % AUTOSAVE_DAYS, gone == 2 and
+                       left == {old[2], old[3], os.path.basename(copy)} | set(keep), sorted(left))
+            noon = datetime.datetime(2026, 12, 24, 12, 0).timestamp()
+            self.check("tijd in gewone woorden", [when_text(noon - d, noon) for d in (3600, 86400, 5 * 86400)] ==
+                       ["vandaag 11:00", "gisteren 12:00", "19-12-2026 12:00"])
+            # instellingen
+            opened = []
+            keep_sf = getattr(os, "startfile", None)
+            os.startfile = opened.append
+            try:
+                app.show_settings()
+                win = app._settings_win
+                win._btn_copy.invoke()
+                self.check("Instellingen: vinkje voor de kopieën (aan) en Map openen", win._var_copy.get() and
+                           "Elke 2 minuten" in str(win._chk_copy.cget("text")) and opened == [folder], opened)
+                win.destroy()
+            finally:
+                os.startfile = keep_sf
+        finally:
+            app.autosave.stop()
+            app.autosave = real
+            for k, v in sets.items():
+                if v is None:
+                    app.settings.pop(k, None)
+                else:
+                    app.settings[k] = v
+            save_settings(app.settings)
+            app.drag = None
+        app.cameras[0].x = x0
+        app.var_project.set(name0)
+        app.project_path = path0
+        app.invalidate("analysis", "cameras")
+        app._hist_check(force=True)
+        self.settle()
+
+    @staticmethod
+    def _mark_copy(marks):
+        fs = os.listdir(marks)
+        with open(os.path.join(marks, fs[0]), encoding="utf-8") as fh:
+            return json.load(fh)["copy"]
+
     def t_finish(self):
         app = self.app
         if getattr(self, "auto_was", None) is not None:
@@ -20733,8 +21555,11 @@ def main():
             app.var_project.set(os.path.splitext(os.path.basename(arg))[0])
             root.after(200, lambda: app.load_dxf(arg, None, None))
         elif arg.lower().endswith(PROJECT_EXT):
-            root.after(200, lambda: app.open_project_path(arg))
+            root.after(200, lambda: app.start_question(arg))
+    else:
+        root.after(200, app.start_question)
     root.mainloop()
+    app.autosave.stop()                      # netjes afgesloten
 
 
 if __name__ == "__main__":
