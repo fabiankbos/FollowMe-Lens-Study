@@ -36,6 +36,8 @@ import tempfile
 import threading
 import traceback
 import weakref
+import zipfile
+import platform
 import subprocess
 import datetime
 import urllib.request
@@ -56,7 +58,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.038"
+VERSION = "v0.039"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2312,7 +2314,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.038"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.039"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -6120,6 +6122,7 @@ class PdfWriter:
     def __init__(self):
         self.pages = []
         self.cur = None
+        self.images = []
 
     def new_page(self, w=842.0, h=595.0):
         self.cur = {"w": w, "h": h, "ops": []}
@@ -6236,6 +6239,12 @@ class PdfWriter:
         self._o(b"BT /" + (b"F2" if bold else b"F1") + (" %.2f Tf %.2f %.2f Td " % (size, x, self._Y(y))).encode("ascii")
                 + _pdf_str(s) + b" Tj ET")
 
+    def image(self, x, y, w, h, png):
+        """PNG in een rechthoek (zelfde beeld maar één keer in het bestand)."""
+        if png not in self.images:
+            self.images.append(png)
+        self._o("q %.2f 0 0 %.2f %.2f %.2f cm /I%d Do Q" % (w, h, x, self._Y(y + h), self.images.index(png)))
+
     def clip_begin(self, x, y, w, h):
         self._o("q %.2f %.2f %.2f %.2f re W n" % (x, self._Y(y + h), w, h))
 
@@ -6254,13 +6263,22 @@ class PdfWriter:
         f1 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
         f2 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
         page_ids = []
+        ims = ""
+        for k, png in enumerate(self.images):
+            w, h, kind, plte, idat = png_info(png)
+            space = {0: "/DeviceGray", 2: "/DeviceRGB"}.get(kind) or "[/Indexed /DeviceRGB %d <%s>]" % (len(plte) // 3 - 1, plte.hex())
+            ims += "/I%d %d 0 R " % (k, add(("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8 "
+                                             "/Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors %d /BitsPerComponent 8 /Columns %d >> "
+                                             "/Length %d >>\nstream\n" % (w, h, space, 3 if kind == 2 else 1, w, len(idat))).encode("ascii")
+                                            + idat + b"\nendstream"))
+        ims = "/XObject << %s>> " % ims if ims else ""
         for pg in self.pages:
             raw = b"\n".join(pg["ops"])
             comp = zlib.compress(raw, 6)
             cid = add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(comp) + comp + b"\nendstream")
             pid = add(("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.2f %.2f] "
-                       "/Resources << /Font << /F1 %d 0 R /F2 %d 0 R >> >> /Contents %d 0 R >>"
-                       % (pages_id, pg["w"], pg["h"], f1, f2, cid)).encode("ascii"))
+                       "/Resources << /Font << /F1 %d 0 R /F2 %d 0 R >> %s>> /Contents %d 0 R >>"
+                       % (pages_id, pg["w"], pg["h"], f1, f2, ims, cid)).encode("ascii"))
             page_ids.append(pid)
         objs[cat_id - 1] = ("<< /Type /Catalog /Pages %d 0 R >>" % pages_id).encode("ascii")
         objs[pages_id - 1] = ("<< /Type /Pages /Kids [%s] /Count %d >>"
@@ -7684,6 +7702,8 @@ ICON_SPECS = {
     "settings": [("c", 12, 12, 3), ("c", 12, 12, 7)] + [
         ("l", 12 + 7 * math.cos(math.radians(a)), 12 + 7 * math.sin(math.radians(a)),
          12 + 9.8 * math.cos(math.radians(a)), 12 + 9.8 * math.sin(math.radians(a))) for a in range(0, 360, 45)],
+    "help": [("c", 12, 12, 9), ("pl", [(9.3, 9.6), (9.9, 7.8), (12, 7), (14.1, 7.8), (14.6, 9.7), (13.3, 11.4), (12, 12.5), (12, 13.7)]),
+             ("l", 12, 16.7, 12, 16.9)],
     "updates": [("a", 12, 12, 7.5, 40, 320), ("pl", [(19.5, 4.5), (18.5, 9.5), (13.5, 8.5)])],
     "theme": [("c", 12, 12, 8), ("h", 12, 12, 8)],
     "cam": [("r", 3, 7, 13, 10, 2), ("pl", [(16, 10.5), (21, 7.5), (21, 16.5), (16, 13.5), (16, 10.5)])],
@@ -10523,6 +10543,8 @@ class ClickTimer:
 
     def watch(self, win):
         win.bind("<ButtonRelease-1>", self._on_click, add="+")
+        if win is not self.root:                         # F1 werkt in elk venster (v0.039)
+            win.bind("<F1>", lambda e: self.on_help(e) if getattr(self, "on_help", None) else None)
 
     @staticmethod
     def describe(w):
@@ -10621,6 +10643,1367 @@ def best_split(rows, names):
                key=lambda n: (-rnd(rows[n][0]), rnd(rows[n][3] + rows[n][4]), rnd(rows[n][2])))
 
 
+# ===========================================================================
+#  HELP: teksten (één bron voor Help, handleiding, PDF en de ?-knoppen, v0.039)
+# ===========================================================================
+# Een onderwerp: sleutel, hoofdstuk, titel, vraag, zoekwoorden, "Breng me erheen", zie ook, afbeelding, tekst.
+# Tekst: "# kop", "1. stap", "- punt", "| a | b |" (tabel, eerste regel is de kop), **vet**; lege regel = nieuwe alinea.
+# {goed} enz. worden ingevuld uit het programma zelf (help_values), zodat een getal nooit achterloopt.
+# Nieuwe functie = onderwerp erbij in dezelfde versie; de zelftest bewaakt dat elke knop een onderwerp heeft.
+HELP_CHAPTERS = ["Beginnen", "Tekening en podium", "Camera's", "Het resultaat lezen", "Personen", "Meerdere camera's",
+                 "Bewaren en PDF", "Het programma"]
+
+
+class HelpTopic:
+    def __init__(self, key, chapter, title, ask, words="", go=None, see=(), img=None, text=""):
+        self.key, self.chapter, self.title, self.ask = key, HELP_CHAPTERS[chapter], title, ask
+        self.words, self.go, self.see, self.img = words, go, tuple(see), img
+        self.raw = text.strip("\n")
+
+    @property
+    def text(self):
+        return self.raw.format(**help_values())
+
+
+def help_values():
+    good, fair = DEFAULT_THRESHOLDS
+    return {"goed": fmt(good, 0), "slecht": fmt(fair, 0), "persoon": fmt(good * PERSON_HEIGHT, 0), "plat": fmt(ANGLE_FLAT, 0),
+            "steil": fmt(ANGLE_STEEP, 0), "vrij": fmt(MIN_HEADROOM, 0), "mist": fmt(MISS_MIN, 0), "shows": IJKING_SHOWS,
+            "minuten": AUTOSAVE_S // 60, "dagen": AUTOSAVE_DAYS, "lenzen": len(LENSES), "kier": fmt(PART_GAP, 0), "versie": VERSION}
+
+
+HELP = [
+    # ------------------------------------------------------------------ beginnen
+    HelpTopic("start", 0, "In 5 stappen je eerste lensstudie", "Hoe begin ik?",
+              "beginnen starten begin nieuw nieuwe studie eerste keer wizard stappen stappenplan uitleg hoe werkt het programma",
+              "wizard", ("dxf", "podium", "camera", "lens", "pdf"), "overzicht", """
+1. **Open je tekening.** Klik op **DXF openen** en kies de DXF uit SCAD.
+2. **Wijs je podium aan.** Het programma doet een voorstel. Klopt dat niet, dan klik je zelf aan wat de camera moet volgen.
+3. **Hang je camera op.** Zet hem op de tekening en richt hem op het podium.
+4. **Kies je lens.** Vergelijk alle lenzen en kijk hoeveel je mist.
+5. **Maak de PDF.** Daar staan ook de waarden in die je in Follow-Me invult.
+
+Op het lege beginscherm start je dit met **Nieuwe studie in 5 stappen**. Een klein venster loopt dan met je mee. Je kunt tijdens de stappen gewoon overal klikken.
+"""),
+    HelpTopic("doel", 0, "Wat doet dit programma?", "Waar is een lensstudie voor?",
+              "doel waarvoor nut lensstudie wat is waarom programma", None, ("start", "pxm", "ta"), None, """
+Met een lensstudie weet je voor de opbouw welke lens in welke Follow-Me-camera moet en waar die camera moet hangen.
+
+Het programma rekent met de echte lensprofielen van Follow-Me. Voor elke plek op het podium zie je hoe groot iemand in beeld komt en of er iets voor staat.
+
+# Wat het niet doet
+De studie is zo goed als de tekening. Hangt een doek of truss op de show anders dan in de DXF, dan klopt het beeld daar niet. Controleer de camerapositie altijd na het ophangen.
+"""),
+    HelpTopic("woorden", 0, "Woordenlijst", "Wat betekent dit woord?",
+              "woordenlijst begrippen betekenis afkorting termen uitleg woord target heatmap dxf focuspunt doelhoogte", None,
+              ("pxm", "ta", "hoek"), None, """
+| Woord | Betekent |
+| Aanzicht | De richting waaruit je naar de tekening kijkt: boven, voor, zij, camera of operator. |
+| Dekking | Hoeveel procent van de tracking area de camera ziet. |
+| Doelhoogte | De hoogte boven de vloer waarop gerekend wordt. Standaard 1,5 m: borsthoogte. |
+| DXF | Het tekeningbestand uit SCAD. |
+| Focuspunt | De plek waar het midden van het camerabeeld het podium raakt. |
+| Geblokkeerd | Er staat iets tussen de camera en deze plek. |
+| Heatmap | De gekleurde plattegrond: per plek zie je hoe goed de camera het ziet. |
+| Inkijkhoek | Hoe steil de camera op het podium kijkt. |
+| Multicam | Meerdere camera's die samen een podium volgen. |
+| Operator | Degene die in Follow-Me de personen volgt. |
+| px/m | Pixels per meter: hoe groot iets in beeld komt. |
+| Target | De persoon of het voorwerp dat je volgt. |
+| Tracking area | Het deel van het podium dat deze camera moet volgen. |
+"""),
+    # ------------------------------------------------------------------ tekening en podium
+    HelpTopic("dxf", 1, "Tekening openen", "Hoe open ik een DXF?",
+              "dxf tekening openen laden importeren scad bricscad autocad bestand ascii inladen eenheid mm meter", "dxf",
+              ("podium", "eenheid", "lagen"), None, """
+1. Exporteer de stage uit SCAD als **ASCII-DXF** (R2013 of R2018).
+2. Klik bovenin op **DXF openen** en kies het bestand.
+3. Beantwoord de vraag **Is dit je podium?**
+
+De eerste keer duurt een grote tekening even. Daarna staat er een snelle kopie naast de DXF en gaat openen veel sneller. Die kopie mag je weggooien.
+
+# Wat moet erin zitten?
+Podium, decor, LED-wanden en truss. Alles wat het zicht kan blokkeren, hoort in de tekening. 3D-solids worden ook gelezen.
+"""),
+    HelpTopic("eenheid", 1, "Tekening heeft de verkeerde maat", "Mijn podium is veel te groot of te klein. Wat nu?",
+              "eenheid maat schaal te groot te klein mm cm meter inch feet verkeerd kloppen afmeting", "eenheid", ("dxf",), None, """
+De eenheid staat dan verkeerd. Het programma leest die uit de DXF, maar niet elke tekening zegt het goed.
+
+1. Ga naar **Project**.
+2. Kies bij **DXF-eenheid** de juiste eenheid. Meestal is dat mm.
+
+Controleren kan zo: klik in **Tracking area** je podium aan. Rechts staat hoeveel m² het is.
+"""),
+    HelpTopic("podium", 1, "Podium aanwijzen", "Hoe kies ik wat de camera's volgen?",
+              "podium aanwijzen volgen speelvlak kiezen vloer is dit je podium zelf aanwijzen klikken selecteren", "aanwijzen",
+              ("ta", "tekenen", "hoogte", "obstakel", "lagen"), "aanwijzen", """
+1. Klik in **Tracking area** op **Aanwijzen**, of druk op **A**.
+2. Klik in de tekening op je podium.
+3. Kies **Volgen**.
+
+Meer dingen tegelijk? Houd **Shift** vast en klik ze allemaal aan. **Esc** stopt met aanwijzen.
+
+# Waarom
+Alleen wat op Volgen staat, krijgt kleur en telt mee. De vloer van de zaal laat je dus weg, anders denkt het programma dat de camera ook de tribune moet zien.
+
+Losse stukken worden vanzelf losse gebieden. Stukken met een kier kleiner dan {kier} m horen bij elkaar.
+"""),
+    HelpTopic("ta", 1, "Tracking area", "Welk deel van het podium moet deze camera volgen?",
+              "tracking area gebied camera volgt rondje rondjes bolletje gevuld betekenen toewijzen alleen catwalk deel stuk vaag", "ta",
+              ("podium", "tekenen", "waarden", "multicam"), "tracking", """
+1. Klik links op **Tracking area**.
+2. Achter elk gebied staat een rondje per camera. Gevuld betekent: deze camera volgt dit gebied.
+3. Klik op een rondje om het aan of uit te zetten. Een camera houdt altijd minstens één gebied.
+
+# Waarom
+Alleen wat de camera moet volgen, telt mee in de cijfers. Hangt camera 2 er alleen voor de catwalk, dan hoort het hoofdpodium zijn score niet omlaag te halen. De rest zie je nog wel, maar vaag.
+"""),
+    HelpTopic("tekenen", 1, "Zelf een gebied tekenen", "Hoe teken ik een eigen gebied?",
+              "gebied tekenen rechthoek vrije vorm eigen vlak maken toevoegen ronde vorm tribune looproute", "tekenen",
+              ("ta", "hoogte", "podium"), None, """
+Handig als je maar een deel van het podium wilt volgen, of als het podium niet in de tekening zit.
+
+1. Klik in **Tracking area** op **Tekenen**.
+2. Kies **Rechthoek** of **Vrije vorm**. Bij Vrije vorm klik je de hoeken aan. Dubbelklik om af te maken.
+3. Geef het een naam en vul zo nodig de maten in.
+
+Verslepen kan op de tekening. Met de blokjes op de rand verander je de maat en met het rondje draai je hem. Houd **Shift** vast om per 1° te draaien.
+
+# Onder een tribune
+Kies bij Vloer **Onder tribune** als de looproute onder een tribune of balkon ligt. Daar moet minstens {vrij} m vrije hoogte zijn.
+"""),
+    HelpTopic("hoogte", 1, "Podiumhoogte", "Waar komt de podiumhoogte vandaan?",
+              "podiumhoogte hoogte vloer z niveau reserve riser verhoging meter hoog", "ta", ("doelhoogte", "tekenen", "persoon"), None, """
+Het programma leest de hoogte uit de tekening. Je hoeft dus niets in te vullen.
+
+Klopt het niet, of zit er geen vloer in de tekening? Klik het gebied aan en typ bij **Podiumhoogte (m)** zelf een getal. Dat geldt dan voor het hele gebied. Maak het veld leeg om terug te gaan naar de tekening.
+"""),
+    HelpTopic("obstakel", 1, "Obstakels", "Hoe geef ik aan dat iets in de weg staat?",
+              "obstakel blokkeert zicht in de weg truss led wand decor doek speaker geblokkeerd blok tekenen dicht", "aanwijzen",
+              ("blokkeert", "verbergen", "tekenen"), None, """
+# Iets uit de tekening
+1. Klik op **Aanwijzen** en klik het decor, de LED-wand of de truss aan.
+2. Kies **Obstakel**.
+
+# Iets wat niet in de tekening zit
+Klik op **Tekenen** en kies **Obstakel**. Je krijgt een blok. Zet het op de goede plek en vul breedte, diepte en hoogte in.
+
+# Waarom kiezen?
+In een grote tekening zit alles, ook dingen die niet in de weg hangen of niet doorgaan. Jij bepaalt wat echt het zicht blokkeert. Het podium dat je volgt blokkeert altijd mee, dus daar hoef je niets voor te doen.
+"""),
+    HelpTopic("verbergen", 1, "Iets verbergen", "Hoe haal ik iets uit beeld?",
+              "verbergen weg weghalen verwijderen onzichtbaar tonen stoelen rommel uit de tekening hide", "aanwijzen",
+              ("lagen", "context", "obstakel"), None, """
+1. Klik op **Aanwijzen** en klik aan wat weg mag.
+2. Kies **Verbergen**.
+
+Wat verborgen is, wordt niet getekend en blokkeert niets. In de lijst staat het onder **Verborgen**. Daar haal je het ook weer terug.
+
+Wil je alleen even rust in beeld? Gebruik dan het oogje boven de tekening. Dat verandert niets aan je project.
+"""),
+    HelpTopic("lagen", 1, "Lagen en blokken", "Waar vind ik alles uit de tekening?",
+              "lagen blokken layer block lijst zoeken wereld alles hoogste vloer solids naam", "lagen", ("podium", "verbergen"), None, """
+1. Ga naar **Tracking area** en klik onderaan op **Lagen en blokken**.
+2. Typ een deel van de naam om te zoeken.
+3. Klik iets aan, dan licht het op in de tekening. Met rechtsklik kies je Volgen, Obstakel of Verbergen.
+
+# Hoogste vloer
+Alles boven deze hoogte telt niet als podium. Zo wordt een truss nooit per ongeluk een vloer. Laat het veld leeg voor de automatische hoogte.
+"""),
+    # ------------------------------------------------------------------ camera's
+    HelpTopic("camera", 2, "Camera plaatsen en richten", "Hoe hang ik een camera op?",
+              "camera toevoegen plaatsen ophangen positie zetten richten draaien pan tilt roll verplaatsen slepen x y z hoogte nieuwe", "plaatsen",
+              ("lens", "followme", "ondersteboven", "waarden"), "camera", """
+1. Klik in **Camera's** op **+ Camera**, of kies de camera die er al staat.
+2. Klik op **Plaats op tekening** en klik waar hij hangt.
+3. Vul bij **Z** de hoogte in.
+4. Klik op **Richt op punt** en klik op het podium.
+
+Slepen op de tekening kan ook. Weet je de maten precies, typ ze dan in. Met de pijltjes of het scrollwiel verander je een getal in kleine stapjes. Met **Shift** erbij gaat het in grote stappen.
+"""),
+    HelpTopic("lens", 2, "Lens kiezen", "Welke lens past bij deze plek?",
+              "lens lenzen kiezen vergelijken beste mm brandpunt objectief zoom welke aanrader breed smal tele wijd", "lenzen",
+              ("pxm", "ta", "camera"), "lenzen", """
+1. Kies de camera en klik bij Lens op **Vergelijken…**
+2. Je ziet alle {lenzen} lenzen onder elkaar, met de camera precies zoals hij nu hangt.
+3. Klik een lens aan om hem te bekijken. Bij de aanrader staat **beste**.
+
+# Waarom
+Een langere lens maakt iemand groter, maar je ziet minder podium. Staat er **mist 30 %**, dan ziet de camera bijna een derde van zijn gebied niet. De beste lens laat eerst genoeg podium zien, en is daarna zo scherp mogelijk.
+"""),
+    HelpTopic("ondersteboven", 2, "Camera hangt ondersteboven", "Mijn camera hangt op zijn kop. Wat moet ik doen?",
+              "ondersteboven op zijn kop flip mirror omgedraaid gespiegeld hangt gekanteld", "flip", ("followme", "camera"), None, """
+Zet bij de camera het vinkje **Ondersteboven** aan.
+
+In Follow-Me staan dan **Mirror image** en **Flip image** allebei aan. In de PDF staat bij elke camera of dat zo moet.
+
+# Waarom het uitmaakt
+Het midden van een lens zit nooit precies in het midden van het beeld. Hang je de camera om, dan verschuift dat midden mee. Het programma houdt daar rekening mee.
+"""),
+    HelpTopic("followme", 2, "Waarden uit Follow-Me overnemen", "Hoe haal ik een camera uit een Follow-Me-show?",
+              "follow-me followme showbestand fmdshow importeren overnemen calculated camera position kalibratie waarden positie rotatie delta",
+              "followme", ("ondersteboven", "camera", "nulpunt"), None, """
+# Uit een showbestand
+1. Klik in **Camera's** op **Uit showbestand…**
+2. Kies een of meer **.fmdShow**-bestanden. Elk bestand geeft één camera, met positie, rotatie en lens.
+
+# Met de hand
+1. Kies de camera en klik op **Uit Follow-Me…**
+2. Typ de waarden over uit **Calculated Camera Position**.
+3. Klik op **Toepassen**.
+
+Handig om je plan na de kalibratie naast de werkelijkheid te leggen.
+"""),
+    HelpTopic("nulpunt", 2, "Nulpunt van Follow-Me", "De camera uit Follow-Me staat op de verkeerde plek. Wat nu?",
+              "nulpunt origin oorsprong verschoven verkeerde plek offset 0 coordinaten", "followme", ("followme",), None, """
+Follow-Me en de tekening gebruiken dan niet hetzelfde nulpunt.
+
+Zoek op waar het nulpunt van Follow-Me in de tekening ligt. Vul dat in het venster **Uit Follow-Me…** in bij **Nulpunt van Follow-Me in de tekening**. Bijna altijd is dat 0.
+
+Het nulpunt hoort bij het project en geldt voor alle camera's.
+"""),
+    # ------------------------------------------------------------------ resultaat
+    HelpTopic("pxm", 3, "px/m", "Hoe groot komt iemand in beeld?",
+              "px/m pxm pixels per meter grootte groot klein scherpte resolutie kwaliteit kleuren stuk vlek groen oranje geel rood grens grenzen goed matig slecht betekent kleur",
+              "heatmap", ("lens", "hoek", "grenzen", "waarden"), "heatmap", """
+px/m betekent pixels per meter. Bij {goed} px/m is iemand van 1,80 m ongeveer {persoon} pixels hoog. Hoe meer pixels, hoe makkelijker de operator hem kan volgen.
+
+| Kleur | px/m | Betekent |
+| Groen | {goed} of meer | goed te volgen |
+| Oranje | {slecht} tot {goed} | lukt, kost meer moeite |
+| Rood | onder {slecht} | te klein |
+
+# Waarom deze grenzen
+Ze komen uit {shows} echte shows, waar we wisten hoe goed het volgen ging. Voor één project kun je eigen grenzen instellen.
+
+# Te laag?
+Kies een langere lens of hang de camera dichterbij.
+"""),
+    HelpTopic("hoek", 3, "Inkijkhoek", "Kijkt de camera niet te plat of te steil?",
+              "inkijkhoek hoek plat steil schuin graden kijkhoek te laag te hoog driehoek pijltje teken", "hoekkaart",
+              ("pxm", "camera"), None, """
+De inkijkhoek is hoe schuin de camera op het podium kijkt. 0° is plat, 90° is recht van boven. Goed is {plat}° tot {steil}°.
+
+| Teken | Hoek | Gevolg |
+| ▼ | onder {plat}° | lastig te zien of iemand vooraan of achteraan staat |
+| ▲ | boven {steil}° | je ziet vooral hoofd en schouders |
+
+Kies boven de tekening bij de heatmap **Inkijkhoek** om het per plek te zien.
+
+# Dit los je niet op met een lens
+Een andere lens verandert de hoek niet. Alleen een andere ophangplek helpt: hoger of dichterbij tegen te plat, lager of verder weg tegen te steil.
+"""),
+    HelpTopic("waarden", 3, "Waarden en dekking", "Wat betekenen de cijfers van een camera?",
+              "waarden dekking procent percentage cijfers mist goed matig slecht getallen tabel score focuspunt meer gegevens", "waarden",
+              ("pxm", "hoek", "blokkeert", "ta"), "waarden", """
+Klik rechts op **Waarden**. De balk verdeelt de tracking area van deze camera in goed, matig, slecht, geblokkeerd en niet in beeld.
+
+**Mist** is alles wat de camera niet ziet: buiten beeld of achter iets. Vanaf {mist} % staat het in het rood en is het gearceerd op de tekening.
+
+In de lijst **Camera's** staat bij Dekking steeds het belangrijkste: hoeveel goed is, of anders wat er misgaat.
+
+Met **Meer gegevens** klap je de rest open, zoals afstand en beeldhoek.
+"""),
+    HelpTopic("blokkeert", 3, "Geblokkeerd zicht", "Waarom is een deel van de heatmap donker?",
+              "geblokkeerd donker grijs zichtlijn zicht achter niet zichtbaar berekenen bereken automatisch traag rekenen", "zichtlijn",
+              ("obstakel", "waarden", "aanzicht"), None, """
+Donkere plekken ziet de camera niet: er staat iets tussen. Dat kan een obstakel zijn, of een deel van het podium zelf.
+
+Kijk bij aanzicht **Camera** wat er precies in de weg hangt.
+
+# Berekenen
+Bij grote tekeningen duurt dit even. Onderin zie je hoe ver het is en je kunt gewoon doorwerken. Zet **Automatisch** uit als je veel gaat schuiven. Met **Bereken** start je het dan zelf.
+"""),
+    HelpTopic("doelhoogte", 3, "Doelhoogte", "Op welke hoogte wordt er gerekend?",
+              "doelhoogte aanpassen borsthoogte 1,5 meter hoogte target rekenhoogte beeldresolutie 4k 1080", "doelhoogte", ("pxm", "hoogte"), None, """
+Standaard op 1,5 m boven de vloer: de borst van iemand die staat. Dat past bij bijna elke show.
+
+Zit of ligt je target, of staat hij op een verhoging die niet in de tekening zit? Pas de doelhoogte dan aan in **Project**.
+
+# Beeldresolutie
+Follow-Me werkt in 1920 x 1080. Kies alleen 3840 x 2160 als de camera echt in 4K binnenkomt.
+"""),
+    HelpTopic("grenzen", 3, "Eigen grenzen", "Kan ik zelf bepalen wat goed en slecht is?",
+              "eigen grenzen kwaliteit kwaliteitsgrenzen aanpassen strenger soepeler ijking drempel goed vanaf slecht onder", "grenzen", ("pxm",), None, """
+1. Ga naar **Project** en zet **Eigen grenzen** aan.
+2. Vul in vanaf hoeveel px/m iets goed is, en waaronder het slecht is.
+
+Dit geldt alleen voor dit project. In de PDF staat er dan bij dat je eigen grenzen gebruikt.
+
+Doe dit alleen met een goede reden. De standaard, goed vanaf {goed} en slecht onder {slecht}, is nagekeken op {shows} echte shows.
+"""),
+    HelpTopic("aanzicht", 3, "Aanzichten", "Hoe kijk ik van voren, opzij of door de camera?",
+              "aanzicht vooraanzicht zijaanzicht bovenaanzicht boven voor zij camera operator bekijken kant perspectief 3d monitor 1:1", "aanzicht", ("camerabeeld", "context", "zoomen"), None, """
+Kies linksboven de tekening:
+
+- **Boven**: de plattegrond. Alleen hier kun je dingen verplaatsen.
+- **Voor** en **Zij**: om hoogtes te controleren.
+- **Camera**: het camerabeeld, groot. Zo zie je wat er in de weg hangt.
+- **Operator**: het beeld zoals de operator het ziet. **1:1** toont elke pixel op ware grootte.
+"""),
+    HelpTopic("camerabeeld", 3, "Camerabeeld", "Wat zie ik rechtsboven?",
+              "camerabeeld beeld rechtsboven punten poppetjes grijs vlak kruis lens vervorming", "camerabeeld", ("aanzicht", "persoon", "pxm"), None, """
+Dit is wat de gekozen camera ziet, met de echte vervorming van de lens.
+
+- **Gekleurde punten**: het podium op doelhoogte, in de kleur van de heatmap.
+- **Donkere punten**: hier staat iets voor.
+- **Kleine grijze punten**: buiten de tracking area van deze camera.
+- **Grijze vlakken**: obstakels.
+- **Poppetjes**: personen, met hun lengte in pixels.
+- **Kruis in het midden**: hier richt de camera op.
+"""),
+    HelpTopic("context", 3, "Zaal en rig tonen of verbergen", "Hoe maak ik de tekening rustiger?",
+              "context oogje rustig druk veel lijnen zaal rig grijs tonen verbergen", "oog", ("verbergen", "zoomen"), None, """
+Klik boven de tekening op het oogje. De zaal, de rig en het decor verdwijnen dan uit beeld. Klik nog eens om ze terug te halen.
+
+Dit is alleen voor het kijken. Alles telt gewoon mee in de berekening.
+"""),
+    HelpTopic("zoomen", 3, "Zoomen en verschuiven", "Hoe beweeg ik door de tekening?",
+              "zoomen in uit schuiven pannen verschuiven scrollen passend f5 muis beeld kwijt", "passend", ("aanzicht",), None, """
+- **Scrollwiel**: in- en uitzoomen bij de muis.
+- **Rechter- of middelste muisknop vasthouden**: schuiven.
+- **Passend** of **F5**: alles weer in beeld.
+"""),
+    # ------------------------------------------------------------------ personen
+    HelpTopic("persoon", 4, "Personen neerzetten", "Hoe zie ik hoe groot iemand in beeld is?",
+              "persoon personen poppetje meetpop mens artiest lengte pixels neerzetten toevoegen zitten kijkrichting z", "persoon",
+              ("pxm", "camerabeeld", "hoogte"), "persoon", """
+1. Klik in **Personen** op **+ Persoon**.
+2. Klik in de tekening waar hij staat.
+
+Je ziet meteen hoeveel pixels hij hoog is en of hij achter iets staat. Zo kun je een klant laten zien wat de operator straks ziet.
+
+Een persoon staat vanzelf op de vloer. Bij **Z (m)** kun je zelf een hoogte typen. Verplaats je hem daarna, dan staat hij weer op de vloer.
+
+Personen tellen niet mee in de heatmap en blokkeren geen zicht.
+"""),
+    # ------------------------------------------------------------------ multicam
+    HelpTopic("multicam", 5, "Multicam", "Hoe laat ik camera's samenwerken?",
+              "multicam mc meerdere camera's samen samenwerken twee groep gedeeld", "multicam", ("overlap", "ta"), None, """
+1. Zet in **Camera's** het vinkje **Multicam** aan.
+2. Klik in de kolom **MC** aan welke camera's samenwerken.
+3. Kies boven de tekening bij de heatmap **Gedeeld**.
+
+Je ziet nu per plek de beste camera van de groep. Rood gearceerd is een **gat**: daar is geen enkele camera goed genoeg.
+"""),
+    HelpTopic("overlap", 5, "Overlap", "Waar kan een andere camera het overnemen?",
+              "overlap overnemen dubbel twee camera's gat gaten reserve bruikbaar", "multicam", ("multicam", "pxm"), None, """
+Kies boven de tekening bij de heatmap **Overlap**. De kleur zegt hoeveel camera's een plek bruikbaar zien. Bij 2 of meer kan een andere camera het overnemen.
+
+Bruikbaar betekent: vrij zicht en minstens {slecht} px/m. Rechts, op het tabblad **Multicam**, staan de cijfers.
+"""),
+    # ------------------------------------------------------------------ bewaren en pdf
+    HelpTopic("project", 6, "Project opslaan en openen", "Hoe bewaar ik mijn werk?",
+              "opslaan bewaren openen project fmls bestand delen ctrl+s sterretje bolletje titel", "opslaan", ("autosave", "gegevens"), None, """
+- **Project opslaan** of **Ctrl+S** bewaart alles in een **.fmls**-bestand.
+- **Project openen** of **Ctrl+O** haalt het weer terug.
+
+Een ● in de titelbalk betekent: er is iets veranderd dat nog niet is opgeslagen.
+
+De tekening zelf zit niet in het project. Geef je het aan een collega, stuur dan ook de DXF mee. Staat die ergens anders, dan vraagt het programma waar hij is.
+"""),
+    HelpTopic("autosave", 6, "Automatische kopieën", "Het programma viel uit. Is mijn werk weg?",
+              "autosave automatisch kopie herstel hersteld crash vastgelopen kwijt weg terughalen backup verdergaan uitgevallen", "kopie", ("project", "melden"), None, """
+Waarschijnlijk niet. Elke {minuten} minuten maakt het programma een kopie, als er iets veranderd is. Start het opnieuw en kies **Verdergaan**.
+
+Oudere kopieën vind je via **Instellingen** en dan **Map openen**. Ze blijven {dagen} dagen staan, en de laatste van elk project blijft altijd. Je eigen projectbestand wordt nooit overschreven.
+"""),
+    HelpTopic("undo", 6, "Ongedaan maken", "Hoe draai ik iets terug?",
+              "ongedaan maken terug ctrl+z ctrl+y opnieuw fout per ongeluk herstellen stap", "undo", ("project",), None, """
+**Ctrl+Z** draait de laatste stap terug en **Ctrl+Y** doet hem opnieuw. De pijltjes bovenin doen hetzelfde. Houd de muis erop om te zien welke stap het is.
+
+Sta je in een invoerveld, dan geldt Ctrl+Z alleen voor dat veld.
+"""),
+    HelpTopic("gegevens", 6, "Projectgegevens", "Waar vul ik show, venue en klant in?",
+              "projectgegevens show venue klant datum revisie opmerking voorblad naam", "gegevens", ("pdf", "project"), None, """
+Ga naar **Project**. Wat je daar invult, komt op het voorblad en bovenaan elke pagina van de PDF.
+
+Verhoog de **revisie** als je een nieuwe versie naar de klant stuurt. Dan weet iedereen welke PDF de laatste is.
+
+Je eigen naam stel je één keer in bij **Instellingen**.
+"""),
+    HelpTopic("pdf", 6, "PDF maken", "Hoe maak ik de PDF voor de klant?",
+              "pdf exporteren export klant rapport afdrukken printen document onderdelen pagina's follow-me-instellingen", "pdf",
+              ("gegevens", "followme", "persoon"), None, """
+1. Klik bovenin op **PDF exporteren**, of druk op **Ctrl+P**.
+2. Vink aan wat erin moet. Voorblad en overzicht zitten er altijd in.
+3. Kies waar hij moet komen.
+
+# Welke onderdelen?
+- **Hoe lees je dit**: uitleg voor wie de kleuren niet kent.
+- **Opstelling**: voor-, zij- en bovenaanzicht, voor de rigging.
+- **Camerapagina's**: per camera de heatmap, het beeld en de waarden.
+- **Follow-Me-instellingen**: de waarden die je in Follow-Me invult.
+- **Operator view**: wat de operator straks ziet.
+"""),
+    # ------------------------------------------------------------------ programma
+    HelpTopic("help", 7, "Zo werkt Help", "Hoe vraag ik iets?",
+              "help hulp f1 handleiding vraag zoeken knop uitleg breng me erheen", "help", ("start", "melden"), None, """
+- Typ je vraag bovenin, gewoon in je eigen woorden.
+- **Breng me erheen** opent het juiste onderdeel en laat de knop oplichten. Er verandert niets aan je project.
+- Uitleg bij een knop? Klik op **Uitleg bij een knop** en dan op die knop. Of houd de muis erboven en druk op **F1**.
+- **Handleiding als PDF** bewaart alle onderwerpen in één bestand.
+
+Staat je antwoord er niet bij? Klik op **Dit hielp niet**. Je vraag komt dan in een lijstje op deze pc. Er wordt niets verstuurd.
+"""),
+    HelpTopic("melden", 7, "Probleem of idee melden", "Hoe meld ik een fout of een idee?",
+              "melden melding fout bug probleem idee feedback crash crashlog log zip doorsturen contact support werkt niet foutmelding", "melden",
+              ("autosave", "help"), None, """
+1. Klik in **Help** of **Instellingen** op **Probleem of idee melden**.
+2. Schrijf op wat er gebeurde en wat je deed.
+3. Klik op **Zip maken**.
+
+Er komt één zip-bestand op je bureaublad. Geef dat door via mail, WhatsApp of een usb-stick.
+
+# Wat zit erin?
+Je tekst, de crashlog, de snelheidsmeting, je vragen aan Help en de versie. Namen van mappen en gebruikers zijn eruit gehaald. Je project gaat alleen mee als je dat aanvinkt.
+"""),
+    HelpTopic("instellingen", 7, "Instellingen en updates", "Waar vind ik het thema, mijn naam en updates?",
+              "instellingen thema donker licht auteur naam update updates nieuwe versie bijwerken kleur", "instellingen", ("autosave", "melden"), None, """
+Klik rechtsboven op **Instellingen**. Wat je daar kiest, geldt voor elk project op deze pc.
+
+- **Thema**: donker of licht.
+- **Auteur**: jouw naam op het voorblad van de PDF.
+- **Kopie bewaren**: elke {minuten} minuten een kopie van niet-opgeslagen werk.
+- **Updates…**: kijken of er een nieuwe versie is.
+
+Je gebruikt nu {versie}.
+"""),
+    HelpTopic("toetsen", 7, "Sneltoetsen", "Welke sneltoetsen zijn er?",
+              "sneltoetsen toetsenbord shortcuts ctrl toets snel", None, ("undo", "zoomen", "podium"), None, """
+| Toets | Doet |
+| F1 | Help, of uitleg bij wat onder de muis zit |
+| Ctrl+Shift+O | DXF openen |
+| Ctrl+O | Project openen |
+| Ctrl+S | Project opslaan |
+| Ctrl+P | PDF exporteren |
+| Ctrl+N | Camera toevoegen |
+| Ctrl+Z / Ctrl+Y | Ongedaan maken / opnieuw |
+| Ctrl+D | Kopie van het gekozen gebied of obstakel |
+| Delete | Wissen |
+| A | Aanwijzen |
+| Esc | Stoppen met aanwijzen, plaatsen of tekenen |
+| F5 | Alles passend in beeld |
+"""),
+]
+HELP_BY_KEY = {t.key: t for t in HELP}
+
+
+# ---- zoeken in de helpteksten ----
+_HELP_ACCENT = str.maketrans("áàäâéèëêíìïîóòöôúùüûçñ", "aaaaeeeeiiiioooouuuucn")
+_HELP_STOP = set("de het een en of is zijn ben bent was dat dit die er in op aan uit te van voor met om als bij naar door dan ook nog wel "
+                 "niet geen ik je jij mijn me we wij jouw hoe wat waar waarom wanneer wie welke kan kun kunnen moet moeten mag wil "
+                 "willen doe doen doet krijg krijgen maak heb heeft hebben ga gaat zie zien iets wordt worden werkt zit staat dus even "
+                 "graag zo alle alles the to how do what programma".split())
+
+
+def help_words(text):
+    """Losse woorden van een vraag of tekst: kleine letters, geen accenten of leestekens; 'px/m' en 'follow-me' blijven heel."""
+    s = text.lower().translate(_HELP_ACCENT).replace("px/m", "pxm").replace("follow-me", "followme").replace("follow me", "followme")
+    return re.findall(r"[a-z0-9]+(?:\+[a-z0-9]+)*", re.sub(r"['’`]", "", s))
+
+
+def help_stem(w):
+    """Woord zonder gewone Nederlandse uitgang: 'lenzen' en 'lens', 'gebieden' en 'gebied' komen op hetzelfde uit."""
+    for end in ("tjes", "jes", "tje", "je", "en", "s", "t", "e"):
+        if w.endswith(end) and len(w) - len(end) >= 3:
+            w = w[:-len(end)]
+            break
+    if len(w) > 3 and w[-1] == w[-2]:
+        w = w[:-1]
+    return w[:-1] + "s" if w.endswith("z") else w[:-1] + "f" if w.endswith("v") else w
+
+
+def _near(a, b):
+    """Een tikfout verschil (letter te veel, te weinig, anders of omgewisseld); alleen bij woorden vanaf 5 letters."""
+    if min(len(a), len(b)) < 5 or abs(len(a) - len(b)) > 1 or a == b:
+        return False
+    k = 0
+    while k < min(len(a), len(b)) and a[k] == b[k]:
+        k += 1
+    ra, rb = a[k:], b[k:]
+    return ra[1:] == rb[1:] or ra[1:] == rb or ra == rb[1:] or (ra[1::-1] == rb[:2] and ra[2:] == rb[2:])
+
+
+class HelpIndex:
+    """Zoeken in HELP zonder internet. find(vraag) -> ([(score, onderwerp)], zeker): zeker = False als het niet meer dan een gok
+    is. Weegt titel, zoekwoorden, vraag en tekst; een woord dat in veel onderwerpen staat telt minder."""
+    WEIGHT = (("title", 5.0), ("words", 4.0), ("ask", 2.5), ("raw", 1.0))
+
+    def __init__(self, topics=None):
+        self.topics = HELP if topics is None else topics
+        self.rows = []
+        count = {}
+        for t in self.topics:
+            row = {}
+            for part, w in self.WEIGHT:
+                for q in set(help_stem(x) for x in help_words(getattr(t, part)) if x not in _HELP_STOP):
+                    row[q] = max(row.get(q, 0.0), w)
+            self.rows.append(row)
+            for q in row:
+                count[q] = count.get(q, 0) + 1
+        self.rare = {q: 1.0 + math.log(len(self.topics) / float(n)) for q, n in count.items()}
+
+    def _hit(self, q, row):
+        """Hoe goed past woord q bij een onderwerp? (0 = niet)"""
+        w = row.get(q)
+        if w:
+            return w * self.rare[q]
+        best = 0.0
+        for k, w in row.items():
+            f = 0.0
+            if len(q) >= 4 and len(k) >= 4 and (k.startswith(q) or q.startswith(k)):
+                f = 0.7
+            elif min(len(q), len(k)) >= 5 and (q in k or k in q):
+                f = 0.5
+            elif _near(q, k):
+                f = 0.7
+            if f:
+                best = max(best, f * w * min(3.0, self.rare[k]))
+        return best
+
+    def find(self, question, n=6):
+        ws = []
+        for x in help_words(question):
+            if x not in _HELP_STOP and help_stem(x) not in ws:
+                ws.append(help_stem(x))
+        out = []
+        for t, row in zip(self.topics, self.rows):
+            hits = [self._hit(q, row) for q in ws]
+            known = sum(1 for h in hits if h > 0)
+            if known:
+                out.append((sum(hits) * (0.5 + 0.5 * known / len(ws)), known, t))
+        out.sort(key=lambda v: -v[0])
+        sure = bool(out) and out[0][0] >= 7.0 and out[0][1] * 2 >= len(ws)
+        return [(s, t) for s, _k, t in out[:n]], sure
+
+
+class HelpLog:
+    """Vragen aan Help, alleen op deze pc (v0.039): datum, versie, vraag, wat Help liet zien en of het hielp. Geen project- of
+    klantnamen: er komt alleen in wat iemand zelf typt. add(soort, vraag, onderwerpen)."""
+    MAX = 500
+
+    def __init__(self, path):
+        self.path = path
+
+    def add(self, kind, question, topics=()):
+        line = "%s  %s  %-14s %s  ->  %s\n" % (time.strftime("%Y-%m-%d %H:%M"), VERSION, kind, " ".join(question.split())[:200] or "-",
+                                             ", ".join(topics) or "niets")
+        try:
+            old = []
+            if os.path.isfile(self.path):
+                with open(self.path, "r", encoding="utf-8") as fh:
+                    old = fh.readlines()[-(self.MAX - 1):]
+            with open(self.path, "w", encoding="utf-8") as fh:
+                fh.writelines(old + [line])
+        except OSError:
+            pass
+
+
+# ---- helptekst in stukken: één keer ontleden, twee keer gebruiken (venster en PDF) ----
+def help_blocks(text):
+    """Tekst van een onderwerp -> [(soort, inhoud)]: kop, stap (nummer, tekst), punt, tabel ([[cel]]), tekst."""
+    out = []
+    para = []
+
+    def flush():
+        if para:
+            out.append(("tekst", " ".join(para)))
+            del para[:]
+    for line in text.split("\n") + [""]:
+        s = line.strip()
+        m = re.match(r"(\d+)\. (.*)", s)
+        if s.startswith("|"):
+            flush()
+            row = [c.strip() for c in s.strip("|").split("|")]
+            if out and out[-1][0] == "tabel":
+                out[-1][1].append(row)
+            else:
+                out.append(("tabel", [row]))
+            continue
+        if not s or s.startswith("# ") or s.startswith("- ") or m:
+            flush()
+        if s.startswith("# "):
+            out.append(("kop", s[2:]))
+        elif s.startswith("- "):
+            out.append(("punt", s[2:]))
+        elif m:
+            out.append(("stap", (m.group(1), m.group(2))))
+        elif s:
+            para.append(s)
+    return out
+
+
+def help_spans(text):
+    """'Klik op **Aanwijzen**.' -> [(tekst, vet)]"""
+    return [(p, k % 2 == 1) for k, p in enumerate(text.split("**")) if p]
+
+
+HELP_IMAGES = "handleiding.dat"          # zip met afbeeldingen (naam.png voor het venster, naam@2.png voor de PDF)
+
+
+def help_image(name):
+    """PNG uit handleiding.dat, of None als die er niet bij staat (dan is er gewoon geen plaatje)."""
+    try:
+        with zipfile.ZipFile(resource_path(HELP_IMAGES)) as z:
+            return z.read(name + ".png")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return None
+
+
+def png_info(data):
+    """(breedte, hoogte, kleursoort, palet of None, IDAT) van een PNG zonder interlace en met 8 bits per kanaal."""
+    w, h, bits, kind, _c, _f, inter = struct.unpack(">IIBBBBB", data[16:29])
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or bits != 8 or inter or kind not in (0, 2, 3):
+        raise ValueError("alleen gewone PNG (8 bits, zonder doorzichtigheid)")
+    pos, plte, idat = 8, None, []
+    while pos < len(data):
+        n, tag = struct.unpack(">I4s", data[pos:pos + 8])
+        if tag == b"PLTE":
+            plte = data[pos + 8:pos + 8 + n]
+        elif tag == b"IDAT":
+            idat.append(data[pos + 8:pos + 8 + n])
+        pos += 12 + n
+    return w, h, kind, plte, b"".join(idat)
+
+
+class ManualPdf:
+    """Handleiding als PDF: voorblad, inhoud en alle onderwerpen per hoofdstuk, uit dezelfde teksten als Help (v0.039)."""
+    W, H = 595.0, 842.0
+    X, TOP, BOTTOM = 62.0, 74.0, 782.0
+    SIZE = 10.0
+
+    def __init__(self):
+        self.pdf = PdfWriter()
+        self.y = 0.0
+        self.chapter = ""
+        self.where = {}                          # onderwerp -> paginanummer
+
+    def page(self):
+        self.pdf.new_page(self.W, self.H)
+        p = self.pdf
+        p.rect(0, 0, self.W, 4, fill=PDF_ACCENT)
+        p.text(self.X, 40, self.chapter, 9, False, PDF_MUTED)
+        p.line(self.X, 806, self.W - self.X, 806, PDF_LINE, 0.6)
+        p.text(self.X, 820, "%s  •  handleiding %s" % (APP_NAME, VERSION), 8, False, PDF_MUTED)
+        p.text(self.W - self.X, 820, "%d" % len(p.pages), 8, False, PDF_MUTED, "right")
+        self.y = self.TOP
+
+    def room(self, h):
+        if self.y + h > self.BOTTOM:
+            self.page()
+
+    def lines(self, text, width, size=None, bold=False):
+        """Tekst met vette woorden over regels verdelen -> [[(x, woord, vet)]]"""
+        size = size or self.SIZE
+        out, row, x = [], [], 0.0
+        gap = text_width(" ", size)
+        for part, b in help_spans(text):
+            b = b or bold
+            for k, w in enumerate(re.split(r"( +)", part)):
+                if not w:
+                    continue
+                if not w.strip():
+                    x += gap
+                    continue
+                n = text_width(w, size, b)
+                if row and x + n > width and not (k == 0 and row[-1][3] + row[-1][0] >= x - 0.01):
+                    out.append(row)
+                    row, x = [], 0.0
+                row.append((x if row else 0.0, w, b, n))
+                x = row[-1][0] + n
+        if row:
+            out.append(row)
+        return out
+
+    def put(self, rows, x, size=None, col=PDF_TEXT, lead=1.45):
+        size = size or self.SIZE
+        for row in rows:
+            for dx, w, b, _n in row:
+                self.pdf.text(x + dx, self.y + size, w, size, b, col)
+            self.y += size * lead
+
+    def para(self, text, indent=0.0, size=None, col=PDF_TEXT, mark=None, after=5.0):
+        width = self.W - 2 * self.X - indent
+        rows = self.lines(text, width, size)
+        s = size or self.SIZE
+        self.room(min(len(rows), 3) * s * 1.45)
+        for k, row in enumerate(rows):
+            self.room(s * 1.45)
+            if k == 0 and mark:
+                self.pdf.text(self.X + indent - 14, self.y + s, mark, s, mark != "•", PDF_ACCENT)
+            self.put([row], self.X + indent, size, col)
+        self.y += after
+
+    def table(self, rows):
+        full = self.W - 2 * self.X
+        n = max(len(r) for r in rows)
+        first = [max(text_width(r[k].replace("**", ""), 9.5, True) for r in rows if k < len(r)) + 16 for k in range(n - 1)]
+        cols = first + [full - sum(first)]
+        for k, r in enumerate(rows):
+            cells = [self.lines(c, w - 12, 9.5, k == 0) for c, w in zip(r, cols)]
+            h = max(len(c) for c in cells) * 9.5 * 1.4 + 7
+            self.room(h)
+            if k == 0:
+                self.pdf.rect(self.X, self.y, full, h, fill=PDF_ROW)
+            x, y0 = self.X, self.y
+            for c, w in zip(cells, cols):
+                self.y = y0 + 3
+                self.put(c, x + 6, 9.5, lead=1.4)
+                x += w
+            self.y = y0 + h
+            self.pdf.line(self.X, self.y, self.X + full, self.y, PDF_LINE, 0.5)
+        self.y += 9
+
+    def image(self, name, draw=True):
+        """Afbeelding plaatsen; draw=False: alleen hoeveel ruimte hij nodig heeft."""
+        data = help_image(name + "@2") or help_image(name)
+        if data is None:
+            return 0
+        w, h = png_info(data)[:2]
+        full = self.W - 2 * self.X
+        iw = min(full, w * 0.36)                 # 2x-beeld: 0,36 punt per pixel is scherp genoeg om te lezen
+        ih = iw * h / float(w)
+        if ih > 330:
+            iw, ih = iw * 330 / ih, 330
+        if not draw:
+            return ih + 14
+        self.room(ih + 14)
+        self.pdf.image(self.X, self.y, iw, ih, data)
+        self.pdf.rect(self.X, self.y, iw, ih, stroke=PDF_LINE, lw=0.6)
+        self.y += ih + 14
+        return ih + 14
+
+    def topic(self, t):
+        text = t.text
+        for sign, word in (("▼", "driehoek omlaag"), ("▲", "driehoek omhoog"), ("●", "•")):       # niet in het PDF-lettertype
+            text = text.replace(sign, word)
+        blocks = help_blocks(text)
+        self.room(120 + (self.image(t.img, False) if t.img else 0))      # titel en afbeelding blijven bij elkaar
+        self.where[t.key] = len(self.pdf.pages)
+        self.y += 6
+        self.para("**%s**" % t.title, size=15, after=1)
+        self.para(t.ask, col=PDF_MUTED, after=6)
+        if t.img:
+            self.image(t.img)
+        for kind, v in blocks:
+            if kind == "kop":
+                self.room(62)
+                self.y += 3
+                self.para("**%s**" % v, size=11, after=2)
+            elif kind == "stap":
+                self.para(v[1], 16, mark=v[0] + ".", after=2)
+            elif kind == "punt":
+                self.para(v, 16, mark="•", after=2)
+            elif kind == "tabel":
+                self.table(v)
+            else:
+                self.y += 2
+                self.para(v)
+        see = [HELP_BY_KEY[k].title for k in t.see]
+        if see:
+            self.y += 2
+            self.para("Zie ook: " + ", ".join(see), size=9, col=PDF_MUTED)
+        self.y += 12
+
+    def build(self):
+        chapters = [(c, [t for t in HELP if t.chapter == c]) for c in HELP_CHAPTERS]
+        p = self.pdf
+        p.new_page(self.W, self.H)
+        p.rect(0, 0, self.W, 6, fill=PDF_ACCENT)
+        _pdf_logo(p, self.X, 90, 72)
+        p.text(self.X, 250, "HANDLEIDING", 12, True, PDF_MUTED)
+        p.text(self.X, 286, APP_NAME, 30, True)
+        p.text(self.X, 308, "Follow-Me-camera's plannen: welke lens, welke plek, wat zie je", 11, False, PDF_MUTED)
+        p.line(self.X, 330, self.W - self.X, 330, PDF_LINE, 0.8)
+        p.text(self.X, 354, VERSION, 11, True)
+        p.text(self.X, 806, CREDIT, 9, False, PDF_MUTED)
+        self.chapter = "Inhoud"
+        self.page()
+        toc = len(p.pages) - 1
+        if self.TOP + 44 + sum(12.4 * len(ts) + 22 for _c, ts in chapters) > self.BOTTOM + 8:
+            self.page()                          # inhoud past niet op één bladzijde
+        for k, (c, ts) in enumerate(chapters):
+            self.chapter = c
+            self.page()
+            self.para("%d" % (k + 1), size=11, col=PDF_MUTED, after=0)
+            self.para("**%s**" % c, size=22, after=10)
+            for t in ts:
+                self.topic(t)
+        # inhoud: pas nu zijn de paginanummers bekend
+        y = self.TOP
+        p.cur = p.pages[toc]
+        p.text(self.X, y + 18, "Inhoud", 22, True)
+        y += 44
+        for k, (c, ts) in enumerate(chapters):
+            if y + 40 > self.BOTTOM and p.cur is p.pages[toc]:
+                p.cur = p.pages[toc + 1]
+                y = self.TOP + 12
+            p.text(self.X, y, "%d  %s" % (k + 1, c), 10.5, True)
+            y += 14
+            for t in ts:
+                p.text(self.X + 14, y, t.title, 9.5)
+                p.text(self.W - self.X, y, "%d" % self.where[t.key], 9.5, False, PDF_MUTED, "right")
+                y += 12.4
+            y += 8
+        p.cur = p.pages[-1]
+        return p
+
+    def save(self, path):
+        self.build().save(path, "%s – handleiding" % APP_NAME, CREDIT)
+
+
+class Spot:
+    """Laat een onderdeel een paar tellen oplichten: vier strookjes eromheen, zonder iets aan te klikken (v0.039)."""
+
+    def __init__(self, widgets, times=7):
+        self.bars = []
+        self.on = False
+        self.left = times
+        top = widgets[0].winfo_toplevel()
+        self.top = top
+        w = 3 if top.winfo_fpixels("1i") < 110 else 4
+        for wd in widgets:
+            x, y = wd.winfo_rootx() - top.winfo_rootx(), wd.winfo_rooty() - top.winfo_rooty()
+            b, h = wd.winfo_width(), wd.winfo_height()
+            for bx, by, bw, bh in ((x - w, y - w, b + 2 * w, w), (x - w, y + h, b + 2 * w, w), (x - w, y, w, h), (x + b, y, w, h)):
+                self.bars.append((tk.Frame(top, background=THEME["accent"]), bx, by, bw, bh))
+        self.step()
+
+    def step(self):
+        if self.left <= 0:
+            self.stop()
+            return
+        self.left -= 1
+        self.on = not self.on
+        for f, x, y, w, h in self.bars:
+            if self.on:
+                f.place(x=x, y=y, width=w, height=h)
+                f.lift()
+            else:
+                f.place_forget()
+        self.job = self.top.after(650 if self.on else 250, self.step)
+
+    def stop(self):
+        for f, *_xy in self.bars:
+            try:
+                f.destroy()
+            except tk.TclError:
+                pass
+        self.bars = []
+        self.left = 0
+
+
+class HelpWindow:
+    """Help (v0.039): vraag typen, onderwerp lezen, 'Breng me erheen'. Blijft open terwijl je doorwerkt. show(sleutel),
+    search(vraag)."""
+
+    def __init__(self, app):
+        self.app = app
+        self.index = HelpIndex()
+        self.topic = None
+        self.back = []
+        self.question = ""
+        self._imgs = []
+        S = app.S
+        win = self.win = tk.Toplevel(app.root)
+        app.clicks.watch(win)
+        win._help = "help"
+        win.title("Help – %s" % APP_NAME)
+        app._themed(win, background="bg")
+        win.transient(app.root)
+        set_window_icon(win)
+        r = app.root
+        w, h = min(S(700), r.winfo_screenwidth() - 80), min(S(640), r.winfo_screenheight() - 140)
+        win.minsize(S(560), S(380))
+        win.geometry("%dx%d+%d+%d" % (w, h, r.winfo_rootx() + max(0, (r.winfo_width() - w) // 2),
+                                      r.winfo_rooty() + max(0, (r.winfo_height() - h) // 3)))
+        outer, inner = app._card(win)
+        outer.pack(fill="both", expand=True, padx=S(10), pady=S(10))
+        top = ttk.Frame(inner, style="Inner.TFrame")
+        top.pack(fill="x")
+        self.var = tk.StringVar(master=win)
+        ttk.Label(top, text="Stel je vraag", style="Muted.TLabel").pack(side="left", padx=(0, S(8)))
+        self.entry = ttk.Entry(top, textvariable=self.var, font=(FONT_FAMILY, 11))
+        self.entry.pack(side="left", fill="x", expand=True)
+        ttk.Button(top, text="Zoek", style="Accent.TButton", width=0, command=self.ask).pack(side="left", padx=(S(6), 0))
+        self.entry.bind("<Return>", lambda e: (self.ask(), "break")[1])
+        self.entry.bind("<KeyRelease>", lambda e: self._typing() if e.keysym not in NAV_KEYS and e.keysym != "Escape" else None)
+        foot = ttk.Frame(inner, style="Inner.TFrame")
+        foot.pack(side="bottom", fill="x", pady=(S(8), 0))
+        self.btn_pick = ttk.Button(foot, text="Uitleg bij een knop", style="Soft.TButton", width=0, command=app.help_pick)
+        self.btn_pick.pack(side="left")
+        self.btn_pdf = ttk.Button(foot, text="Handleiding als PDF", style="Soft.TButton", width=0, command=app.save_manual)
+        self.btn_pdf.pack(side="left", padx=(S(6), 0))
+        self.btn_report = ttk.Button(foot, text="Probleem of idee melden", style="Soft.TButton", width=0, command=app.show_report)
+        self.btn_report.pack(side="right")
+        body = ttk.Frame(inner, style="Inner.TFrame")
+        body.pack(fill="both", expand=True, pady=(S(8), 0))
+        left = ttk.Frame(body, style="Inner.TFrame", width=S(210))
+        left.pack(side="left", fill="y")
+        left.pack_propagate(False)
+        self.tree = ttk.Treeview(left, show="tree", selectmode="browse")
+        sb = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self._picked)
+        self.tree.tag_configure("kop", foreground=COL_MUTED)
+        right = ttk.Frame(body, style="Inner.TFrame")
+        right.pack(side="left", fill="both", expand=True, padx=(S(10), 0))
+        act = self.act = ttk.Frame(right, style="Inner.TFrame")
+        act.pack(side="bottom", fill="x", pady=(S(6), 0))
+        self.btn_go = ttk.Button(act, text="Breng me erheen", style="Accent.TButton", width=0, command=self.go)
+        self.btn_no = ttk.Button(act, text="Dit hielp niet", style="Soft.TButton", width=0, command=self.no_help)
+        self.btn_no.pack(side="right")
+        self.btn_back = ttk.Button(act, text="Terug", style="Soft.TButton", width=0, command=self.go_back)
+        self.lbl = ttk.Label(act, text="", style="Muted.TLabel")
+        self.lbl.pack(side="left")
+        tsb = ttk.Scrollbar(right, orient="vertical")
+        self.txt = app._themed(tk.Text(right, wrap="word", relief="flat", borderwidth=0, highlightthickness=0, padx=S(6), pady=S(4),
+                                       cursor="arrow", font=(FONT_FAMILY, 10), yscrollcommand=tsb.set, spacing2=S(3)),
+                               background="card", foreground="text", selectbackground="sel", selectforeground="text")
+        tsb.configure(command=self.txt.yview)
+        tsb.pack(side="right", fill="y")
+        self.txt.pack(side="left", fill="both", expand=True)
+        win.bind("<Escape>", lambda e: self.close())
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        win.after(50, lambda: set_titlebar(win))
+        self.contents()
+        self.style()
+
+    def close(self):
+        self.app.help_pick(False)
+        self.win.destroy()
+
+    def alive(self):
+        return bool(self.win.winfo_exists())
+
+    def style(self):
+        """Opmaak van de tekst (opnieuw na wisselen van thema)."""
+        t, S = self.txt, self.app.S
+        t.tag_configure("titel", font=(FONT_HEAD, 16), spacing3=S(2))
+        t.tag_configure("vraag", foreground=COL_MUTED, spacing3=S(10))
+        t.tag_configure("kop", font=(FONT_HEAD, 11), spacing1=S(10), spacing3=S(3))
+        t.tag_configure("tekst", spacing3=S(7))
+        t.tag_configure("lijst", lmargin1=S(4), lmargin2=S(22), tabs=(S(22),), spacing3=S(4))
+        t.tag_configure("vet", font=(FONT_HEAD, 10), foreground=COL_TEXT)
+        t.tag_configure("nr", foreground=THEME["accent"])
+        t.tag_configure("link", foreground=THEME["accent"], underline=True)
+        t.tag_configure("grijs", foreground=COL_MUTED)
+        t.tag_bind("link", "<Enter>", lambda e: t.configure(cursor="hand2"))
+        t.tag_bind("link", "<Leave>", lambda e: t.configure(cursor="arrow"))
+        self.tree.tag_configure("kop", foreground=COL_MUTED)
+        if self.topic is not None:
+            self.render()
+
+    # ---- lijst links ----
+    def contents(self):
+        """Alle onderwerpen per hoofdstuk."""
+        tv = self.tree
+        tv.delete(*tv.get_children())
+        for c in HELP_CHAPTERS:
+            tv.insert("", "end", iid="h:" + c, text=c, open=True, tags=("kop",))
+            for t in HELP:
+                if t.chapter == c:
+                    tv.insert("h:" + c, "end", iid=t.key, text=t.title)
+        self._mark()
+
+    def results(self, found):
+        tv = self.tree
+        tv.delete(*tv.get_children())
+        for t in found:
+            tv.insert("", "end", iid=t.key, text=t.title)
+        tv.insert("", "end", iid="h:alles", text="Alle onderwerpen…", tags=("kop",))
+        self._mark()
+
+    def _mark(self):
+        if self.topic is not None and self.tree.exists(self.topic.key):
+            if self.tree.selection() != (self.topic.key,):
+                self.tree.selection_set(self.topic.key)
+            self.tree.see(self.topic.key)
+
+    def _picked(self, _ev=None):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        if sel[0] == "h:alles":
+            self.var.set("")
+            self.question = ""
+            self.contents()
+        elif sel[0] in HELP_BY_KEY and (self.topic is None or sel[0] != self.topic.key):
+            self.show(sel[0])
+
+    # ---- vraag ----
+    def _typing(self):
+        """Tijdens het typen alvast de lijst bijwerken; het log en het onderwerp pas bij Enter."""
+        q = self.var.get().strip()
+        if len(q) < 3:
+            if len(self.tree.get_children()) != len(HELP_CHAPTERS):
+                self.contents()
+            return
+        found = self.index.find(q)[0]
+        if found:
+            self.results([t for _s, t in found])
+
+    def ask(self):
+        q = self.var.get().strip()
+        if q:
+            self.search(q)
+
+    def search(self, q):
+        self.var.set(q)
+        self.question = q
+        found, sure = self.index.find(q)
+        found = [t for _s, t in found] if sure else [t for _s, t in found][:3]
+        self.app.help_log.add("vraag" if sure else "geen antwoord", q, [t.key for t in found[:3]])
+        if sure:
+            self.results(found)
+            self.show(found[0].key)
+        else:
+            self.no_answer(q, found)
+        return found, sure
+
+    def no_answer(self, q, near):
+        """Eerlijk: geen precies antwoord. Wel de onderwerpen die er het dichtst bij liggen."""
+        self.topic = None
+        self.results(near)
+        t = self.begin()
+        t.insert("end", "Hier heb ik geen precies antwoord op\n", "titel")
+        t.insert("end", "“%s”\n" % q, "vraag")
+        if near:
+            t.insert("end", "Deze onderwerpen liggen er het dichtst bij:\n", "tekst")
+            for n in near:
+                t.insert("end", "•\t", ("lijst", "nr"))
+                self.link(n.key, n.title, ("lijst",))
+                t.insert("end", "  %s\n" % n.ask, ("lijst", "grijs"))
+        else:
+            t.insert("end", "Probeer het met andere woorden, of kijk links bij alle onderwerpen.\n", "tekst")
+        t.insert("end", "Je vraag staat in een lijstje op deze pc. Met Probleem of idee melden kun je dat doorgeven, dan komt er een "
+                        "antwoord bij.\n", ("tekst", "grijs"))
+        t.configure(state="disabled")
+        self.buttons(False)
+
+    def no_help(self):
+        self.app.help_log.add("hielp niet", self.question, [self.topic.key] if self.topic is not None else [])
+        self.btn_no.state(["disabled"])
+        self.lbl.configure(text="Genoteerd op deze pc.")
+
+    # ---- onderwerp ----
+    def show(self, key, remember=True):
+        t = HELP_BY_KEY[key]
+        if remember and self.topic is not None and self.topic is not t:
+            self.back.append(self.topic.key)
+            del self.back[:-30]
+        self.topic = t
+        self.render()
+        self._mark()
+
+    def go_back(self):
+        if self.back:
+            self.show(self.back.pop(), False)
+
+    def begin(self):
+        t = self.txt
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        self._imgs = []
+        for tag in [q for q in t.tag_names() if str(q).startswith(("naar:", "tab:"))]:
+            t.tag_delete(tag)
+        self.lbl.configure(text="")
+        self.btn_no.state(["!disabled"])
+        return t
+
+    def buttons(self, go):
+        self.btn_go.pack_forget()
+        self.btn_back.pack_forget()
+        if go:
+            self.btn_go.pack(side="left", padx=(0, self.app.S(8)), before=self.lbl)
+        if self.back:
+            self.btn_back.pack(side="left", padx=(0, self.app.S(8)), before=self.lbl)
+
+    def link(self, key, text, tags=()):
+        tag = "naar:" + key
+        self.txt.insert("end", text, tags + ("link", tag))
+        self.txt.tag_bind(tag, "<Button-1>", lambda e: self.show(key))
+
+    def spans(self, text, tags):
+        for p, b in help_spans(text):
+            self.txt.insert("end", p, tags + (("vet",) if b else ()))
+
+    def render(self):
+        top = self.topic
+        t = self.begin()
+        t.insert("end", top.title + "\n", "titel")
+        t.insert("end", top.ask + "\n", "vraag")
+        data = help_image(top.img) if top.img else None
+        if data is not None:
+            img = tk.PhotoImage(master=self.win, data=data)
+            self._imgs.append(img)
+            t.image_create("end", image=img)
+            t.insert("end", "\n", "tekst")
+            t.insert("end", "\n", "grijs")
+        for n, (kind, v) in enumerate(help_blocks(top.text)):
+            if kind == "tabel":
+                self.table(n, v)
+                continue
+            tags = ("lijst",) if kind in ("stap", "punt") else (kind,)
+            if kind == "stap":
+                t.insert("end", v[0] + ".\t", tags + ("nr",))
+                v = v[1]
+            elif kind == "punt":
+                t.insert("end", "•\t", tags + ("nr",))
+            self.spans(v, tags)
+            t.insert("end", "\n", tags)
+        if top.see:
+            t.insert("end", "Zie ook:  ", ("kop", "grijs"))
+            for k, key in enumerate(top.see):
+                if k:
+                    t.insert("end", "   ")
+                self.link(key, HELP_BY_KEY[key].title)
+            t.insert("end", "\n")
+        t.configure(state="disabled")
+        t.yview_moveto(0)
+        self.buttons(top.go is not None)
+
+    def table(self, n, rows):
+        """Kolommen op tabs; een lange laatste kolom loopt netjes door onder zichzelf."""
+        S = self.app.S
+        fb, fn = tkfont.Font(root=self.win, font=(FONT_HEAD, 10)), tkfont.Font(root=self.win, font=(FONT_FAMILY, 10))
+        x, tabs = 0, []
+        for k in range(max(len(r) for r in rows) - 1):
+            x += max(max(fb.measure(r[k]) if i == 0 else fn.measure(r[k]) for i, r in enumerate(rows)), S(40)) + S(16)
+            tabs.append(x)
+        tag = "tab:%d" % n
+        self.txt.tag_configure(tag, tabs=tuple(tabs), lmargin2=tabs[-1] if tabs else 0, spacing1=S(1), spacing3=S(4))
+        for i, r in enumerate(rows):
+            for k, c in enumerate(r):
+                if k:
+                    self.txt.insert("end", "\t", tag)
+                if i == 0:
+                    self.txt.insert("end", c, (tag, "vet"))
+                else:
+                    self.spans(c, (tag,))
+            self.txt.insert("end", "\n", tag)
+        self.txt.insert("end", "\n", "grijs")
+
+    def go(self):
+        if self.topic is not None and self.topic.go:
+            self.app.guide_to(self.topic.go)
+
+
+class Wizard:
+    """Nieuwe studie in 5 stappen (v0.039): klein venster dat meeloopt. Zet zelf een vinkje als een stap klaar is, geeft geen
+    oordeel en houdt niets tegen."""
+    STEPS = [("dxf", "Open je tekening", "Kies de DXF uit SCAD, met het podium erin.", "dxf"),
+             ("podium", "Wijs je podium aan", "Klik aan wat de camera moet volgen en kies Volgen.", "aanwijzen"),
+             ("camera", "Hang je camera op", "Zet hem op de tekening, vul de hoogte in en richt hem op het podium.", "plaatsen"),
+             ("lens", "Kies je lens", "Vergelijk alle lenzen en kijk hoeveel je mist.", "lenzen"),
+             ("pdf", "Maak de PDF", "Met de waarden voor in Follow-Me.", "pdf")]
+
+    def __init__(self, app):
+        self.app = app
+        self.k = 0
+        self.seen = set()                        # stappen die klaar zijn
+        self.lens0 = None                        # lens bij het begin van stap 4
+        self.pdf0 = app._pdf_made                # een PDF van een vorige studie telt niet
+        self._sig = None
+        S = app.S
+        win = self.win = tk.Toplevel(app.root)
+        app.clicks.watch(win)
+        win._help = "start"
+        win.title("Nieuwe studie – %s" % APP_NAME)
+        app._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(app.root)
+        set_window_icon(win)
+        outer, inner = app._card(win)
+        outer.pack(fill="both", expand=True, padx=S(10), pady=S(10))
+        ttk.Label(inner, text="Nieuwe studie in 5 stappen", style="Head.TLabel").pack(anchor="w")
+        self.rows = []
+        for n, (_key, title, text, _go) in enumerate(self.STEPS):
+            row = ttk.Frame(inner, style="Inner.TFrame")
+            row.pack(fill="x", pady=(S(8), 0))
+            nr = ttk.Label(row, text=str(n + 1), style="Value.TLabel", width=3)
+            nr.pack(side="left", anchor="n")
+            col = ttk.Frame(row, style="Inner.TFrame")
+            col.pack(side="left", fill="x", expand=True)
+            head = ttk.Label(col, text=title, style="Card.TLabel")
+            head.pack(anchor="w")
+            more = ttk.Label(col, text=text, style="Muted.TLabel", wraplength=S(270), justify="left")
+            self.rows.append((nr, head, more, col))
+        self.box = ttk.Frame(self.rows[0][3], style="Inner.TFrame")
+        self.btn_yes = ttk.Button(inner, text="Ja, dit is mijn podium", style="Accent.TButton", width=0, command=app.banner_yes)
+        self.lbl_guess = ttk.Label(inner, text="", style="Card.TLabel", wraplength=S(270), justify="left")
+        self.btn_go = ttk.Button(inner, text="Breng me erheen", style="Soft.TButton", width=0, command=self.go)
+        self.btn_info = ttk.Button(inner, text="Uitleg", style="Soft.TButton", width=0,
+                                   command=lambda: app.show_help(self.STEPS[self.k][0]))
+        ttk.Label(inner, text="", width=46, style="Card.TLabel").pack()          # vaste breedte
+        bar = ttk.Frame(inner, style="Inner.TFrame")
+        bar.pack(side="bottom", fill="x", pady=(S(6), 0))
+        self.btn_back = ttk.Button(bar, text="Terug", style="Soft.TButton", width=0, command=lambda: self.step(-1))
+        self.btn_back.pack(side="left")
+        self.btn_next = ttk.Button(bar, text="Overslaan", style="Soft.TButton", width=0, command=lambda: self.step(1))
+        self.btn_next.pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        win.after(50, lambda: set_titlebar(win))
+        self.refresh()
+        win.update_idletasks()
+        r = app.root
+        box = app.list_panel                     # over de lijst: de knoppen erboven en eronder en de tekening blijven vrij
+        win.geometry("+%d+%d" % (box.winfo_rootx(), min(box.winfo_rooty() + S(110), r.winfo_rooty() + r.winfo_height() - S(420))))
+        self._job = app.root.after(300, self.tick)
+
+    def alive(self):
+        return bool(self.win.winfo_exists())
+
+    def close(self):
+        app = self.app
+        if self._job is not None:
+            app.root.after_cancel(self._job)
+            self._job = None
+        self.win.destroy()
+        app.wizard = None
+        if app.guess:                            # de vraag over het podium stond nog open: dan toch de balk
+            app.show_banner(app.guess)
+
+    def ready(self, key):
+        """Is deze stap klaar?"""
+        a = self.app
+        if key == "dxf":
+            return a.stage is not None and not a._loading
+        if a.stage is None:
+            return False
+        if key == "podium":
+            return bool(a.floor_layers or a.floor_blocks or a.zones)
+        if key == "camera":
+            hang = lambda d: [round(d.get(k) or 0.0, 3) for k in ("x", "y", "z", "pan", "tilt", "roll")]
+            return bool(a.cameras) and (len(a.cameras) > 1 or a._first_cam is None or
+                                        hang(a.cameras[0].to_dict()) != hang(a._first_cam))
+        if key == "lens":
+            return bool(a.cameras) and self.lens0 is not None and (a._lens_seen > self.lens0[0] or a.cameras[0].lens != self.lens0[1])
+        return a._pdf_made > self.pdf0
+
+    def tick(self):
+        self._job = None
+        if not self.alive():
+            return
+        self.refresh()
+        self._job = self.app.root.after(400, self.tick)
+
+    def step(self, d):
+        if d > 0 and self.k == len(self.STEPS) - 1:
+            self.close()
+            return
+        self.k = max(0, min(len(self.STEPS) - 1, self.k + d))
+        self.refresh()
+
+    def refresh(self):
+        a, S = self.app, self.app.S
+        key = self.STEPS[self.k][0]
+        if key == "lens" and self.lens0 is None and a.cameras:
+            self.lens0 = (a._lens_seen, a.cameras[0].lens)
+        for q, *_r in self.STEPS:
+            if q not in self.seen and self.ready(q):
+                self.seen.add(q)
+        guess = key == "podium" and bool(a.guess) and key not in self.seen
+        sig = (self.k, tuple(sorted(self.seen)), guess, a._loading, THEME_KEY[0])
+        if sig == self._sig:
+            return
+        self._sig = sig
+        for n, (nr, head, more, _col) in enumerate(self.rows):
+            nr.configure(text="✓" if self.STEPS[n][0] in self.seen else str(n + 1))
+            head.configure(style="Value.TLabel" if n == self.k else "Muted.TLabel")
+            if n == self.k:
+                more.pack(anchor="w")
+            else:
+                more.pack_forget()
+        for w in (self.btn_yes, self.lbl_guess, self.btn_go, self.btn_info, self.box):
+            w.pack_forget()
+        col = self.rows[self.k][3]
+        if guess:
+            nm = ", ".join(a.world_name(t) for t in a.guess[:2]) + (" en meer" if len(a.guess) > 2 else "")
+            self.lbl_guess.configure(text="Blauw omrand in de tekening: %s. Is dat het?" % nm)
+            self.lbl_guess.pack(in_=col, anchor="w", pady=(S(4), 0))
+            self.btn_yes.pack(in_=col, anchor="w", pady=(S(4), 0))
+            for w in (self.lbl_guess, self.btn_yes):
+                w.lift()
+        self.btn_go.configure(text="Zelf aanwijzen" if key == "podium" else "Breng me erheen")
+        self.btn_go.pack(in_=col, side="left", pady=(S(6), 0))
+        self.btn_info.pack(in_=col, side="left", padx=(S(6), 0), pady=(S(6), 0))
+        for w in (self.btn_go, self.btn_info):
+            w.lift()
+        self.btn_back.state(["!disabled"] if self.k else ["disabled"])
+        done = key in self.seen
+        last = self.k == len(self.STEPS) - 1
+        self.btn_next.configure(text=("Klaar" if last else "Volgende") if done else ("Sluiten" if last else "Overslaan"),
+                                style="Accent.TButton" if done else "Soft.TButton")
+
+    def go(self):
+        key, _t, _x, go = self.STEPS[self.k]
+        if key == "podium" and self.app.stage is not None:
+            self.app.banner_self()
+            self.app.guide_to("aanwijzen")
+        else:
+            self.app.guide_to(go)
+
+
+# ---- probleem of idee melden (v0.039) ----
+def scrub(text):
+    """Logtekst zonder namen: paden worden alleen de bestandssoort (eigen programmabestanden houden hun naam), de gebruikersnaam
+    en projectnaam gaan eruit."""
+    def path(m):
+        base = re.split(r"[\\/]", m.group(0).rstrip("\\/"))[-1]
+        ext = os.path.splitext(base)[1].lower()
+        return base if ext in (".py", ".exe", ".dll", ".pyd") else "<bestand>" + ext if 1 < len(ext) <= 7 else "<map>"
+    text = re.sub(r"(?:[A-Za-z]:|\\\\[^\\/\s'\"]+)[\\/][^'\"\r\n:*?<>|]*", path, text)
+    text = re.sub(r"(?<![\w<.])/(?:home|Users|root|tmp|mnt)/[^'\"\r\n:*?<>|]*", path, text)
+    text = re.sub(r"(project ')[^'\r\n]*'", r"\1<naam>'", text)
+    text = re.sub(r"\b((?:T?Label|T?Entry|Text|Treeview|TCombobox) )'[^\r\n]*?'(?=\s{2,}|\s*$)", r"\1'<tekst>'", text, flags=re.M)
+    me = os.path.basename(os.path.expanduser("~"))
+    if len(me) >= 3:
+        text = re.sub(r"\b%s\b" % re.escape(me), "<gebruiker>", text, flags=re.I)
+    return text
+
+
+def desktop_dir():
+    """Bureaublad van deze gebruiker, anders de thuismap."""
+    if sys.platform.startswith("win") and ctypes is not None:
+        try:
+            buf = ctypes.create_unicode_buffer(300)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 16, None, 0, buf) == 0 and buf.value:      # 16 = CSIDL_DESKTOPDIRECTORY
+                return buf.value
+        except (AttributeError, OSError):
+            pass
+    home = os.path.expanduser("~")
+    return next((p for p in (os.path.join(home, "Desktop"), home) if os.path.isdir(p)), home)
+
+
+REPORT_LOGS = [("crash.log", "Crashlog"), ("perf.log", "Snelheidsmeting"), ("help.log", "Vragen aan Help")]
+REPORT_MAX = 300000         # tekens per log, het nieuwste deel
+
+
+def make_report(folder, text, about, logs, project=None, now=None):
+    """Zip met de melding -> pad. logs = [(naam, pad)]; project = projectgegevens (dict) of None."""
+    now = datetime.datetime.now() if now is None else now
+    path = os.path.join(folder, "Melding FollowMe Lens Study %s.zip" % now.strftime("%Y-%m-%d %H%M%S"))
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("melding.txt", "%s\n\n%s\n" % (text.strip(), about))
+        for name, src in logs:
+            try:
+                with open(src, "r", encoding="utf-8", errors="replace") as fh:
+                    log = fh.read()[-REPORT_MAX:]
+            except OSError:
+                continue
+            if log.strip():
+                z.writestr(name, scrub(log))
+        if project is not None:
+            d = dict(project)
+            d["dxf"] = re.split(r"[\\/]", d.get("dxf") or "")[-1]            # alleen de bestandsnaam, geen mappen
+            z.writestr("project" + PROJECT_EXT, json.dumps(d, indent=2, ensure_ascii=False))
+    return path
+
+
 class LensCompare:
     """Venster Lenzen vergelijken. Rekent de lenzen één voor één (het venster blijft vlot), daarna de zichtlijn voor de
     breedste lens: dan kloppen de obstakels voor alle lenzen. De richting van de camera verandert nooit."""
@@ -10642,6 +12025,8 @@ class LensCompare:
         app.clicks.watch(win)
         win._compare = self
         win.title("Lenzen vergelijken – %s" % APP_NAME)
+        win._help = "lens"
+        app._lens_seen += 1
         app._themed(win, background="bg")
         win.resizable(False, False)
         win.transient(app.root)
@@ -10880,6 +12265,17 @@ class App:
         for key in ("quality", "overlap_min"):         # tot v0.032 instelbaar per pc; nu geijkt, eigen grenzen per project
             self.settings.pop(key, None)
         FM_ORIGIN[0] = valid_origin(None)
+        self.help_win = None                           # Help, wizard en melden (v0.039)
+        self.wizard = None
+        self.help_log = HelpLog(os.path.join(app_data_dir(), "help.log"))
+        self.report_dir = None                         # None = bureaublad
+        self._report_win = None
+        self._help_picking = False
+        self._spot = None
+        self._asking = False
+        self._asked = set()
+        self._lens_seen = 0                            # zo vaak is Lenzen vergelijken geopend
+        self._pdf_made = 0
         self._first_cam = None                         # de camera die een nieuw project vanzelf krijgt
         self._quality_shown = DEFAULT_THRESHOLDS       # grenzen waarmee legenda en heatmap het laatst getekend zijn
         self.own_quality = None                        # eigen grenzen van dit project (Goed, Matig) of None = de ijking
@@ -10982,6 +12378,7 @@ class App:
         self._heat_img = None
         self._heat_sig = None
         self._val_rows = []
+        self._start_btns = None          # knoppen op het lege beginscherm
         root.title("%s %s" % (APP_NAME, VERSION))
         set_window_icon(root)
         self.ui = ui_scale(root)
@@ -10990,6 +12387,7 @@ class App:
         pick_fonts(root)
         setup_style(root, self.ui)
         self._build_ui()
+        self._help_marks()
         self._wire_left_scroll()
         self._wire_left_scroll(self.list_panel)       # ook het lijstpaneel: keuzelijsten wisselen niet door scrollen
         root.after(50, lambda: set_titlebar(root))
@@ -11058,6 +12456,7 @@ class App:
             b.pack(side=side, padx=padx)
             self.menu_btns[key] = b
             return b
+        self.btn_help = mbtn("help", "Help", "help", self.show_help)         # helemaal rechts: daar zoekt iedereen hem (v0.039)
         mbtn("settings", "Instellingen", "settings", self.show_settings)     # Updates zit in Instellingen (v0.027.2)
         self.btn_pdf = mbtn("pdf", "PDF exporteren", "pdf", self.export_pdf, padx=(2, S(24)))
         self.btn_save = mbtn("save", "Project opslaan", "save", self.save_project)
@@ -11331,6 +12730,8 @@ class App:
         root.bind("<Control-p>", lambda e: self.export_pdf())
         root.bind("<Control-n>", lambda e: self.add_camera() if self.stage is not None else None)
         root.bind("<F5>", lambda e: self.fit_view())
+        self.clicks.on_help = self.key_help
+        root.bind("<F1>", self.key_help)
         root.bind("<KeyPress-a>", self._pick_key, add="+")
         root.bind("<Control-z>", self._key_undo)                # v0.031: ongedaan maken / opnieuw
         root.bind("<Control-Z>", self._key_redo)                # Ctrl+Shift+Z
@@ -11436,8 +12837,9 @@ class App:
         bf3 = ttk.Frame(pr, style="Inner.TFrame")
         bf3.grid(row=8, column=0, columnspan=6, sticky="ew", pady=(6, 0))
         self.var_flip = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bf3, text="Ondersteboven", variable=self.var_flip, style="Card.TCheckbutton",
-                        command=self.apply_props).pack(side="left")
+        self.chk_flip = ttk.Checkbutton(bf3, text="Ondersteboven", variable=self.var_flip, style="Card.TCheckbutton",
+                                        command=self.apply_props)
+        self.chk_flip.pack(side="left")
         self.btn_fm = ttk.Button(bf3, text="Uit Follow-Me…", style="Soft.TButton", command=self.show_fm_import)
         self.btn_fm.pack(side="right")
         bf4 = ttk.Frame(pr, style="Inner.TFrame")
@@ -11508,10 +12910,7 @@ class App:
         self._set_enabled(False)
 
     def show_view_help(self):
-        messagebox.showinfo("Camerabeeld", "Punten = speelvlak op doelhoogte, gekleurd naar beeldkwaliteit.\n"
-                                           "Grijs vlak = obstakel, donkere punten = zicht geblokkeerd.\n"
-                                           "Poppetjes = personen (tabblad Personen) met hun lengte in pixels.",
-                            parent=self.root)
+        self.show_help("camerabeeld")
 
     def _widget_tip(self, widget, show, box=None):
         """Tooltip (tekst in widget._tip_text) onder een knop, of onder een regel (box = x, y, b, h) in een lijst."""
@@ -11673,6 +13072,8 @@ class App:
         self._paint_icons()
         self._rail_marks()
         self._draw_angle_scale()
+        if self.help_win is not None and self.help_win.alive():
+            self.help_win.style()
         for w in [self.root] + [c for c in self.root.winfo_children() if isinstance(c, tk.Toplevel)]:
             set_titlebar(w)
         self._lines = None
@@ -11806,6 +13207,308 @@ class App:
         if self.left_sb.winfo_ismapped():
             self.left_canvas.yview_scroll(step, "units")
 
+    # ------------------------------------------------------------- Help (v0.039)
+    def show_help(self, key=None):
+        """Help openen, bij een onderwerp of bij het begin."""
+        if self.help_win is None or not self.help_win.alive():
+            self.help_win = HelpWindow(self)
+            self.help_win.show(key or "start")
+        elif key:
+            self.help_win.show(key)
+        self.help_win.win.lift()
+        if key is None:
+            self.help_win.entry.focus_set()
+        return self.help_win
+
+    def _help_marks(self):
+        """Welk onderwerp hoort bij welk onderdeel? Een knop zonder eigen onderwerp neemt dat van het vak waar hij in zit."""
+        page = [self.nb_left.nametowidget(t) for t in self.nb_left.tabs()]
+        vals = [self.nb_vals.nametowidget(t) for t in self.nb_vals.tabs()]
+        num = self.num_entries
+        for key, ws in (("camera", [page[0], self.rail_btns[0], vals[0], self.btn_place, self.btn_aim, num["x"], num["pan"]]),
+                        ("ta", [page[1], self.rail_btns[1], self.lbl_cam_ta]),
+                        ("persoon", [page[2], self.rail_btns[2], self.persons.props]),
+                        ("gegevens", [page[3], self.rail_btns[3]]),
+                        ("dxf", [self.btn_dxf]), ("project", [self.btn_openp, self.btn_save]), ("pdf", [self.btn_pdf]),
+                        ("undo", [self.btn_undo, self.btn_redo]), ("instellingen", [self.menu_btns["settings"]]),
+                        ("help", [self.btn_help]), ("multicam", [self.chk_multicam]), ("overlap", [vals[2]]), ("followme", [self.btn_show, self.btn_fm]),
+                        ("podium", [self.btn_pick, self.banner, self.part_props.frame]), ("tekenen", [self.btn_draw, self.areas.props]),
+                        ("obstakel", [self.blocks.props]), ("lagen", [self.fold_head, self.fold_body, self.lbl_world_solid]),
+                        ("doelhoogte", [self.ent_target, self.cmb_res]), ("grenzen", [self.chk_own, self.fr_own]), ("eenheid", [self.cmb_unit]),
+                        ("aanzicht", [self.cmb_view, self.btn_one, self.chk_opdots]), ("context", [self.btn_eye]), ("zoomen", [self.btn_fit, self.canvas]),
+                        ("pxm", [self.cmb_heat, self.legend]), ("camerabeeld", [self.view, self.lbl_view.master]), ("lens", [self.btn_lenses, self.cmb_lens]),
+                        ("ondersteboven", [self.chk_flip]), ("waarden", [vals[1]]), ("blokkeert", [self.occ_bar]), ("toetsen", [self.keys_bar]),
+                        ("hoogte", [self.areas.height.entry, self.part_props.height.entry])):
+            for w in ws:
+                w._help = key
+
+    @staticmethod
+    def help_topic(w):
+        """Onderwerp bij een onderdeel van het scherm: van zichzelf of van het vak eromheen, anders None."""
+        while w is not None:
+            key = getattr(w, "_help", None)
+            if key:
+                return key
+            w = w.master
+        return None
+
+    def key_help(self, _ev=None):
+        """F1: uitleg bij wat onder de muis zit; op een lege plek gewoon Help."""
+        if self._help_picking:
+            self.help_pick(False)
+        w = None
+        try:
+            w = self.root.winfo_containing(*self.root.winfo_pointerxy())
+        except (KeyError, tk.TclError):
+            pass
+        inside = self.help_win is not None and self.help_win.alive() and w is not None and w.winfo_toplevel() is self.help_win.win
+        key = None if w is None or w is self.canvas or inside else self.help_topic(w)
+        if key:
+            self.help_log.add("F1", self.clicks.describe(w) if isinstance(w, (ttk.Button, ttk.Checkbutton)) else "-", [key])
+        self.show_help(key)
+        return "break"
+
+    def help_pick(self, on=None):
+        """'Uitleg bij een knop': de volgende klik in het programma opent de uitleg en doet verder niets."""
+        on = not self._help_picking if on is None else on
+        if on == self._help_picking:
+            return
+        self._help_picking = on
+        skip = self.help_win.win if self.help_win is not None and self.help_win.alive() else None
+        tag = "HelpWijzer"
+
+        def walk(w):
+            if w is skip:
+                return
+            yield w
+            for c in w.winfo_children():
+                yield from walk(c)
+        for w in walk(self.root):
+            tags = [t for t in w.bindtags() if t != tag]
+            w.bindtags(([tag] if on else []) + tags)
+        if on:
+            self.root.bind_class(tag, "<ButtonPress-1>", self._help_picked)
+            for ev in ("<ButtonRelease-1>", "<Double-Button-1>", "<B1-Motion>", "<ButtonPress-3>", "<ButtonRelease-3>"):
+                self.root.bind_class(tag, ev, lambda e: "break")
+            self.root.bind_class(tag, "<Escape>", lambda e: (self.help_pick(False), "break")[1])
+        if skip is not None:
+            hw = self.help_win
+            hw.btn_pick.configure(text="Klik nu op een knop (Esc = stop)" if on else "Uitleg bij een knop",
+                                  style="Accent.TButton" if on else "Soft.TButton")
+        self.root.configure(cursor="question_arrow" if on else "")
+
+    def _help_picked(self, ev):
+        key = self.help_topic(ev.widget)
+        self.root.after(1, lambda: self.help_pick(False))        # pas na het loslaten: ook die klik mag niets doen
+        self.help_log.add("knop", self.clicks.describe(ev.widget) if isinstance(ev.widget, (ttk.Button, ttk.Checkbutton)) else "-",
+                          [key] if key else [])
+        self.show_help(key or "help")
+        return "break"
+
+    def help_targets(self):
+        """Breng me erheen: sleutel -> (openen, onderdelen die oplichten). Verandert nooit iets aan het project."""
+        def sec(k, props=True):
+            def run():
+                self.show_section(k)
+                self._on_left_tab()
+                if props:
+                    self.nb_vals.select(TAB_PROPS)
+            return run
+
+        def plan():
+            if self.view_mode() == "operator":
+                self.var_view.set(VIEW_LABEL["top"])
+                self.on_view_change()
+
+        def fold():
+            sec("track")()
+            self.toggle_fold(True, animate=False)
+
+        def cams():
+            sec("cam")()
+            if self.sel is None and self.cameras:
+                self.select(0)
+        none = lambda: None
+        return {
+            "wizard": (self.show_wizard, lambda: [self.wizard.btn_next]),
+            "dxf": (none, lambda: [self.btn_dxf]),
+            "eenheid": (sec("project"), lambda: [self.cmb_unit]),
+            "aanwijzen": (sec("track"), lambda: [self.btn_pick]),
+            "ta": (sec("track"), lambda: [self.track.frame]),
+            "tekenen": (sec("track"), lambda: [self.btn_draw]),
+            "lagen": (fold, lambda: [self.fold_head, self.fold_body]),
+            "plaatsen": (cams, lambda: [self.btn_place, self.btn_aim] if self.cameras else [self.btn_add]),
+            "lenzen": (cams, lambda: [self.btn_lenses, self.cmb_lens]),
+            "flip": (cams, lambda: [self.chk_flip]),
+            "followme": (cams, lambda: [self.btn_show, self.btn_fm]),
+            "heatmap": (plan, lambda: [self.cmb_heat]),
+            "hoekkaart": (plan, lambda: [self.cmb_heat]),
+            "waarden": (lambda: (cams(), self.nb_vals.select(TAB_VALUES)), lambda: [self.val_canvas]),
+            "zichtlijn": (none, lambda: [self.occ_bar]),
+            "doelhoogte": (sec("project"), lambda: [self.ent_target]),
+            "grenzen": (sec("project"), lambda: [self.chk_own]),
+            "aanzicht": (none, lambda: [self.cmb_view]),
+            "camerabeeld": (none, lambda: [self.view]),
+            "oog": (none, lambda: [self.btn_eye]),
+            "passend": (none, lambda: [self.btn_fit]),
+            "persoon": (sec("person"), lambda: [self.persons.btn_add]),
+            "multicam": (sec("cam"), lambda: [self.chk_multicam]),
+            "opslaan": (none, lambda: [self.btn_save, self.btn_openp]),
+            "kopie": (self.show_settings, lambda: [self._settings_win._chk_copy, self._settings_win._btn_copy]),
+            "undo": (none, lambda: [self.btn_undo, self.btn_redo]),
+            "gegevens": (sec("project"), lambda: [self.ent_show, self.ent_venue, self.ent_client]),
+            "pdf": (none, lambda: [self.btn_pdf]),
+            "help": (none, lambda: [self.btn_help]),
+            "melden": (self.show_report, lambda: [self._report_win._btn_ok]),
+            "instellingen": (none, lambda: [self.menu_btns["settings"]]),
+        }
+
+    def guide_to(self, key):
+        """Het juiste onderdeel openen en laten oplichten; het Help-venster gaat aan de kant als het ervoor staat."""
+        run, widgets = self.help_targets()[key]
+        run()
+        self.root.update_idletasks()
+        ws = [w for w in widgets() if w.winfo_exists() and w.winfo_ismapped()]
+        if self._spot is not None:
+            self._spot.stop()
+            self._spot = None
+        if not ws:
+            return []
+        self._make_room(ws)
+        self._spot = Spot(ws)
+        return ws
+
+    def _make_room(self, ws):
+        """Help en de wizard mogen niet voor het onderdeel staan dat oplicht."""
+        x0, y0 = min(w.winfo_rootx() for w in ws), min(w.winfo_rooty() for w in ws)
+        x1, y1 = max(w.winfo_rootx() + w.winfo_width() for w in ws), max(w.winfo_rooty() + w.winfo_height() for w in ws)
+        r, m = self.root, 12
+        rx, ry, rw, rh = r.winfo_rootx(), r.winfo_rooty(), r.winfo_width(), r.winfo_height()
+        for part in (self.help_win, self.wizard):
+            if part is None or not part.alive() or ws[0].winfo_toplevel() is part.win:
+                continue
+            win = part.win
+            w, h = win.winfo_width(), win.winfo_height()
+            x, y = win.winfo_rootx(), win.winfo_rooty()
+            hit = lambda a, b: a < x1 + m and a + w > x0 - m and b < y1 + m and b + h > y0 - m
+            if not hit(x, y):
+                continue
+            tries = [(x1 + 2 * m, y), (x0 - w - 2 * m, y), (x, y1 + 2 * m), (rx + rw - w - m, ry + rh - h - 3 * m), (rx + m, ry + rh - h - 3 * m),
+                     (rx + (rw - w) // 2, ry + rh - h - 3 * m)]
+            for a, b in tries:
+                if rx <= a <= rx + rw - w and ry <= b <= ry + rh - h and not hit(a, b):
+                    win.geometry("+%d+%d" % (a - (win.winfo_rootx() - win.winfo_x()), b - (win.winfo_rooty() - win.winfo_y())))
+                    break
+
+    def save_manual(self):
+        """Handleiding als PDF bewaren."""
+        parent = self.help_win.win if self.help_win is not None and self.help_win.alive() else self.root
+        path = filedialog.asksaveasfilename(title="Handleiding bewaren", defaultextension=".pdf", parent=parent,
+                                            initialfile="%s handleiding %s.pdf" % (APP_NAME, VERSION), filetypes=[("PDF", "*.pdf")])
+        if not path:
+            return None
+        try:
+            ManualPdf().save(path)
+        except OSError as exc:
+            messagebox.showerror(APP_NAME, "Handleiding bewaren mislukt:\n%s\n\nIs het bestand nog open in een PDF-lezer?" % exc,
+                                 parent=parent)
+            return None
+        self.status("Handleiding bewaard: %s" % path)
+        try:
+            os.startfile(path)
+        except (AttributeError, OSError):
+            pass
+        return path
+
+    def show_wizard(self):
+        """Nieuwe studie in 5 stappen."""
+        if self.wizard is None or not self.wizard.alive():
+            self.wizard = Wizard(self)
+            if self.guess:                       # de vraag uit de balk hoort nu bij stap 2
+                self.banner.place_forget()
+        self.wizard.win.lift()
+        return self.wizard
+
+    # ---- probleem of idee melden ----
+    def show_report(self, text=""):
+        if self._report_win is not None and self._report_win.winfo_exists():
+            self._report_win.lift()
+            return self._report_win
+        S = self.S
+        win = self._report_win = tk.Toplevel(self.root)
+        self.clicks.watch(win)
+        win._help = "melden"
+        win.title("Probleem of idee melden – %s" % APP_NAME)
+        self._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(self.root)
+        set_window_icon(win)
+        outer, inner = self._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        ttk.Label(inner, text="Probleem of idee melden", style="Head.TLabel").pack(anchor="w")
+        ttk.Label(inner, text="Wat gebeurde er, en wat deed je net daarvoor? Of: wat zou handiger kunnen?", style="Muted.TLabel").pack(
+            anchor="w", pady=(2, 6))
+        win._txt = self._themed(tk.Text(inner, height=7, width=62, wrap="word", relief="flat", borderwidth=0, highlightthickness=1,
+                                        padx=6, pady=5, font=(FONT_FAMILY, 10), undo=True),
+                                background="field", foreground="text", insertbackground="text", highlightbackground="border",
+                                highlightcolor="focus", selectbackground="sel", selectforeground="text")
+        win._txt.pack(fill="x")
+        win._txt.insert("1.0", text)
+        win._lbl_what = ttk.Label(inner, text="Gaat mee: je tekst, de versie, %s. Namen van mappen en gebruikers zijn eruit gehaald."
+                                  % ", ".join(("je " if "vragen" in lab.lower() else "de ") + lab[0].lower() + lab[1:] for _f, lab in REPORT_LOGS),
+                                  style="Muted.TLabel", wraplength=S(460), justify="left")
+        win._lbl_what.pack(anchor="w", pady=(10, 0))
+        win._var_project = tk.BooleanVar(master=win, value=False)
+        win._chk = ttk.Checkbutton(inner, text="Mijn project ook meesturen (met show, venue en klant, zonder de tekening)",
+                                   variable=win._var_project, style="Card.TCheckbutton")
+        win._chk.pack(anchor="w", pady=(6, 0))
+        if self.stage is None:
+            win._chk.state(["disabled"])
+        win._lbl_done = ttk.Label(inner, text="", style="Card.TLabel", wraplength=S(460), justify="left")
+        win._lbl_done.pack(anchor="w", pady=(8, 0))
+        bf = ttk.Frame(inner, style="Inner.TFrame")
+        bf.pack(fill="x", pady=(8, 0))
+        win._btn_ok = ttk.Button(bf, text="Zip maken", style="Accent.TButton", width=0, command=lambda: self._make_report(win))
+        win._btn_ok.pack(side="right")
+        ttk.Button(bf, text="Sluiten", style="Soft.TButton", width=0, command=win.destroy).pack(side="right", padx=(0, 8))
+        win.after(50, lambda: set_titlebar(win))
+        win._txt.focus_set()
+        win.update_idletasks()
+        r = self.root
+        win.geometry("+%d+%d" % (r.winfo_rootx() + max(0, (r.winfo_width() - win.winfo_reqwidth()) // 2),
+                                 r.winfo_rooty() + max(0, (r.winfo_height() - win.winfo_reqheight()) // 3)))
+        return win
+
+    def _make_report(self, win):
+        about = "\n".join(["Versie: %s" % VERSION, "Windows: %s" % platform.platform(), "Python: %s" % platform.python_version(),
+                           "Scherm: %d x %d, schaal %d %%" % (self.root.winfo_screenwidth(), self.root.winfo_screenheight(),
+                                                             round(self.ui * 100)),
+                           "Tijd: %s" % time.strftime("%d-%m-%Y %H:%M")])
+        logs = [(f, self.help_log.path if f == "help.log" else os.path.join(app_data_dir(), f)) for f, _lab in REPORT_LOGS]
+        proj = self.project_data() if win._var_project.get() and self.stage is not None else None
+        try:
+            path = make_report(self.report_dir or desktop_dir(), win._txt.get("1.0", "end"), about, logs, proj)
+        except OSError as exc:
+            messagebox.showerror(APP_NAME, "De zip kon niet worden gemaakt:\n%s" % exc, parent=win)
+            return None
+        win._path = path
+        win._lbl_done.configure(text="Klaar: %s\nGeef dit bestand door via mail, WhatsApp of een usb-stick." % path)
+        win._btn_ok.configure(text="Map openen", command=lambda: open_folder(os.path.dirname(path)))
+        return path
+
+    def _ask_report(self, exc):
+        """Na een fout: melden? Hooguit één vraag tegelijk, en niet steeds dezelfde."""
+        what = "%s: %s" % (exc.__class__.__name__, exc)
+        if self._asking or what in self._asked:
+            return
+        self._asking = True
+        self._asked.add(what)
+        try:
+            if messagebox.askyesno(APP_NAME, "Er ging iets mis. Je kunt gewoon verder werken.\n\n%s\n\nWil je dit melden?" % what):
+                self.show_report("Fout: %s\n\n" % scrub(what))
+        finally:
+            self._asking = False
+
     # ------------------------------------------------------------- lenzen vergelijken (v0.035)
     def show_lenses(self):
         """Venster Lenzen vergelijken: per lens hoeveel van de tracking area goed, matig, slecht of niet in beeld is, met de
@@ -11828,6 +13531,7 @@ class App:
         win = tk.Toplevel(self.root)
         self.clicks.watch(win)                     # klikken meten (v0.030)
         win.title("Uit Follow-Me – %s" % APP_NAME)
+        win._help = "followme"
         self._themed(win, background="bg")
         win.resizable(False, False)
         win.transient(self.root)
@@ -12133,33 +13837,11 @@ class App:
         self.status("%d camera%s toegevoegd uit showbestand." % (len(poses), "" if len(poses) == 1 else "'s"))
 
     def show_props_help(self):
+        """? bij Eigenschappen: het onderwerp van wat er nu staat."""
         tab = self._left_tab()
-        if self.on_track_page():
-            txt = ("Hier kies je wat de camera's volgen.\n\nAanwijzen (A): klik iets aan in de tekening en kies Volgen, Obstakel of "
-                   "Verbergen. Meer tegelijk: houd Shift vast. Tekenen: zelf een gebied of obstakel maken, bijvoorbeeld een deel van "
-                   "een podium.\n\nVolgen = hier komt de heatmap. Losse stukken worden vanzelf losse gebieden. De rondjes zijn je "
-                   "camera's: gevuld = deze camera volgt dit gebied. Klik om te wisselen.\nObstakel = blokkeert het zicht.\n"
-                   "Verborgen = niet getekend en blokkeert niets.\n\nPodiumhoogte komt uit de tekening. Typ je zelf een getal, dan geldt "
-                   "dat voor het hele gebied; maak het veld leeg voor de hoogte uit de tekening.\n\nDubbelklik = naam wijzigen. "
-                   "Rechtsklik = menu. Delete = wissen, Ctrl+Z = terug.\n\nZelf getekend: slepen = verplaatsen, grepen = maat, rondje = "
-                   "draaien (Shift = per 1°). Vloer 'Onder tribune' = de looproute eronder (minstens 2 m vrij).\n\n"
-                   "Lagen en blokken: de hele lijst uit de tekening, met zoeken. Hoogste vloer: alles daarboven telt niet als podium.")
-        elif tab == "person":
-            txt = ("Personen zijn meetpoppen: ze laten zien hoe groot iemand in beeld is (in Follow-Me-pixels, van voeten tot "
-                   "kruin) en of hij achter een obstakel staat. Ze tellen niet mee voor de heatmap en blokkeren geen zicht."
-                   "\n\n+ Persoon = klik op de tekening. Een persoon staat vanzelf op de vloer eronder, of bovenop een obstakel "
-                   "als je hem daarop zet. Z zelf typen kan ook; verplaats je hem daarna, dan staat hij weer op de vloer. Sleep om te verplaatsen; rondje = kijkrichting (Shift = per 1°).\n\n"
-                   "Aanzicht 'Operator' toont het beeld zoals de volgspotter het ziet; 1:1 = pixel-op-pixel.")
-        else:
-            txt = ("Sleep een camera op de tekening om hem te verplaatsen.\n\nGetallen aanpassen met de pijltjes of het "
-                   "scrollwiel (Shift = grote stap).\n\nVergelijken…: alle lenzen naast elkaar, met de camera precies zoals hij "
-                   "nu hangt en kijkt.\n\nOndersteboven: zet aan als de camera ondersteboven hangt (in "
-                   "Follow-Me staan dan Mirror image en Flip image allebei aan).\n\nUit Follow-Me…: neem positie, rotatie en "
-                   "lens over uit een showbestand (.fmdShow) of uit 'Calculated Camera Position'. Uit showbestand… (links) voegt per "
-                   "bestand een camera toe.\n\nTracking area: de gebieden die deze camera volgt. Alleen die tellen mee voor "
-                   "dekking, px/m en multicam; de rest staat vaag op zijn heatmap. Kiezen doe je in Tracking area, met de rondjes "
-                   "achter elk gebied.")
-        messagebox.showinfo(APP_NAME, txt, parent=self.root)
+        kind = self.track.sel[0] if self.on_track_page() and self.track.sel is not None else None
+        self.show_help({"part": "ta", "zone": "tekenen", "obst": "obstakel", "hid": "verbergen", "world": "obstakel"}.get(kind, "podium")
+                       if self.on_track_page() else {"person": "persoon", "project": "gegevens"}.get(tab, "camera"))
 
     def on_heat_change(self):
         """Andere heatmap gekozen: legenda, kleuren en de rand van de tracking area."""
@@ -12543,6 +14225,10 @@ class App:
     def show_banner(self, guess):
         """Vraag boven de tekening. guess = wat op een podium lijkt [("L"/"B", naam)]; leeg = alleen de knop Zelf aanwijzen."""
         self.guess = list(guess)
+        if self.wizard is not None and self.wizard.alive():       # in de wizard is dit stap 2 (v0.039)
+            self.world_select(self.guess)
+            self._draw_world_sel()
+            return
         if self.guess:
             self.lbl_banner.configure(text="Is dit je podium?")
             self.btn_yes.pack(side="left", padx=(0, 6), before=self.btn_self)
@@ -12554,7 +14240,7 @@ class App:
         self._draw_world_sel()
 
     def hide_banner(self):
-        if self.banner.winfo_manager():
+        if self.banner.winfo_manager() or self.guess:
             self.banner.place_forget()
             if self.guess:
                 self.guess = []
@@ -12672,7 +14358,7 @@ class App:
 
     def _tk_exception(self, exc_type, exc, tb):
         write_crash(exc_type, exc, tb, "tk-callback")
-        messagebox.showerror(APP_NAME, "Er ging iets mis. Details staan in:\n%s\n\n%s" % (CRASH_LOG, exc))
+        self._ask_report(exc)
 
     # ------------------------------------------------------------- DXF laden
     def open_dxf(self):
@@ -13602,6 +15288,17 @@ class App:
         cv.create_text(w / 2, h / 2 + 44, text="Sneltoetsen:  Ctrl+Shift+O DXF  •  Ctrl+O project  •  Ctrl+S opslaan  •  "
                                                "Ctrl+P PDF  •  Ctrl+N camera  •  Del wissen  •  F5 passend",
                        font=(FONT_FAMILY, 9), fill=COL_MUTED)
+        # twee knoppen: met stappen of direct (v0.039)
+        S = self.S
+        if self._start_btns is None:
+            fr = self._start_btns = self._themed(tk.Frame(cv), background="plan_bg")
+            fr._help = "start"
+            fr._btn_wizard = ttk.Button(fr, text="Nieuwe studie in 5 stappen", style="Accent.TButton", width=0, command=self.show_wizard)
+            fr._btn_wizard.pack(side="left")
+            fr._btn_dxf = ttk.Button(fr, text="DXF openen", style="Soft.TButton", width=0, command=self.open_dxf)
+            fr._btn_dxf._help = "dxf"
+            fr._btn_dxf.pack(side="left", padx=(S(8), 0))
+        cv.create_window(w / 2, h / 2 + S(84), window=self._start_btns)
 
     def fit_view(self):
         if self.stage is None:
@@ -15784,6 +17481,7 @@ class App:
         self.clicks.watch(win)                     # klikken meten (v0.030)
         self._settings_win = win
         win.title("Instellingen – %s" % APP_NAME)
+        win._help = "instellingen"
         self._themed(win, background="bg")
         win.resizable(False, False)
         win.transient(self.root)
@@ -15821,7 +17519,10 @@ class App:
         ttk.Label(about, text="github.com/%s/%s" % (GITHUB_USER, GITHUB_REPO), style="Muted.TLabel").pack(anchor="w")
         win._btn_updates = ttk.Button(about, text="Updates…", style="Soft.TButton", compound="left",
                                       image=self._icon("updates", 16), command=self.show_updates)
-        win._btn_updates.pack(anchor="w", pady=(8, 0))
+        win._btn_updates.pack(side="left", pady=(8, 0))
+        win._btn_report = ttk.Button(about, text="Probleem of idee melden", style="Soft.TButton", command=self.show_report)
+        win._btn_report._help = "melden"
+        win._btn_report.pack(side="left", padx=(8, 0), pady=(8, 0))
         win._about = about
         bf = ttk.Frame(inner, style="Inner.TFrame")
         bf.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(12, 0))
@@ -15926,6 +17627,7 @@ class App:
         self.clicks.watch(win)                     # klikken meten (v0.030)
         self._export_win = win
         win.title("PDF exporteren – %s" % APP_NAME)
+        win._help = "pdf"
         self._themed(win, background="bg")
         win.resizable(False, False)
         win.transient(self.root)
@@ -16016,6 +17718,7 @@ class App:
             return
         self.root.configure(cursor="")
         self.status("PDF opgeslagen: %s" % path)
+        self._pdf_made += 1
         if sys.platform.startswith("win"):
             try:
                 os.startfile(path)
@@ -16886,9 +18589,8 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("aanwijzen, lagen en blokken", "automatisch bewaren en startvraag", "snelheid: klikken in menu's", "tracking area",
-              "gebieden uit de tekening", "gebieden", "obstakels", "ongedaan maken (Ctrl+Z)", "snelle kopie (DXF-cache) en geheugen")
-ZT_ADVICE = ("volledig", "het rekenwerk achter elke keuze is vernieuwd: alles een keer nalopen op alle shows")
+ZT_CHANGED = ("help, wizard en melden", "gebieden uit de tekening", "lenzen vergelijken en dekking", "PDF", "opslaan en openen")
+ZT_ADVICE = ("gericht", "Help, handleiding, wizard en melden zijn nieuw; het rekenwerk is niet veranderd")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -16978,6 +18680,7 @@ class SelfTest:
                       ("aanwijzen, lagen en blokken", self.t_world), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
                       ("ongedaan maken (Ctrl+Z)", self.t_history),
                       ("automatisch bewaren en startvraag", self.t_autosave),
+                      ("help, wizard en melden", self.t_help),
                       ("afronden", self.t_finish)]
         self.kind = "los" if only else kind
         self.all_titles = [t for t, _f in self.steps]
@@ -17046,6 +18749,8 @@ class SelfTest:
         messagebox.showinfo = lambda *a, **k: self.popups.append(("info", a[1] if len(a) > 1 else ""))
         messagebox.showerror = lambda *a, **k: self.popups.append(("fout", a[1] if len(a) > 1 else ""))
         messagebox.askyesno = lambda *a, **k: True
+        app._ask_report = lambda exc: self.popups.append(("fout", "%s: %s" % (exc.__class__.__name__, exc)))
+        app.help_log.path = os.path.join(self.tmp, "help.log")
         app.popup = lambda menu, x, y: self.menus.append(menu)      # op Windows wacht een echt menu tot je klikt
         saved_ync = messagebox.askyesnocancel
         messagebox.askyesnocancel = lambda *a, **k: False      # zelftest: nooit vragen (niet opslaan)
@@ -17079,6 +18784,7 @@ class SelfTest:
                 del os.startfile
             else:
                 os.startfile = saved[5]
+            del app._ask_report
             app.settings.clear()
             app.settings.update(settings)
             save_settings(app.settings)
@@ -17102,6 +18808,9 @@ class SelfTest:
         self.check("muis op elk onderdeel met tooltip, zonder project: geen fout (v0.031.3)",
                    len(hit) >= 2 and len(self.popups) == n0,
                    "%d stuks %s" % (len(hit), "; ".join(str(x[1]) for x in self.popups[n0:])[:200]))
+        sb = app._start_btns
+        self.check("leeg beginscherm: knoppen Nieuwe studie in 5 stappen en DXF openen (v0.039)", app.stage is not None or (
+            sb is not None and sb.winfo_ismapped() and "5 stappen" in str(sb._btn_wizard.cget("text"))))
         order = {k: selftest_titles(self.all_titles, k) for k in ZT_KINDS}
         known = set(self.all_titles)
         self.check("zelftestsoorten: snel en gericht vallen binnen volledig, alle namen bestaan (v0.031.3)",
@@ -17390,13 +19099,10 @@ class SelfTest:
         self.check("oude bloknaam blijft staan", old["obstacles"][0].name == "Obstakel 1")
         for k, label in (("cam", "camera's"), ("track", "tracking area"), ("person", "personen")):
             self.tab(k)
-            n0 = len(self.popups)
             app.show_props_help()
-            got = self.popups[n0:]
-            del self.popups[n0:]
-            text = got[0][1] if got else ""
-            need = {"track": "rondjes", "person": "Meetpoppen" if "Meetpoppen" in text else "meetpoppen"}.get(k, "Ondersteboven")
-            self.check("hulptekst %s" % label, need in text, text[:60])
+            key = app.help_win.topic.key
+            self.check("hulptekst %s" % label, key in {"track": ("podium", "ta"), "person": ("persoon",)}.get(k, ("camera",)), key)
+            app.help_win.close()
         self.tab("cam")
 
     def t_wheel(self):
@@ -17495,11 +19201,9 @@ class SelfTest:
         tip_ok = app._tip is not None and "1,80 m" in legend_person_text() and "px" in legend_person_text()
         app._legend_tip(False)
         self.check("legenda: tooltip met persoonslengte per kleur", tip_ok and app._tip is None)
-        n0 = len(self.popups)
         app.show_view_help()
-        got = self.popups[n0:]
-        del self.popups[n0:]
-        self.check("camerabeeld: uitleg via '?'", got and "Punten" in got[0][1])
+        self.check("camerabeeld: uitleg via '?'", app.help_win.topic.key == "camerabeeld")
+        app.help_win.close()
         app.show_settings()
         self.root.update()
         win = app._settings_win
@@ -18684,11 +20388,9 @@ class SelfTest:
                if (int(e.grid_info()["row"]), int(e.grid_info()["column"])) != pos[k]]
         self.check("veldvolgorde (naam | kijkrichting / X Y lengte)", not bad and set(ss.entries) == set(pos),
                    "; ".join(bad))
-        n0 = len(self.popups)
         app.show_props_help()
-        got = self.popups[n0:]
-        del self.popups[n0:]
-        self.check("hulptekst personen", got and "+ Persoon" in got[0][1] and "Operator" in got[0][1])
+        self.check("hulptekst personen", app.help_win.topic.key == "persoon" and "+ Persoon" in app.help_win.txt.get("1.0", "end"))
+        app.help_win.close()
         # ---- plaatsen ----
         an = app.analysis
         cam = an.cameras[0]
@@ -21422,6 +23124,7 @@ class SelfTest:
             save_settings(app.settings)
             app.drag = None
         app.cameras[0].x = x0
+        app.load_props()
         app.var_project.set(name0)
         app.project_path = path0
         app.invalidate("analysis", "cameras")
@@ -21433,6 +23136,264 @@ class SelfTest:
         fs = os.listdir(marks)
         with open(os.path.join(marks, fs[0]), encoding="utf-8") as fh:
             return json.load(fh)["copy"]
+
+    # Vragen zoals mensen ze stellen -> het onderwerp dat bovenaan hoort te staan (v0.039). Een vraag uit het Help-log die geen goed
+    # antwoord gaf, komt hier bij.
+    HELP_ASK = """hoe begin ik|start
+Welke lens moet ik nemen?|lens
+welke lens past het beste|lens
+lenzn vergelijken|lens
+wat is px/m|pxm
+wat betekent rood|pxm
+waarom is een stuk rood|pxm
+hoe maak ik een pdf|pdf
+rapport voor de klant|pdf
+hoe teken ik zelf een gebied|tekenen
+er staat een truss voor de camera|obstakel
+led wand in de weg|obstakel
+hoe zet ik de camera op de tekening|camera
+camera richten|camera
+camera hangt op zijn kop|ondersteboven
+flip en mirror|ondersteboven
+waarden uit followme halen|followme
+fmdshow openen|followme
+wat is de tracking area|ta
+wat betekenen de rondjes|ta
+camera 2 moet alleen de catwalk doen|ta
+wat is mist 30 %|waarden
+wat is dekking|waarden
+waarom is het donker|blokkeert
+zichtlijn berekenen duurt lang|blokkeert
+podium is veel te groot|eenheid
+hoe haal ik de stoelen weg|verbergen
+persoon toevoegen|persoon
+hoogte van het podium klopt niet|hoogte
+podiumhogte|hoogte
+hoe draai ik iets terug|undo
+ctrl+z|undo
+programma vastgelopen werk kwijt|autosave
+donker thema|instellingen
+nieuwe versie|instellingen
+sneltoetsen|toetsen
+twee camera's laten samenwerken|multicam
+wat is overlap|overlap
+inkijkhoek te plat|hoek
+wat betekent het driehoekje|hoek
+doelhoogte aanpassen|doelhoogte
+eigen grenzen instellen|grenzen
+hoe zoom ik in|zoomen
+tekening inladen|dxf
+bug melden|melden
+ik heb een idee|melden
+opslaan|project
+klantnaam invullen|gegevens
+lagen zoeken|lagen
+nulpunt klopt niet|nulpunt
+oogje|context
+vooraanzicht|aanzicht
+operator view|aanzicht
+wat doen de grijze vlakken in beeld|camerabeeld
+hoe kies ik mijn podium|podium
+wat is een target|woorden"""
+
+    def t_help(self):
+        """v0.039: helpteksten, zoeken, Breng me erheen, Help op een knop, handleiding, wizard en melden."""
+        app = self.app
+        root = self.root
+        # ---- teksten ----
+        bad = [t.key for t in HELP if any(k not in HELP_BY_KEY for k in t.see) or t.key in t.see]
+        self.check("helpteksten: elke 'Zie ook' bestaat", not bad and len(HELP_BY_KEY) == len(HELP), bad)
+        targets = app.help_targets()
+        bad = [t.key for t in HELP if t.go is not None and t.go not in targets]
+        self.check("helpteksten: elke 'Breng me erheen' bestaat", not bad, bad)
+        bad = [t.key for t in HELP if "{" in t.text or len(t.text) < 60 or t.text.count("**") % 2 or not t.ask]
+        self.check("helpteksten: compleet en netjes ingevuld (%d onderwerpen)" % len(HELP), not bad, bad)
+        bad = [t.img for t in HELP if t.img and (help_image(t.img) is None or help_image(t.img + "@2") is None)]
+        self.check("afbeeldingen van de handleiding zitten erbij", not bad, bad or "%d stuks" % sum(1 for t in HELP if t.img))
+        # ---- zoeken ----
+        ix = HelpIndex()
+        wrong = []
+        rows = [q.strip().split("|") for q in self.HELP_ASK.split("\n")]
+        t0 = time.perf_counter()
+        for q, want in rows:
+            found, sure = ix.find(q)
+            if not sure or found[0][1].key != want:
+                wrong.append("%s: %s" % (q, found[0][1].key if found else "niets"))
+        dt = (time.perf_counter() - t0) / len(rows)
+        self.check("zoeken: %d gewone vragen komen goed uit" % len(rows), not wrong, "; ".join(wrong[:6]))
+        self.speed("zoeken < 50 ms per vraag", dt < 0.05, "%.1f ms" % (dt * 1000))
+        wrong = [q for q in ("hoe bak ik een taart", "weer morgen", "prijs van een camera huren", "kan ik lampen aansturen", "qwertyuiop", "")
+                 if ix.find(q)[1]]
+        self.check("zoeken: weet het niet = zegt dat eerlijk", not wrong, wrong)
+        # ---- elk onderdeel heeft een onderwerp ----
+
+        def walk(w):
+            yield w
+            for c in w.winfo_children():
+                if not isinstance(c, tk.Toplevel):
+                    yield from walk(c)
+        kinds = (ttk.Button, ttk.Checkbutton, ttk.Combobox, ttk.Entry, ttk.Treeview)
+        parts = [w for w in walk(root) if isinstance(w, kinds)]
+        bare = [app.clicks.describe(w) for w in parts if app.help_topic(w) not in HELP_BY_KEY]
+        self.check("elke knop en elk veld heeft uitleg in Help", not bare and len(parts) > 40, "; ".join(bare[:6]) or "%d onderdelen" % len(parts))
+        # ---- venster ----
+        log = app.help_log.path
+        n_state = self.state()
+        hw = app.show_help("ta")
+        root.update()
+        txt = lambda: hw.txt.get("1.0", "end")
+        self.check("Help opent bij een onderwerp", hw.topic.key == "ta" and "rondje" in txt() and hw.btn_go.winfo_ismapped(), hw.topic.key)
+        found, sure = hw.search("wat is px/m")
+        root.update()
+        self.check("vraag stellen: antwoord staat er meteen", sure and hw.topic.key == "pxm" and "pixels per meter" in txt() and
+                   "72 pixels" in txt() and hw.tree.get_children()[0] == "pxm")
+        found, sure = hw.search("prijs van een camera huren")
+        root.update()
+        self.check("geen antwoord: zegt dat, met hooguit drie onderwerpen", not sure and hw.topic is None and len(found) <= 3 and
+                   "geen precies antwoord" in txt() and not hw.btn_go.winfo_ismapped())
+        hw.show("lens")
+        hw.go_back()
+        hw.show("lens")
+        hw.show("hoek")
+        hw.go_back()
+        self.check("Terug in Help", hw.topic.key == "lens", hw.topic.key)
+        hw.no_help()
+        with open(log, encoding="utf-8") as fh:
+            lines = fh.read()
+        self.check("Help-log: vraag, versie en uitkomst, alleen op deze pc", "wat is px/m  ->  pxm" in lines and "geen antwoord" in lines and
+                   "hielp niet" in lines and VERSION in lines and self.name not in lines, log)
+        # ---- breng me erheen ----
+        bad = []
+        for key in targets:
+            if key in ("wizard", "kopie", "melden"):
+                continue
+            ws = app.guide_to(key)
+            root.update()
+            if not ws or app._spot is None or not app._spot.bars:
+                bad.append(key)
+        self.check("Breng me erheen: elk onderdeel gaat open en licht op", not bad, bad or "%d onderdelen" % len(targets))
+        self.check("Breng me erheen verandert niets aan het project", self.state() == n_state)
+        ws = app.guide_to("lenzen")
+        root.update()
+        win = hw.win
+        x0, y0 = min(w.winfo_rootx() for w in ws), min(w.winfo_rooty() for w in ws)
+        over = (win.winfo_rootx() < x0 + 20 and win.winfo_rootx() + win.winfo_width() > x0 and win.winfo_rooty() < y0 + 10 and
+                win.winfo_rooty() + win.winfo_height() > y0)
+        self.check("Help staat niet voor de knop die oplicht", not over)
+        self.shot("help")
+        app._spot.stop()
+        app.toggle_fold(False, animate=False)
+        self.tab("cam")
+        # ---- uitleg bij een knop ----
+        app.help_pick(True)
+        tags = app.btn_pdf.bindtags()
+        app.btn_pdf.event_generate("<ButtonPress-1>", x=5, y=5)
+        app.btn_pdf.event_generate("<ButtonRelease-1>", x=5, y=5)
+        root.update()
+        self.wait(lambda: not app._help_picking, 2)
+        opened = app._export_win is not None and app._export_win.winfo_exists()
+        self.check("Uitleg bij een knop: klik toont de uitleg en doet verder niets", tags[0] == "HelpWijzer" and hw.topic.key == "pdf" and
+                   not opened and not app._help_picking and "HelpWijzer" not in app.btn_pdf.bindtags(), hw.topic.key if hw.topic else "")
+        keep = root.winfo_containing
+        got = []
+        try:
+            for w in (app.btn_lenses, app.chk_flip, app.canvas):
+                root.winfo_containing = lambda *a, ww=w, **k: ww
+                hw.show("start")
+                app.key_help()
+                got.append(hw.topic.key)
+        finally:
+            root.winfo_containing = keep
+        self.check("F1: uitleg bij wat onder de muis zit; op de tekening gewoon Help", got == ["lens", "ondersteboven", "start"], got)
+        # ---- handleiding ----
+        path = os.path.join(self.tmp, "handleiding.pdf")
+        m = ManualPdf()
+        m.save(path)
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        plain = pdf_plain(b"\n".join(b"\n".join(p["ops"]) for p in m.pdf.pages))
+        missing = [t.title for t in HELP if not all(_pdf_str(q)[1:-1] in plain for q in t.title.split())]
+        self.check("handleiding als PDF: alle onderwerpen en afbeeldingen, inhoud met paginanummers", raw[:5] == b"%PDF-" and not missing and
+                   len(m.where) == len(HELP) and len(m.pdf.images) == len({t.img for t in HELP if t.img}) and
+                   raw.count(b"/Subtype /Image") == len(m.pdf.images), missing[:4] or "%d bladzijden, %d kB" % (len(m.pdf.pages), len(raw) // 1024))
+        hw.close()
+        root.update()
+        for fn, key in ((app.show_view_help, "camerabeeld"), (app.show_props_help, "camera")):
+            fn()
+            ok = app.help_win.alive() and app.help_win.topic.key == key
+            self.check("? opent Help bij %s" % HELP_BY_KEY[key].title, ok)
+        app.help_win.close()
+        # ---- wizard ----
+        wz = app.show_wizard()
+        root.update()
+        self.check("wizard: tekening en podium zijn al klaar, geen oordeel", {"dxf"} <= wz.seen and wz.k == 0 and
+                   str(wz.btn_next.cget("text")) == "Volgende" and not wz.btn_back.instate(["!disabled"]), sorted(wz.seen))
+        want = bool(app.floor_layers or app.floor_blocks or app.zones)
+        wz.step(1)
+        self.check("wizard: stap 2 kijkt of er iets gevolgd wordt", ("podium" in wz.seen) == want and wz.k == 1)
+        wz.step(1)
+        wz.step(1)
+        texts0 = str(wz.btn_next.cget("text"))
+        app.show_lenses()
+        self.wait(lambda: app._lens_win is not None, 5)
+        app._lens_win._compare.cancel()
+        wz.refresh()
+        self.check("wizard: Overslaan wordt Volgende zodra lenzen vergeleken zijn", texts0 == "Overslaan" and "lens" in wz.seen and
+                   str(wz.btn_next.cget("text")) == "Volgende", (texts0, str(wz.btn_next.cget("text"))))
+        wz.step(1)
+        self.check("wizard: laatste stap", wz.k == 4 and str(wz.btn_next.cget("text")) == "Sluiten" and "pdf" not in wz.seen)
+        wz.step(-1)
+        self.check("wizard: Terug", wz.k == 3)
+        guess = [q for q in app.stage.preview][:1]
+        app.show_banner(guess)
+        root.update()
+        in_wizard = not app.banner.winfo_ismapped() and app.guess == guess
+        wz.close()
+        root.update()
+        self.check("vraag 'Is dit je podium?': in de wizard geen balk, daarna wel", in_wizard and app.wizard is None and
+                   app.banner.winfo_ismapped())
+        app.hide_banner()
+        self.check("wizard verandert niets aan het project", self.state() == n_state)
+        # ---- melden ----
+        me = os.path.basename(os.path.expanduser("~"))
+        raw_log = ("  File \"C:\\Users\\janjansen\\AppData\\FollowMe_Lens_Study.py\", line 5, in open\n"
+                   "FileNotFoundError: 'C:/Users/janjansen/Desktop/Klant BV/Geheime show.dxf'\n"
+                   "scherm 1920x1200  project 'Geheime show'\n2026-01-01 10:00:00  TRAAG  Label 'Zangeres Anna'            300 ms\n"
+                   "2026-01-01 10:00:01  TRAAG  Button 'PDF exporteren'          300 ms\n")
+        s = scrub(raw_log)
+        self.check("melding: geen mappen, gebruikers, project- of klantnamen in de logs", not any(
+            q in s for q in ("janjansen", "Klant BV", "Geheime", "Anna")) and "FollowMe_Lens_Study.py" in s and "<bestand>.dxf" in s and
+            "PDF exporteren" in s, s.replace("\n", " | ")[:300])
+        app.report_dir = self.tmp
+        crash = os.path.join(self.tmp, "crash.log")
+        with open(crash, "w", encoding="utf-8") as fh:
+            fh.write(raw_log)
+        rw = app.show_report("Zelftest")
+        root.update()
+        self.check("melding: venster zegt wat er meegaat, project standaard uit", "crashlog" in str(rw._lbl_what.cget("text")).lower() and
+                   not rw._var_project.get())
+        p1 = app._make_report(rw)
+        with zipfile.ZipFile(p1) as z:
+            n1 = set(z.namelist())
+            about = z.read("melding.txt").decode("utf-8")
+        self.check("melding: zip met je tekst, versie en logs, zonder project", "melding.txt" in n1 and "help.log" in n1 and
+                   "project" + PROJECT_EXT not in n1 and "Zelftest" in about and VERSION in about, sorted(n1))
+        rw.destroy()
+        p2 = make_report(self.tmp, "x", "y", [("crash.log", crash)], app.project_data(),
+                         datetime.datetime(2026, 1, 2, 3, 4, 5))
+        with zipfile.ZipFile(p2) as z:
+            d = json.loads(z.read("project" + PROJECT_EXT).decode("utf-8"))
+            c = z.read("crash.log").decode("utf-8")
+        self.check("melding met project: de tekening zonder mapnamen", not re.search(r"[\\/]", d["dxf"]) and len(d["cameras"]) == len(
+            app.cameras) and "janjansen" not in c and (len(me) < 3 or me.lower() not in c.lower()), d["dxf"])
+        asked = []
+        keep_ask, messagebox.askyesno = messagebox.askyesno, lambda *a, **k: (asked.append(a[1]), False)[1]
+        try:
+            for _k in range(3):
+                type(app)._ask_report(app, ValueError("zelftest"))
+        finally:
+            messagebox.askyesno = keep_ask
+        self.check("na een fout: één keer vragen of je het wilt melden", len(asked) == 1 and "melden" in asked[0], len(asked))
 
     def t_finish(self):
         app = self.app

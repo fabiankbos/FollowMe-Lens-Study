@@ -26,6 +26,7 @@ rem ---------------------------------------------------------------------
 echo [0/8] Controleren of alles aanwezig is ...
 if not exist "%SCRIPT%"      ( echo   FOUT: %SCRIPT% niet gevonden.     & goto :fail )
 if not exist "icon.ico"      ( echo   FOUT: icon.ico niet gevonden.     & goto :fail )
+if not exist "handleiding.dat" ( echo   FOUT: handleiding.dat niet gevonden. & goto :fail )
 if not exist "installer.nsi" ( echo   FOUT: installer.nsi niet gevonden. & goto :fail )
 if exist "FollowMe_Lens_Study (*.py" (
     echo.
@@ -77,7 +78,7 @@ if errorlevel 1 ( echo   FOUT: Python niet gevonden. & goto :fail )
 rem ---------------------------------------------------------------------
 echo [4/8] PyInstaller draaien (kan even duren) ...
 %PY% -m PyInstaller --noconfirm --clean --onefile --windowed --icon=icon.ico ^
-  --add-data "icon.ico;." --name "%APPNAME%" "%SCRIPT%" >>"%LOG%" 2>&1
+  --add-data "icon.ico;." --add-data "handleiding.dat;." --name "%APPNAME%" "%SCRIPT%" >>"%LOG%" 2>&1
 if errorlevel 1 ( echo   FOUT: PyInstaller is mislukt. & goto :fail )
 if not exist "dist\%APPNAME%.exe" ( echo   FOUT: dist\%APPNAME%.exe niet gebouwd. & goto :fail )
 
@@ -102,6 +103,7 @@ copy /y "%SCRIPT%" "%OUTDIR%\bron\" >nul
 copy /y installer.nsi "%OUTDIR%\bron\" >nul
 copy /y build.bat "%OUTDIR%\bron\" >nul
 copy /y icon.ico "%OUTDIR%\bron\" >nul
+copy /y handleiding.dat "%OUTDIR%\bron\" >nul
 if exist version.json copy /y version.json "%OUTDIR%\bron\" >nul
 for %%z in ("zelftest snel.bat" "zelftest gericht.bat" "zelftest volledig.bat") do if exist %%z copy /y %%z "%OUTDIR%\bron\" >nul
 
