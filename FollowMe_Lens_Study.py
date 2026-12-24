@@ -33,6 +33,7 @@ import struct
 import tempfile
 import threading
 import traceback
+import weakref
 import subprocess
 import datetime
 import urllib.request
@@ -48,7 +49,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.037"
+VERSION = "v0.037.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2072,7 +2073,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.037"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.037.1"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -8147,7 +8148,9 @@ def run_in_background(root, work, on_done, on_progress=None, interval=100, log_e
         if on_progress is not None and state["progress"] is not None:
             on_progress(*state["progress"])
         if state["done"]:
-            on_done(state["result"], state["error"])
+            result, error = state["result"], state["error"]
+            state.clear()                      # poll verwijst naar zichzelf: anders blijft het resultaat (de hele stage) in het
+            on_done(result, error)             # geheugen, want na gc.freeze wordt dat nooit meer opgeruimd (v0.037.1)
         else:
             root.after(interval, poll)
 
@@ -8330,7 +8333,8 @@ PERSON_TEMPLATE = _person_template()
 
 class Person:
     """Meetpop: x, y = waar hij staat, h = lengte (m), rot = kijkrichting in graden met de klok mee (zoals pan;
-    0 = +Y). De hoogte waarop hij staat volgt uit de tekening (person_floor), niet uit het bestand.
+    0 = +Y). De hoogte waarop hij staat volgt uit de tekening (person_floor). Een zelf getypte hoogte (set_z) geldt alleen op die
+    plek: verplaats je hem, dan staat hij weer op de vloer (v0.037.1).
     w en d (vaste maat van het rondje) zijn er voor de draaigreep en de gedeelde vormen-code."""
 
     FIELDS = ("x", "y", "h", "rot")
@@ -8341,11 +8345,22 @@ class Person:
         self.h = h
         self.rot = rot
         self.w = self.d = 2.0 * PERSON_R
+        self._own = None                      # (hoogte, x, y) zelf getypt
+
+    def set_z(self, z):
+        self._own = None if z is None else (z, self.x, self.y)
+
+    def own_z(self):
+        """Zelf getypte hoogte, of None als die er niet is of als hij intussen verplaatst is."""
+        o = self._own
+        return o[0] if o is not None and abs(o[1] - self.x) < 0.005 and abs(o[2] - self.y) < 0.005 else None
 
     def to_dict(self):
         out = {"name": self.name}
         for k in self.FIELDS:
             out[k] = getattr(self, k)
+        if self.own_z() is not None:
+            out["hz"] = self.own_z()
         return out
 
     @staticmethod
@@ -8361,6 +8376,8 @@ class Person:
                     pass
         p.h = min(PERSON_MAX_H, max(PERSON_MIN_H, p.h))
         p.rot %= 360.0
+        if isinstance(d.get("hz"), (int, float)):
+            p.set_z(float(d["hz"]))
         return p
 
     def copy(self):
@@ -8390,30 +8407,30 @@ class Person:
         return out
 
 
-def person_floor(stage, blocks, zones, x, y):
-    """Waar staat een persoon op -> (z, tekst). Een blok gaat voor (hij staat erbovenop: snappen), dan een
-    getekend gebied, dan het speelvlak uit de DXF, dan elke vloer uit de DXF."""
+def person_floor(stage, blocks, zones, x, y, part=None, part_area=0.0):
+    """Waar staat een persoon op -> (z, tekst). Een obstakel gaat voor (hij staat erbovenop: snappen), dan het kleinste gebied
+    waar hij in staat (getekend, of part = stuk uit de tekening) met zijn podiumhoogte, dan elke vloer uit de tekening."""
     best = None
     for o in blocks:
         if o.contains(x, y) and (best is None or o.z + o.h > best[0]):
-            best = (o.z + o.h, "blok %s" % o.name)
+            best = (o.z + o.h, "obstakel %s" % o.name)
     if best is not None:
         return best
     if stage is None:
         return 0.0, "vloer"
-    for zn in reversed(list(zones)):
-        if zn.contains(x, y):
-            z = _floor_sample(stage.floor_low_at if zn.level == "bottom" else stage.height_at, x, y)
-            if z is None:
-                z = _floor_sample(stage.floor_all_at, x, y)
-            return (zn.z if z is None else z), zn.name
-    z = _floor_sample(stage.height_at, x, y)
+    found = [(polygon_area(zn.corners()), -i, zn) for i, zn in enumerate(zones) if zn.contains(x, y)]
+    if part is not None:
+        found.append((part_area, 1, part))
+    zn = min(found, key=lambda q: q[:2])[2] if found else None
+    if zn is not None and zn.hz is not None:
+        return zn.hz, "%s, eigen podiumhoogte" % zn.name
+    low = getattr(zn, "level", "top") == "bottom"
+    z = _floor_sample(stage.floor_low_at if low else stage.height_at, x, y)
+    if z is None:
+        z = _floor_sample(stage.floor_all_at, x, y)
     if z is not None:
-        return z, "speelvlak (DXF)"
-    z = _floor_sample(stage.floor_all_at, x, y)
-    if z is not None:
-        return z, "vloer (DXF)"
-    return stage.surface_z, "standaard vloer"
+        return z, "%s, uit de tekening" % ("vloer" if zn is None else zn.name)
+    return getattr(zn, "z", stage.surface_z), "%s, geen vloer in de tekening" % ("standaardhoogte" if zn is None else zn.name)
 
 
 def person_default_rot(x, y, cameras):
@@ -8973,13 +8990,18 @@ class ShapeSet:
         on_tab = app._left_tab() == self.KEY
         for i, o in enumerate(self.items):
             sel = on_tab and i == self.sel
+            was = set(cv.find_withtag(self.KEY)) if sel else ()
             self.draw_one(cv, o, sel)
             if sel:
                 app._draw_handles(o, self.KEY)
+                for k in cv.find_withtag(self.KEY):
+                    if k not in was:
+                        cv.addtag_withtag("front", k)
         cv.tag_raise("obst")
         cv.tag_raise("person")
         cv.tag_raise("cam")
         cv.tag_raise("occ")
+        app.raise_chosen()
 
     def draw_one(self, cv, o, sel):
         raise NotImplementedError
@@ -9029,7 +9051,7 @@ def zone_floor(stage, zn):
 class HeightField:
     """Veld Podiumhoogte (v0.037). Toont de hoogte uit de tekening ('1,50 – 3,82', met de regel 'uit de tekening'). Zelf een getal
     typen geldt voor het hele gebied, leegmaken = weer uit de tekening. Geen vloer in de tekening: leeg, met een rode vraag.
-    info() -> (laagste, hoogste, deel met vloer, eigen hoogte) of None; put(hoogte of None)."""
+    Ook voor Z van een persoon (v0.037.1). info() -> (laagste, hoogste, deel met vloer, eigen hoogte[, waar die van is]) of None; put(hoogte of None)."""
 
     def __init__(self, app, parent, info, put):
         self.app, self.info, self.put = app, info, put
@@ -9044,13 +9066,14 @@ class HeightField:
         got = self.info()
         text, note, style = "", "", "Muted.TLabel"
         if got is not None:
-            lo, hi, part, own = got
+            lo, hi, part, own = got[:4]
             drawn = "" if lo is None else fmt(lo, 2) if hi - lo < 0.05 else "%s – %s" % (fmt(lo, 2), fmt(hi, 2))
             if own is not None:
                 text = fmt(own, 2)
-                note = "zelf ingevuld" + ("; in de tekening %s" % drawn if drawn and part >= 0.5 else "")
+                note = "zelf ingevuld" + ("" if not drawn or part < 0.5 else "; vloer op %s" % drawn if len(got) > 4 else
+                                          "; in de tekening %s" % drawn)
             elif part >= 0.5:
-                text, note = drawn, "uit de tekening"
+                text, note = drawn, got[4] if len(got) > 4 else "uit de tekening"
             else:
                 note, style = "Geen vloer in de tekening: vul de podiumhoogte in.", "Miss.TLabel"
         self._shown = text
@@ -9067,7 +9090,7 @@ class HeightField:
             try:
                 self.put(max(-20.0, min(60.0, parse_num(text))))
             except ValueError:
-                self.app.status("Podiumhoogte: vul een getal in, of maak het veld leeg voor de hoogte uit de tekening.")
+                self.app.status("Hoogte: vul een getal in, of maak het veld leeg voor de hoogte uit de tekening.")
         self.show()
 
 
@@ -9679,9 +9702,13 @@ class PersonSet(ShapeSet):
         ShapeSet.build_list(self, parent)
 
     def build_extra(self, fr):
-        ttk.Label(fr, text="Staat op", style="Muted.TLabel").grid(row=4, column=0, columnspan=6, sticky="w", pady=(6, 0))
-        self.var_on = tk.StringVar(value="")
-        ttk.Label(fr, textvariable=self.var_on, style="Small.TLabel").grid(row=5, column=0, columnspan=6, sticky="w")
+        ttk.Label(fr, text="Z (m)", style="Muted.TLabel").grid(row=4, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        box = ttk.Frame(fr, style="Inner.TFrame")
+        box.grid(row=5, column=0, columnspan=6, sticky="ew")
+        self.height = HeightField(self.app, box, self._height_info, self._height_set)
+        self.height.entry.pack(side="left")
+        self.height.note.configure(wraplength=self.app.S(260))
+        self.height.note.pack(side="left", padx=(10, 0))
         ttk.Label(fr, text="In beeld (lengte in Follow-Me-pixels)", style="Muted.TLabel").grid(
             row=6, column=0, columnspan=6, sticky="w", pady=(6, 0))
         self.var_cams = tk.StringVar(value="")
@@ -9689,19 +9716,32 @@ class PersonSet(ShapeSet):
         self.lbl_cams.grid(row=7, column=0, columnspan=6, sticky="w")
         return 8
 
+    def _height_info(self):
+        o = self.current()
+        if o is None or self.app.stage is None:
+            return None
+        z, on = self.app.person_floor(o, own=False)
+        return z, z, 1.0, o.own_z(), on
+
+    def _height_set(self, v):
+        o = self.current()
+        if o is not None and o.own_z() != v:
+            o.set_z(v)
+            self.invalidate()
+
     def load_extra(self, o):
         self.load_info()
 
     def load_info(self):
-        """Velden 'Staat op' en 'In beeld' bijwerken (na verslepen, nieuwe zichtlijn of andere camera)."""
+        """Velden Z en 'In beeld' bijwerken (na verslepen, nieuwe zichtlijn of andere camera)."""
         app = self.app
         o = self.current()
         if o is None or app.stage is None:
-            self.var_on.set("")
+            self.height.show()
             self.var_cams.set("")
             return
-        z, on = app.person_floor(o)
-        self.var_on.set("%s  (%s m)" % (on, fmt(z, 2)))
+        if app.root.focus_get() is not self.height.entry:        # niet tijdens het typen
+            self.height.show()
         lines = []
         if app._analysis_usable():
             for i, c in enumerate(app.analysis.cameras):
@@ -9913,7 +9953,7 @@ def hist_label(before, after):
         if diff == {"off"}:
             return "%s '%s' %s" % (word, name, "gewist" if cb.get("off") else "terug"), None, (sec, k)
         if diff == {"hz"}:
-            what = "podiumhoogte"
+            what = "hoogte" if key == "persons" else "podiumhoogte"
         elif diff <= {"x", "y", "z", "cx", "cy"}:
             what = "verplaatst"
         elif diff <= {"pan", "tilt", "roll", "rot", "angle"}:
@@ -10620,20 +10660,21 @@ class App:
         self.pdf_parts = pdf_parts()
         info = ttk.Frame(st, style="Inner.TFrame")
         info.grid(row=0, column=0, sticky="ew")
-        info.columnconfigure(0, weight=3)
-        info.columnconfigure(1, weight=1)
+        info.columnconfigure(0, weight=1, uniform="i")       # twee naast elkaar: zo past alles ook bij 150 % (v0.037.1)
+        info.columnconfigure(1, weight=1, uniform="i")
         self.lbl_info_head = ttk.Label(info, text="Projectgegevens", style="Value.TLabel")
         self.lbl_info_head.grid(row=0, column=0, columnspan=2, sticky="w")
         self.ent_show = ttk.Entry(info, textvariable=self.var_project, width=22)
-        self.ent_venue = ttk.Entry(info, textvariable=self.var_venue, width=22)
-        self.ent_client = ttk.Entry(info, textvariable=self.var_client, width=22)
+        self.ent_venue = ttk.Entry(info, textvariable=self.var_venue, width=10)
+        self.ent_client = ttk.Entry(info, textvariable=self.var_client, width=10)
         self.ent_showdate = ttk.Entry(info, textvariable=self.var_showdate, width=14)
         self.ent_rev = ttk.Entry(info, textvariable=self.var_rev, width=5)
-        r = 1
-        for lab, w in (("Show", self.ent_show), ("Venue", self.ent_venue), ("Klant", self.ent_client)):
-            ttk.Label(info, text=lab, style="Muted.TLabel").grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
-            w.grid(row=r + 1, column=0, columnspan=2, sticky="ew")
-            r += 2
+        for lab, w, r, c, span in (("Show", self.ent_show, 1, 0, 2), ("Venue", self.ent_venue, 3, 0, 1),
+                                   ("Klant", self.ent_client, 3, 1, 1)):
+            ttk.Label(info, text=lab, style="Muted.TLabel").grid(row=r, column=c, columnspan=span, sticky="w", pady=(4, 0),
+                                                                 padx=(8 * c, 0))
+            w.grid(row=r + 1, column=c, columnspan=span, sticky="ew", padx=(8 * c, 0))
+        r = 5
         ttk.Label(info, text="Showdatum", style="Muted.TLabel").grid(row=r, column=0, sticky="w", pady=(4, 0))
         ttk.Label(info, text="Revisie (v)", style="Muted.TLabel").grid(row=r, column=1, sticky="w", padx=(8, 0),
                                                                       pady=(4, 0))
@@ -10651,13 +10692,15 @@ class App:
         self.txt_note.grid(row=r + 3, column=0, columnspan=2, sticky="ew")
         self.lbl_calc_head = ttk.Label(st, text="Berekening", style="Value.TLabel")
         self.lbl_calc_head.grid(row=1, column=0, sticky="w", pady=(12, 0))
-        rows = [("Doelhoogte boven podium (m)", ttk.Entry(st, textvariable=self.var_target, width=22)),
-                ("Beeldresolutie Follow-Me", ttk.Combobox(st, textvariable=self.var_res,
-                                                          values=list(RESOLUTIONS.keys()),
-                                                          state="readonly", width=20))]
-        for r, (lab, w) in enumerate(rows, start=1):
-            ttk.Label(st, text=lab, style="Muted.TLabel").grid(row=r * 2, column=0, sticky="w", pady=(4, 0))
-            w.grid(row=r * 2 + 1, column=0, sticky="ew")
+        calc = ttk.Frame(st, style="Inner.TFrame")
+        calc.grid(row=2, column=0, sticky="ew")
+        rows = [("Doelhoogte (m)", ttk.Entry(calc, textvariable=self.var_target, width=10)),
+                ("Beeldresolutie", ttk.Combobox(calc, textvariable=self.var_res, values=list(RESOLUTIONS.keys()),
+                                                state="readonly", width=10))]
+        for c, (lab, w) in enumerate(rows):
+            calc.columnconfigure(c, weight=1, uniform="c")
+            ttk.Label(calc, text=lab, style="Muted.TLabel").grid(row=0, column=c, sticky="w", pady=(4, 0), padx=(8 * c, 0))
+            w.grid(row=1, column=c, sticky="ew", padx=(8 * c, 0))
         st.columnconfigure(0, weight=1)
         self.ent_target = rows[0][1]
         self.cmb_res = rows[1][1]
@@ -10671,14 +10714,14 @@ class App:
         # tekening: bestand en eenheid (v0.037: hoorde bij Wereld)
         dx = ttk.Frame(st, style="Inner.TFrame")
         dx.grid(row=20, column=0, sticky="ew", pady=(12, 0))
-        ttk.Label(dx, text="Tekening", style="Value.TLabel").pack(anchor="w")
-        self.lbl_world_file = ttk.Label(dx, text="Nog geen DXF geopend.", style="Muted.TLabel", wraplength=S(LIST_W - 10))
-        self.lbl_world_file.pack(anchor="w")
         urow = ttk.Frame(dx, style="Inner.TFrame")
-        urow.pack(fill="x", pady=(2, 0))
-        ttk.Label(urow, text="DXF-eenheid", style="Muted.TLabel").pack(side="left")
-        self.cmb_unit = ttk.Combobox(urow, textvariable=self.var_unit, values=list(DXF_UNITS.keys()), state="readonly", width=6)
-        self.cmb_unit.pack(side="left", padx=(8, 0))
+        urow.pack(fill="x")
+        ttk.Label(urow, text="Tekening", style="Value.TLabel").pack(side="left")
+        self.cmb_unit = ttk.Combobox(urow, textvariable=self.var_unit, values=list(DXF_UNITS.keys()), state="readonly", width=5)
+        self.cmb_unit.pack(side="right")
+        ttk.Label(urow, text="DXF-eenheid", style="Muted.TLabel").pack(side="right", padx=(0, 8))
+        self.lbl_world_file = ttk.Label(dx, text="Nog geen DXF geopend.", style="Muted.TLabel", wraplength=S(LIST_W - 10))
+        self.lbl_world_file.pack(anchor="w", pady=(2, 0))
         self.cmb_unit.bind("<<ComboboxSelected>>", lambda e: self.on_unit_change())
         self._build_track(tt)
         self.nb_left.bind("<<NotebookTabChanged>>", lambda e: self._on_left_tab())
@@ -11591,7 +11634,7 @@ class App:
             txt = ("Personen zijn meetpoppen: ze laten zien hoe groot iemand in beeld is (in Follow-Me-pixels, van voeten tot "
                    "kruin) en of hij achter een obstakel staat. Ze tellen niet mee voor de heatmap en blokkeren geen zicht."
                    "\n\n+ Persoon = klik op de tekening. Een persoon staat vanzelf op de vloer eronder, of bovenop een obstakel "
-                   "als je hem daarop zet. Sleep om te verplaatsen; rondje = kijkrichting (Shift = per 1°).\n\n"
+                   "als je hem daarop zet. Z zelf typen kan ook; verplaats je hem daarna, dan staat hij weer op de vloer. Sleep om te verplaatsen; rondje = kijkrichting (Shift = per 1°).\n\n"
                    "Aanzicht 'Operator' toont het beeld zoals de volgspotter het ziet; 1:1 = pixel-op-pixel.")
         else:
             txt = ("Sleep een camera op de tekening om hem te verplaatsen.\n\nGetallen aanpassen met de pijltjes of het "
@@ -12971,6 +13014,7 @@ class App:
         t_c0 = time.perf_counter()
         if "cameras" in d:
             self._draw_cameras()
+        self.raise_chosen()
         t_v0 = time.perf_counter()
         if "values" in d:
             self._update_values()
@@ -13182,6 +13226,7 @@ class App:
             tcol = self.tracking_color(name)
             if not (page or tcol):
                 continue
+            was = set(cv.find_withtag("track")) if sel else ()
             for pts in rim:
                 xy = [v for x, y in pts for v in self.w2s(x, y)]
                 if sel or tcol:
@@ -13192,10 +13237,21 @@ class App:
                 pts = [q for line in rim for q in line]
                 a, b = self.w2s(min(q[0] for q in pts), max(q[1] for q in pts)), self.w2s(max(q[0] for q in pts), min(q[1] for q in pts))
                 self.area_label(a + b, name, sel, ("track", "trackname"))
+            if sel:
+                for k in cv.find_withtag("track"):
+                    if k not in was:
+                        cv.addtag_withtag("front", k)
         if cv.find_withtag("zone"):
             cv.tag_raise("zone")
         if cv.find_withtag("obst"):
             cv.tag_raise("obst")
+        self.raise_chosen()
+
+    def raise_chosen(self):
+        """Ben je in Tracking area met iets bezig, dan staat alles daarvan (rand, naam, grepen) vooraan, ook voor camera's en
+        personen (v0.037.1)."""
+        if self.on_track_page():
+            self.canvas.tag_raise("front")
 
     def area_label(self, box, name, sel, tags):
         """Naam van een gebied op de plattegrond, met een rustig vlakje erachter: ook op een volle heatmap te lezen. box = de
@@ -14035,8 +14091,13 @@ class App:
 
 
     # ------------------------------------------------------------- personen
-    def person_floor(self, p):
-        return person_floor(self.stage, self.obstacles, self.zones, p.x, p.y)
+    def person_floor(self, p, own=True):
+        """(hoogte, waar hij op staat) van een persoon; own=False: zonder de zelf getypte hoogte."""
+        if own and p.own_z() is not None:
+            return p.own_z(), "zelf ingevuld"
+        part = self.part_at(p.x, p.y)
+        area = 0.0 if part is None else stage_islands(self.stage)[0][part.island].area
+        return person_floor(self.stage, self.obstacles, self.zones, p.x, p.y, part, area)
 
     def _person_occ(self):
         """Zichtlijn-index voor personen (opnieuw als de obstakels veranderen); None tijdens slepen van iets dat
@@ -16198,10 +16259,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("tracking area", "gebieden uit de tekening", "gebieden", "obstakels", "vrije vorm en omtrek uit DXF",
-              "aanwijzen, lagen en blokken", "ongedaan maken (Ctrl+Z)", "PDF", "PDF-pakket", "camera's",
-              "3D-solids en podium uit de tekening", "lenzen vergelijken en dekking", "snelheid: klikken in menu's")
-ZT_ADVICE = ("volledig", "gebieden, obstakels, aanwijzen, het projectbestand en Ctrl+Z zijn omgebouwd")
+ZT_CHANGED = ("personen (meetpoppen)", "tracking area", "gebieden uit de tekening", "gebieden", "obstakels",
+              "aanwijzen, lagen en blokken", "ongedaan maken (Ctrl+Z)", "PDF")
+ZT_ADVICE = ("gericht", "personen, gekozen gebied vooraan en geheugen na een keuze; v0.037 is al volledig getest")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -16467,6 +16527,7 @@ class SelfTest:
             return
         self.wait(lambda: app.scene is None or app.scene.pick_ready, 60)      # zoekindex op de achtergrond telt mee (v0.036)
         gc.collect()
+        self.mem_first = app.scene is not None and not app.scene.from_cache     # nu, later kan hij opnieuw geopend zijn
         self.mem_after_open = process_memory_mb()           # v0.030: geheugen direct na het openen
         self.auto_was = app.var_auto.get()
         app.var_auto.set(True)
@@ -17579,6 +17640,19 @@ class SelfTest:
         ss.apply()
         self.check("naam typen + Enter", o.name == "Zelftest-%s" % noun and self._row(o.name) is not None)
         self.root.focus_set()
+        if ss.KEY != "person":
+            app.cameras[0], keep_c = app.cameras[0].copy(), app.cameras[0]
+            app.cameras[0].x, app.cameras[0].y = o.x, o.y
+            app._draw_cameras()
+            app.raise_chosen()
+            cv = app.canvas
+            order = {k: i for i, k in enumerate(cv.find_all())}
+            mine = [order[k] for k in cv.find_withtag("front")]
+            self.check("waar je mee bezig bent staat vooraan, ook voor een camera", mine and min(mine) > max(
+                order[k] for k in cv.find_withtag("cam")), "%d onderdelen" % len(mine))
+            app.cameras[0] = keep_c
+            app._draw_cameras()
+            app.raise_chosen()
         self.check("grepen alleen op eigen tabblad", bool(app.canvas.find_withtag("handle")))
         self.tab("cam")
         own = set(app.canvas.find_withtag(ss.KEY)) & set(app.canvas.find_withtag("handle"))
@@ -18006,8 +18080,33 @@ class SelfTest:
             return
         self.check("kijkt naar de zaal", per.rot == person_default_rot(per.x, per.y, app.cameras), fmt(per.rot, 0))
         z0, on = app.person_floor(per)
-        self.check("staat vanzelf op de vloer", ss.var_on.get().startswith(on) and fmt(z0, 2) in ss.var_on.get(),
-                   ss.var_on.get())
+        ss.load_info()
+        self.check("staat vanzelf op de vloer: Z ingevuld, met waar die van is", ss.height.var.get() == fmt(z0, 2) and
+                   ss.height.note.cget("text") == on and "DXF" not in on, "%s, %s" % (ss.height.var.get(), on))
+        px0 = app.person_info(per, 0)["px"]
+        ss.height.var.set(fmt(z0 + 2.0, 2))
+        ss.height.apply()
+        app.render_now()
+        self.check("Z zelf typen: hij staat hoger, het beeld rekent mee", abs(app.person_floor(per)[0] - z0 - 2.0) < 0.006 and
+                   ss.height.note.cget("text").startswith("zelf ingevuld") and app.person_info(per, 0)["px"] != px0 and
+                   Person.from_dict(json.loads(json.dumps(per.to_dict()))).own_z() == per.own_z(), ss.height.note.cget("text"))
+        ss.height.var.set("")
+        ss.height.apply()
+        self.check("Z leegmaken: weer op de vloer", per.own_z() is None and ss.height.var.get() == fmt(z0, 2))
+        per.set_z(z0 + 1.0)
+        old_x = per.x
+        ss.place_at(per.x + 0.5, per.y)
+        self.check("verplaatsen: weer de hoogte van de vloer", per.own_z() is None and "hz" not in per.to_dict())
+        ss.place_at(old_x, per.y)
+        per.set_z(None)
+        area = app.part_at(per.x, per.y) or next((q for q in app.zones if q.contains(per.x, per.y)), None)
+        if area is not None and len([q for q in app.zones if q.contains(per.x, per.y)]) + (1 if app.part_at(per.x, per.y) else 0) == 1:
+            keep, area.hz = area.hz, 6.5
+            z6, on6 = app.person_floor(per)
+            area.hz = keep
+            self.check("eigen podiumhoogte: persoon gaat mee", z6 == 6.5 and area.name in on6, on6)
+        ss.select(ss.items.index(per))
+        app.render_now()
         info = app.person_info(per, 0)
         pc = PosedCamera(cam, an.res)
         mid = (per.x, per.y, z0 + per.h / 2.0)
@@ -19465,6 +19564,7 @@ class SelfTest:
         app._hist_check(force=True)
         n_u = len(app.history.undo_stack)
         was = self.state()
+        old = weakref.ref(app.stage)
         app.world_set_role([hit], new)
         app.var_fmax.set("17,5")
         app._world_fmax()
@@ -19477,6 +19577,7 @@ class SelfTest:
         app._sync_tracking_areas()                    # ook als er tussendoor getekend wordt
         self._wait_load()
         self.check("Ctrl+Z na een keuze: gebieden en rondjes precies als eerst", self.state() == was)
+        self.check("vorige indeling is uit het geheugen", old() is None or old() is app.stage)
         self.check("info: doorrekenen opgesplitst", True, "rekenen (achtergrond) %.1f s, de rest %.1f s%s" % (
             t_work, max(0.0, t_apply - t_work), prof))
         self.check("terugzetten: indeling als eerst", app.layout().key() == lay0)
@@ -19562,7 +19663,7 @@ class SelfTest:
         src = open(__file__, encoding="utf-8").read() if os.path.isfile(__file__) else ""
         self.check("snelle kopie zonder pickle (geen code uit een bestand)", "import " + "pickle" not in src)
         mb0 = getattr(self, "mem_after_open", None)
-        first = not sc.from_cache                  # allereerste keer openen maakt de snelle kopie: eenmalig meer geheugen
+        first = getattr(self, "mem_first", not sc.from_cache)   # allereerste keer openen maakt de snelle kopie: eenmalig meer geheugen
         self.check("geheugen na openen < %d MB" % MEM_OPEN_MAX, first or mb0 is None or mb0 < MEM_OPEN_MAX, "%s MB%s (na alle tests: %s MB)" % (
             "?" if mb0 is None else int(mb0), ", eerste keer openen (telt niet)" if first else "",
             "?" if process_memory_mb() is None else int(process_memory_mb())))
