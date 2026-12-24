@@ -58,7 +58,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.041"
+VERSION = "v0.042"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2309,7 +2309,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.041"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.042"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -3852,103 +3852,174 @@ def occlusion_steps(tris, origin, cells, keys=None):
     return (yield from occlusion_query_steps(bins, cells, keys))
 
 
+class OccTris:
+    """Alle vlakken die kunnen blokkeren, één keer voorbereid (v0.042): los van de camera, dus voor elke plek opnieuw te gebruiken.
+    Na prepare_steps staan de vlakken op hoogte (hoogste eerst); num = per vlak zmax, zmin, middelpunt x, y, z en straal, plat achter
+    elkaar (zuinig met geheugen); tops = -zmax, om op te zoeken."""
+
+    def __init__(self, tris):
+        self.tris, self.num, self.tops = tris, None, None
+
+    def __bool__(self):
+        return bool(self.tris)
+
+    def __len__(self):
+        return len(self.tris)
+
+    def prepare_steps(self):
+        if self.num is not None:
+            return
+        rows, sqrt, clock = [], math.sqrt, time.perf_counter
+        t_last = clock()
+        for k, t in enumerate(self.tris):
+            if k & 255 == 0 and clock() - t_last > OCC_SLICE:
+                t_last = clock()
+                yield 0.0
+            (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = t
+            mx, my, mz = (x1 + x2 + x3) / 3.0, (y1 + y2 + y3) / 3.0, (z1 + z2 + z3) / 3.0
+            rad = sqrt(max((x1 - mx) ** 2 + (y1 - my) ** 2 + (z1 - mz) ** 2, (x2 - mx) ** 2 + (y2 - my) ** 2 + (z2 - mz) ** 2,
+                           (x3 - mx) ** 2 + (y3 - my) ** 2 + (z3 - mz) ** 2))
+            rows.append((max(z1, z2, z3), min(z1, z2, z3), mx, my, mz, rad, t))
+        rows.sort(key=lambda r: -r[0])
+        yield 0.0
+        self.tops = array.array("d", [-r[0] for r in rows])
+        self.tris = [r[6] for r in rows]
+        self.num = array.array("d", [v for r in rows for v in r[:6]])
+
+
 def occlusion_bins_steps(tris, origin, cells):
-    """Vlakken in hoek-vakjes (azimut x elevatie) rond de camera zetten, voor alle doelpunten in cells (het hele
-    raster: dan kan dezelfde indeling later voor elk deel van het raster gebruikt worden, bv. na pan/tilt).
-    Generator (fractie 0..0,5); returnwaarde = indeling voor occlusion_query_steps."""
+    """Vlakken in hoek-vakjes (azimut x elevatie) rond de camera zetten, alleen voor de doelpunten in cells. Generator (fractie
+    0..0,5); returnwaarde = indeling voor occlusion_query_steps.
+    Snel sinds v0.042: een vlak doet alleen mee in een vakje als het daar echt tussen kan zitten. De zichtlijn loopt van de camera
+    naar het doel, dus een vlak dat lager ligt dan allebei (de vloer) of hoger dan allebei (het dak) kan niets afdekken, en een vlak
+    achter het verste doelpunt ook niet."""
     ox, oy, oz = origin
-    atan2, sqrt, pi = math.atan2, math.sqrt, math.pi
+    atan2, asin, sqrt, pi = math.atan2, math.asin, math.sqrt, math.pi
     clock = time.perf_counter
+    NA, NE = OCC_BINS
+    wa = 2 * pi / NA
+    out = {"origin": origin, "bins": {}, "elo": 0.0, "we": 1.0, "wa": wa}
+    if not cells or not tris:
+        return out
+    ts = tris if isinstance(tris, OccTris) else OccTris(tris)
+    yield from ts.prepare_steps()
     t_last = clock()
-    elo = ehi = None
-    pz_lo = pz_hi = None
+    pol = []
     for q, (x, y, z) in enumerate(cells):
         if q & 255 == 0 and clock() - t_last > OCC_SLICE:
             t_last = clock()
             yield 0.0
-        if pz_lo is None or z < pz_lo:
-            pz_lo = z
-        if pz_hi is None or z > pz_hi:
-            pz_hi = z
         dx, dy, dz = x - ox, y - oy, z - oz
-        el = atan2(dz, sqrt(dx * dx + dy * dy))
-        if elo is None or el < elo:
-            elo = el
-        if ehi is None or el > ehi:
-            ehi = el
-    out = {"origin": origin, "bins": {}, "elo": 0.0, "we": 1.0, "wa": 2 * pi / OCC_BINS[0]}
-    if elo is None or not tris:
-        return out
-    NA = OCC_BINS[0]
-    NE = OCC_BINS[1]
-    elo -= 1e-6
-    ehi += 1e-6
-    wa = 2 * pi / NA
-    we = (ehi - elo) / NE
+        h = sqrt(dx * dx + dy * dy)
+        pol.append((atan2(dz, h), atan2(dy, dx), sqrt(h * h + dz * dz), z))
+    elo = min(p[0] for p in pol) - 1e-6
+    we = (max(p[0] for p in pol) + 1e-6 - elo) / NE
+    # per vakje: laagste en hoogste doelpunt (de camera telt mee) en het verste
+    lim = {}
+    cols = [0] * NE                                          # per rij: welke kolommen er doelpunten hebben (bits)
+    for q, (el, az, dist, z) in enumerate(pol):
+        if q & 255 == 0 and clock() - t_last > OCC_SLICE:
+            t_last = clock()
+            yield 0.0
+        i, j = min(NA - 1, int((az + pi) / wa)), min(NE - 1, int((el - elo) / we))
+        b = lim.get(j * NA + i)
+        if b is None:
+            lim[j * NA + i] = [min(z, oz), max(z, oz), dist]
+            cols[j] |= 1 << i
+        else:
+            if z < b[0]:
+                b[0] = z
+            elif z > b[1]:
+                b[1] = z
+            if dist > b[2]:
+                b[2] = dist
+    zlo, zhi, far = min(b[0] for b in lim.values()), max(b[1] for b in lim.values()), max(b[2] for b in lim.values())
+    anycol = 0
+    for c in cols:
+        anycol |= c
     bins = {}
-    ntri = len(tris)
-    for k, t in enumerate(tris):
-        # v0.030.2: teruggeven op tijd, niet per 1500 vlakken (grote vloervlakken in veel vakjes duurden op de
-        # laptop tot 0,35 s per stap: dan hapert de interface)
+    num, faces = ts.num, ts.tris
+    ntri = bisect.bisect_left(ts.tops, -zlo)                 # hoogste eerst: vanaf hier ligt alles onder elke zichtlijn
+    full = (1 << NA) - 1
+
+    def span_bits(lo, hi):
+        """Kolommen tussen twee richtingen (rad, mag over de naad)."""
+        if hi - lo >= 2 * pi:
+            return full
+        if lo < -pi:
+            return span_bits(-pi, hi) | span_bits(lo + 2 * pi, pi)
+        if hi > pi:
+            return span_bits(lo, pi) | span_bits(-pi, hi - 2 * pi)
+        i0, i1 = max(0, int((lo + pi) / wa)), min(NA - 1, int((hi + pi) / wa))
+        return ((1 << (i1 - i0 + 1)) - 1) << i0
+
+    for k in range(ntri):
         if k & 31 == 0 and clock() - t_last > OCC_SLICE:
             t_last = clock()
             yield 0.5 * k / ntri
-        (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = t
-        # horizontaal vlak: blokkeert alleen als er doelpunten aan de andere kant liggen dan de camera
-        if abs(z1 - z2) < 0.02 and abs(z1 - z3) < 0.02:
-            if (z1 < oz and z1 <= pz_lo) or (z1 > oz and z1 >= pz_hi):
+        ztop, zbot, mx, my, mz, rad = num[6 * k:6 * k + 6]
+        if zbot >= zhi:
+            continue
+        ax, ay = mx - ox, my - oy
+        h = sqrt(ax * ax + ay * ay)
+        dmin = sqrt(h * h + (mz - oz) ** 2) - rad            # ondergrens van de afstand camera -> vlak
+        if dmin > far:
+            continue
+        if h > rad:                                          # grof: de cirkel om het vlak heen
+            a, w = atan2(ay, ax), asin(rad / h) + 1e-9
+            if not span_bits(a - w, a + w) & anycol:
                 continue
-        rz = (z1 - oz, z2 - oz, z3 - oz)
+        t = faces[k]
+        (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = t
         h1 = sqrt((x1 - ox) ** 2 + (y1 - oy) ** 2)
         h2 = sqrt((x2 - ox) ** 2 + (y2 - oy) ** 2)
         h3 = sqrt((x3 - ox) ** 2 + (y3 - oy) ** 2)
         hmax = max(h1, h2, h3)
         hmin = _dist_point_tri2d(ox, oy, t)
-        zmax = max(rz)
-        zmin = min(rz)
+        zmax, zmin = ztop - oz, zbot - oz
         # dicht bij de camera (beugel / truss waaraan hij hangt): negeren
         if hmax < OCC_NEAR and max(abs(zmin), abs(zmax)) < OCC_NEAR:
             continue
         # elevatiegrenzen (conservatief: hoogste punt op kleinste horizontale afstand)
         e_hi = atan2(zmax, hmin) if zmax >= 0 else atan2(zmax, hmax)
         e_lo = atan2(zmin, hmax) if zmin >= 0 else atan2(zmin, hmin)
-        if e_hi < elo or e_lo > ehi:
+        j0, j1 = max(0, int((e_lo - elo) / we)), min(NE - 1, int((e_hi - elo) / we))
+        if j1 < j0 or e_hi < elo:
             continue
-        j0 = max(0, int((e_lo - elo) / we))
-        j1 = min(NE - 1, int((e_hi - elo) / we))
         if hmin <= 1e-9:
-            spans = [(-pi, pi)]                  # camera staat boven/onder het vlak: alle richtingen
+            bits = full                                      # camera staat boven/onder het vlak: alle richtingen
         else:
-            spans = _angle_span(atan2(y1 - oy, x1 - ox), atan2(y2 - oy, x2 - ox), atan2(y3 - oy, x3 - ox))
-        e1 = (x2 - x1, y2 - y1, z2 - z1)
-        e2 = (x3 - x1, y3 - y1, z3 - z1)
-        tv = (ox - x1, oy - y1, oz - z1)
-        qv = (tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0])
-        # ondergrens van de afstand camera -> vlak (middelpunt min straal): verder weg dan het doelpunt
-        # kan een vlak het zicht niet blokkeren
-        mx, my, mz = (x1 + x2 + x3) / 3.0, (y1 + y2 + y3) / 3.0, (z1 + z2 + z3) / 3.0
-        rad = sqrt(max((x1 - mx) ** 2 + (y1 - my) ** 2 + (z1 - mz) ** 2, (x2 - mx) ** 2 + (y2 - my) ** 2 + (z2 - mz) ** 2,
-                       (x3 - mx) ** 2 + (y3 - my) ** 2 + (z3 - mz) ** 2))
-        dmin = sqrt((mx - ox) ** 2 + (my - oy) ** 2 + (mz - oz) ** 2) - rad
-        rec = (dmin, e1[0], e1[1], e1[2], e2[0], e2[1], e2[2], tv[0], tv[1], tv[2], qv[0], qv[1], qv[2],
-               e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2])
-        for lo, hi in spans:
-            i0 = max(0, int((lo + pi) / wa))
-            i1 = min(NA - 1, int((hi + pi) / wa))
-            for j in range(j0, j1 + 1):
-                base = j * NA
-                for i in range(i0, i1 + 1):
-                    lst = bins.get(base + i)
-                    if lst is None:
-                        bins[base + i] = [rec]
-                    else:
-                        lst.append(rec)
+            bits = 0
+            for lo, hi in _angle_span(atan2(y1 - oy, x1 - ox), atan2(y2 - oy, x2 - ox), atan2(y3 - oy, x3 - ox)):
+                bits |= span_bits(lo, hi)
+        rec = None
+        for j in range(j0, j1 + 1):
+            hit = cols[j] & bits
+            while hit:
+                low = hit & -hit
+                hit ^= low
+                b = j * NA + low.bit_length() - 1
+                lo, hi, dist = lim[b]
+                if ztop <= lo or zbot >= hi or dmin > dist:
+                    continue
+                if rec is None:
+                    e1 = (x2 - x1, y2 - y1, z2 - z1)
+                    e2 = (x3 - x1, y3 - y1, z3 - z1)
+                    tv = (ox - x1, oy - y1, oz - z1)
+                    qv = (tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0])
+                    rec = (dmin, e1[0], e1[1], e1[2], e2[0], e2[1], e2[2], tv[0], tv[1], tv[2], qv[0], qv[1], qv[2],
+                           e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2])
+                lst = bins.get(b)
+                if lst is None:
+                    bins[b] = [rec]
+                else:
+                    lst.append(rec)
     for q, lst in enumerate(bins.values()):
         lst.sort()                           # dichtstbijzijnde vlakken eerst: vroeg stoppen per doelpunt
         if q & 15 == 0 and clock() - t_last > OCC_SLICE:
             t_last = clock()
-            yield 0.5                        # ook het sorteren in stukjes (was op de laptop ~2,6 s in één keer)
-    out.update(bins=bins, elo=elo, we=we, wa=wa)
+            yield 0.5
+    out.update(bins=bins, elo=elo, we=we)
     return out
 
 
@@ -4086,12 +4157,11 @@ class Sightline:
       status(an, dragging, auto) -> (tekst, soort) met soort "ok" / "bezig" / "fout", of None (geen obstakels)
       forced         -> True na Bereken (ook rekenen als automatisch uit staat); gaat uit als alles klaar is
       reset()        -> alles vergeten (nieuwe stage)
-    Gedrag: camera verschuiven = opnieuw rekenen; pan/tilt/lens = alleen de nieuw zichtbare cellen (de indeling
-    van de vlakken blijft per camera bewaard, maximaal MAX_BINS camera's); obstakels wijzigen = alles opnieuw;
+    Gedrag: camera verschuiven = opnieuw rekenen; pan/tilt/lens = alleen de nieuw zichtbare cellen;
+    obstakels wijzigen = alles opnieuw;
     gebied hernoemen = niets (de sleutel bevat geen namen). Grof raster (slepen) wordt niet afgemaakt."""
 
     MAX_MASKS = 150
-    MAX_BINS = 3          # bewaarde vlakken-indelingen (~190 MB per stuk bij een grote zaal), één per camera
 
     def __init__(self):
         self.reset()
@@ -4100,7 +4170,6 @@ class Sightline:
         self.masks = {}
         self.forced = False
         self.frac = 0.0
-        self._bins = {}
         self._tris = (None, [])
         self._gen = None
         self._cur = None
@@ -4170,28 +4239,12 @@ class Sightline:
         return self._gen is not None
 
     def _triangles(self, an):
+        """De vlakken, één keer voorbereid zolang de obstakels gelijk blijven (OccTris)."""
         if self._tris[0] != an.occ_sig:
-            self._tris = (an.occ_sig, occluder_triangles(an.stage, an.obstacles))
+            self._tris = (an.occ_sig, OccTris(occluder_triangles(an.stage, an.obstacles)))
         return self._tris[1]
 
-    def bins_kept(self):
-        """Aantal bewaarde vlakken-indelingen (voor de zelftest)."""
-        return len(self._bins)
-
     def _job(self, an, cam_i, okey, origin, idxs):
-        """Indeling per camera bewaren (camera i -> (sleutel, indeling)); de langst niet gebruikte valt eruit."""
-        binning = None
-        for slot, (key, b) in list(self._bins.items()):
-            if key == okey:
-                binning = b
-                del self._bins[slot]
-                break
-        if binning is None:
-            binning = yield from occlusion_bins_steps(self._triangles(an), origin, an.cells)
-        self._bins.pop(cam_i, None)
-        while len(self._bins) >= self.MAX_BINS:
-            del self._bins[next(iter(self._bins))]
-        self._bins[cam_i] = (okey, binning)
         gc_ = an.grid.cells
         cells = []
         keys = []
@@ -4199,10 +4252,10 @@ class Sightline:
         for q, k in enumerate(idxs):                  # v0.030.2: ook dit in stukjes (121.000 cellen bij Disney)
             if q & 1023 == 0 and time.perf_counter() - t_last > OCC_SLICE:
                 t_last = time.perf_counter()
-                yield 0.5
+                yield 0.0
             cells.append(an.cells[k])
             keys.append((gc_[k][0], gc_[k][1]))
-        return (yield from occlusion_query_steps(binning, cells, keys))
+        return (yield from occlusion_steps(self._triangles(an), origin, cells, keys))
 
 
 # ===========================================================================
@@ -6377,9 +6430,10 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
         rim = chains_pl(analysis.track_outline(sel))
         pdf.polylines(rim, "#FFFFFF", 3.2)
         pdf.polylines(rim, single.color, 1.6)
-    for name, rim, at in analysis.grid.shapes if getattr(pdf, "zones", ()) is not None else ():
+    names = getattr(pdf, "area_names", False) and len(analysis.grid.areas) > 1        # alleen waar de tabel ernaar verwijst (v0.042)
+    for name, rim, at in analysis.grid.shapes if names and getattr(pdf, "zones", ()) is not None else ():
         c = P(*at)
-        pdf.text(c[0], c[1] + 3, name, 8.0, True, "#14703F", "center")
+        pdf.text(c[0], c[1] + 3, name, 7.0, True, "#14703F", "center")
     for zn in getattr(pdf, "zones", ()) or ():
         if single is not None and (not single.areas or zn.name in single.areas):      # hoort bij de tracking area
             pts = [P(x, y) for x, y in zn.corners()]
@@ -6387,12 +6441,11 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
             pdf.polygon(pts, stroke=single.color, lw=1.8)
         else:
             pdf.polygon([P(x, y) for x, y in zn.corners()], stroke=KIND_COLOR["floor"], lw=1.0, dash=(4, 2))
-        c = P(zn.x, zn.y)
-        pdf.text(c[0], c[1] + 3, zn.name, 8.0, True, "#14703F", "center")
+        if names:
+            c = P(zn.x, zn.y)
+            pdf.text(c[0], c[1] + 3, zn.name, 7.0, True, "#14703F", "center")
     for o in analysis.obstacles:
         pdf.polygon([P(x, y) for x, y in o.corners()], fill=OBST_FILL, stroke=OBST_LINE, lw=0.8)
-        c = P(o.x, o.y)
-        pdf.text(c[0], c[1] + 3, o.name, 6.5, False, PDF_TEXT, "center")
     if mode in HEAT_MULTICAM:
         gaps = analysis.gaps() if mode == "shared" else analysis.weak_overlap()
         for rx0, ry0, rx1, ry1, col in heat_runs(analysis.grid, ["g" if gp else "-" for gp in gaps]):
@@ -7355,6 +7408,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
     titles = []
     for no, (title, sub, fn, kind) in enumerate(pages, start=1):
         pdf.new_page()
+        pdf.area_names = kind in ("multicam", "camera")          # op de andere pagina's geen namen van gebieden
         if title == "cover":
             _pdf_cover(pdf, show, info, author, export_date, analysis)
             titles.append(("cover", tx("pdf_doc")))
@@ -12819,6 +12873,7 @@ class App:
         self._quality_shown = DEFAULT_THRESHOLDS       # grenzen waarmee legenda en heatmap het laatst getekend zijn
         self.setups, self.setup = [Setup("Opstelling 1")], 0       # opstellingen, en welke openstaat (v0.041)
         self._setup_win = None
+        self._cad_names = False                        # na openen: gebieden die nog als een laag of blok heten een gewone naam geven
         self.mc_screens = "naast"                      # multicam: opstelling van de schermen (v0.040)
         self.own_quality = None                        # eigen grenzen van dit project (Goed, Matig) of None = de ijking
         set_quality_thresholds()
@@ -14716,6 +14771,21 @@ class App:
                 z.old = False
                 z.hz = z.z if zone_floor(st, z)[2] < 0.5 else None
 
+    def _clean_names(self):
+        """Gebied uit een oud project dat nog als een laag of blok uit de tekening heet ('H260176…_SN_Wire'): een gewone naam (v0.042).
+        De camera's die het volgen, gaan mee."""
+        cad = {lay for lay, _p in self.scene.geo.groups} | {b for _l, path in self.scene.geo.groups for b in path}
+        plain = {"podium", "stage", "zaal", "catwalk", "b-stage", "liften"}
+        used = set(self.area_names())
+        for o in list(self.zones) + list(self.parts):
+            if o.name not in cad and "$" not in o.name or o.name.lower() in plain:
+                continue
+            old, o.name = o.name, free_area_name(used - {o.name})
+            used = used - {old} | {o.name}
+            for _w, c in self.all_cameras():
+                if c.areas:
+                    c.areas = [o.name if a == old else a for a in c.areas]
+
     def world_name(self, t):
         """Naam van een laag of blok in de lijst: de eigen naam, anders die uit de tekening."""
         return self.names.get("%s:%s" % t) or t[1]
@@ -15099,6 +15169,9 @@ class App:
         if self._convert:
             self._convert = False
             self._convert_old()
+        if self._cad_names:
+            self._cad_names = False
+            self._clean_names()
         if self._pick_new and not self._hist_restoring:
             for p in [p for t in self._pick_new for p in self.parts_of(t)]:
                 p.off = p.off and bool(self._drawn_over(p))
@@ -15252,6 +15325,7 @@ class App:
         self._lost = []
         self._parts_next = proj["parts"] or []
         self._convert = proj["parts"] is None
+        self._cad_names = True
         self._new_dxf = False
         self._ta_known = None
         self.track.sel = None
@@ -19255,8 +19329,8 @@ def fake_showfile(path, cam, points, noise=0.0, lens=None, calibrated=True, attr
 
 
 def PDF_AREA_LABEL(name):
-    """Naam van een gebied zoals hij OP DE PLATTEGROND staat (vet, 8 pt), niet in de dekkingstabel."""
-    return re.compile(rb"/F2 8\.00 Tf [-0-9. ]+Td " + re.escape(_pdf_str(name)) + rb" Tj")
+    """Naam van een gebied zoals hij OP DE PLATTEGROND staat (vet, 7 pt), niet in de dekkingstabel."""
+    return re.compile(rb"/F2 7\.00 Tf [-0-9. ]+Td " + re.escape(_pdf_str(name)) + rb" Tj")
 
 
 def pdf_plain(txt):
@@ -19280,8 +19354,8 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("opstellingen", "multicam en heatmap-modi", "ongedaan maken (Ctrl+Z)", "help, wizard en melden", "PDF", "opslaan en openen")
-ZT_ADVICE = ("volledig", "opstellingen is nieuw en raakt opslaan, Ctrl+Z en de tracking area")
+ZT_CHANGED = ("zichtlijn", "namen van gebieden", "zichtlijn precies nagerekend", "gebieden", "help, wizard en melden", "PDF", "opslaan en openen")
+ZT_ADVICE = ("gericht", "de zichtlijn rekent anders (precies nagerekend) en de namen in de PDF")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -19355,7 +19429,7 @@ class SelfTest:
                       ("vensters", self.t_dialogs),
                       ("camera's", self.t_cameras), ("resolutie en doelhoogte", self.t_res_target),
                       ("slepen: grof/fijn + snelheid", self.t_drag), ("zichtlijn", self.t_sightline),
-                      ("zichtlijn-geheugen per camera", self.t_bins),
+                      ("zichtlijn precies nagerekend", self.t_bins), ("namen van gebieden", self.t_area_names),
                       ("gebieden", self.t_areas), ("vrije vorm en omtrek uit DXF", self.t_polygon),
                       ("obstakels", self.t_blocks), ("personen (meetpoppen)", self.t_persons),
                       ("operator view", self.t_operator), ("projectgegevens", self.t_project_info),
@@ -19885,9 +19959,11 @@ class SelfTest:
         app.on_view_change()
         self.root.update()
         lh = int(app.legend.cget("height"))
+        tops = [app.legend.bbox(i)[1] for i in app.legend.find_all() if app.legend.type(i) == "text"]
+        one = not tops or max(tops) - min(tops) < 4              # telt regels, geen pixels: klopt op elke schermschaal
         wide = self.root.winfo_width() >= 1900                  # minimale schermbreedte (1920); kleiner = ter info
         self.check("legenda op één regel" + ("" if wide else " (ter info: venster smaller dan 1920)"),
-                   lh <= 22 or not wide, "%d px hoog" % lh)
+                   one or not wide, "%d px hoog" % lh)
         app._legend_tip(True)
         self.root.update()
         tip_ok = app._tip is not None and "1,80 m" in legend_person_text() and "px" in legend_person_text()
@@ -20480,9 +20556,7 @@ class SelfTest:
             t0 = time.perf_counter()
             self.settle()
             self.check("pannen: alleen de nieuw zichtbare cellen", cnt["cells"] == expect and cnt["bins"] <= 1,
-                       "pan +%d°: %d gerekend, %d nieuw, indeling %s, %.1f s" % (
-                           dp, cnt["cells"], expect, "opnieuw (niet meer in geheugen)" if cnt["bins"] else "bewaard",
-                           time.perf_counter() - t0))
+                       "pan +%d°: %d gerekend, %d nieuw, %.1f s" % (dp, cnt["cells"], expect, time.perf_counter() - t0))
             cam.pan = pan0
             app.load_props()
             app.invalidate("analysis")
@@ -20497,9 +20571,10 @@ class SelfTest:
             reset()
             t0 = time.perf_counter()
             self.settle()
+            dt = time.perf_counter() - t0
             self.check("verplaatsen: nieuwe indeling + alle cellen in beeld", cnt["bins"] == 1 and
-                       cnt["cells"] == len(visible()), "%d indeling, %d van %d cellen, %.1f s" % (
-                           cnt["bins"], cnt["cells"], len(visible()), time.perf_counter() - t0))
+                       cnt["cells"] == len(visible()), "%d indeling, %d van %d cellen, %.1f s" % (cnt["bins"], cnt["cells"], len(visible()), dt))
+            self.speed("zichtlijn na verplaatsen < 2 s", dt < 2.0, "%.1f s" % dt)
             cam.x = x_start
             app.load_props()
             app.invalidate("analysis")
@@ -20577,61 +20652,117 @@ class SelfTest:
             self.tab("cam")
 
     def t_bins(self):
-        """Per camera blijft de vlakken-indeling bewaard (max Sightline.MAX_BINS): camera 2 verslepen mag de
-        indeling van camera 1 niet weggooien."""
+        """v0.042: de snelle indeling slaat vlakken over die niets kunnen afdekken. De uitkomst moet precies gelijk zijn aan een
+        berekening zonder overslaan, ook vlak boven de vloer; en een andere camera verplaatsen rekent camera 1 niet opnieuw."""
         app = self.app
         g = globals()
-        orig_b = g["occlusion_bins_steps"]
-        cnt = {"bins": 0}
-
-        def spy_b(*a, **k):
-            cnt["bins"] += 1
-            return (yield from orig_b(*a, **k))
-
+        an = app.analysis
+        tris = OccTris(occluder_triangles(app.stage, app.obstacles))
+        cam = app.cameras[0]
+        rnd = random.Random(42)
+        cells = [an.cells[k] for k in rnd.sample(range(len(an.cells)), min(120, len(an.cells)))]
+        wrong = 0
+        n_block = 0
+        for spot in ((cam.x, cam.y, cam.z), (cam.x + 7.0, cam.y - 5.0, 2.2), (cam.x - 4.0, cam.y + 9.0, cam.z + 1.5)):
+            fast = occlusion_mask(tris, spot, cells)
+            slow = self._occ_brute(tris.tris, spot, cells)
+            wrong += sum(1 for a, b in zip(fast, slow) if bool(a) != bool(b))
+            n_block += sum(slow)
+        self.check("zichtlijn precies gelijk aan elk vlak los nalopen", not wrong, "%d verschillen op %d zichtlijnen, %d geblokkeerd" % (
+            wrong, 3 * len(cells), n_block))
+        self.check("vlakken één keer voorbereid", app.sightline._triangles(an) is app.sightline._triangles(an) or an.occ_sig is None)
         keep = [c.to_dict() for c in app.cameras]
+        orig_u = g["occlusion_update"]
+        seen = []
         app.select(0)
         while len(app.cameras) < 2:
             app.dup_camera()
             app.cameras[-1].x += 4.0
-        app.load_props()
         app.invalidate("analysis")
         self.settle()
-        c1 = app.cameras[0]
-        pan1 = c1.pan
-        c1.pan = (pan1 + 40) % 360              # camera 1 eerst laten rekenen: zijn indeling staat dan in het geheugen
-        app.invalidate("analysis")
-        self.settle()
-        g["occlusion_bins_steps"] = spy_b
         try:
-            c2 = app.cameras[1]
-            c2.x += 1.5
-            app.invalidate("analysis")
-            cnt["bins"] = 0
-            self.settle()
-            self.check("camera 2 verplaatst: één nieuwe indeling", cnt["bins"] == 1, cnt["bins"])
-            c1.pan = (pan1 + 80) % 360
-            app.invalidate("analysis")
-            cnt["bins"] = 0
-            self.settle()
-            self.check("daarna camera 1 pannen: indeling van camera 1 nog bewaard", cnt["bins"] == 0, cnt["bins"])
-            for k in range(3):
-                app.select(0)
-                app.dup_camera()
-                app.cameras[-1].x += 3.0 * (k + 1)
-                app.cameras[-1].y += 2.0
+            g["occlusion_update"] = lambda entry, n, idxs, result: (seen.append(len(idxs)), orig_u(entry, n, idxs, result))[1]
+            app.cameras[1].x += 1.5
             app.invalidate("analysis")
             self.settle()
-            kept = app.sightline.bins_kept()
-            self.check("geheugen: nooit meer dan %d indelingen" % Sightline.MAX_BINS, kept <= Sightline.MAX_BINS,
-                       "%d bewaard bij %d camera's" % (kept, len(app.cameras)))
+            want = sum(1 for v in app.analysis.raw[1] if v is not None)
+            self.check("camera 2 verplaatst: alleen camera 2 opnieuw", sum(seen) == want or an.occ_sig is None, "%d van %d" % (sum(seen), want))
         finally:
-            g["occlusion_bins_steps"] = orig_b
+            g["occlusion_update"] = orig_u
             app.cameras[:] = [Camera.from_dict(d) for d in keep]
             app.refresh_tree()
             app.select(0)
             app.invalidate("analysis")
             self.settle()
         self.check("terug als eerst", self.state() == self.start)
+
+    def t_area_names(self):
+        """v0.042: geen bloknamen als gebied, en in de PDF alleen namen waar de tabel ernaar verwijst."""
+        app = self.app
+        lay = next((g[0] for g in app.scene.geo.groups if g[0]), "0")
+        o = next(iter(list(app.zones) + [p for p in app.parts if not p.off]), None)
+        if o is not None:
+            old, areas = o.name, [c.areas for c in app.cameras]
+            app.cameras[0].areas = [lay]
+            o.name = lay
+            app._clean_names()
+            self.check("gebied dat als een laag heet krijgt een gewone naam, de camera gaat mee", o.name != lay and app.cameras[0].areas == [o.name],
+                       "%s -> %s" % (lay, o.name))
+            now = o.name
+            app._clean_names()
+            self.check("een gewone naam blijft staan", o.name == now)
+            o.name = old
+            for c, a in zip(app.cameras, areas):
+                c.areas = a
+        self.check("terug als eerst", self.state() == self.start)
+        tmp = os.path.join(self.tmp, "namen.pdf")
+        filedialog.asksaveasfilename = lambda **k: tmp
+        n = len(app.obstacles)
+        app.obstacles.append(Obstacle("Zelftest-obstakelnaam", 0.0, 0.0, app.stage.surface_z, 1.0, 1.0, 1.0))
+        app.invalidate("analysis")
+        self.settle()
+        app.run_export_pdf()
+        pages, txt = pdf_text(tmp)
+        names = [a[0] for a in app.analysis.grid.areas]
+        self.check("PDF: geen namen van obstakels in de tekeningen", b"Zelftest-obstakelnaam" not in txt)
+        want = 0 if len(names) < 2 else len(app.cameras) + (2 if app.analysis.multicam and app.analysis.group else 0)
+        got = [len(PDF_AREA_LABEL(nm).findall(txt)) for nm in names]
+        self.check("PDF: namen van gebieden alleen op de camerapagina's en Multicam, en niet bij één gebied",
+                   all(v == want for v in got), "%s: %s keer, verwacht %d" % (names, got, want))
+        del app.obstacles[n:]
+        app.invalidate("analysis")
+        self.settle()
+
+    @staticmethod
+    def _occ_brute(tris, origin, cells):
+        """Elke zichtlijn tegen elk vlak, zonder iets over te slaan (alleen voor de zelftest)."""
+        ox, oy, oz = origin
+        out = []
+        near = OCC_NEAR
+        for x, y, z in cells:
+            dx, dy, dz = x - ox, y - oy, z - oz
+            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            hit = 0
+            for (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) in tris:
+                e1x, e1y, e1z, e2x, e2y, e2z = x2 - x1, y2 - y1, z2 - z1, x3 - x1, y3 - y1, z3 - z1
+                px, py, pz = dy * e2z - dz * e2y, dz * e2x - dx * e2z, dx * e2y - dy * e2x
+                det = e1x * px + e1y * py + e1z * pz
+                if -1e-12 < det < 1e-12:
+                    continue
+                tx_, ty_, tz_ = ox - x1, oy - y1, oz - z1
+                u = (tx_ * px + ty_ * py + tz_ * pz) / det
+                if u < 0.0 or u > 1.0:
+                    continue
+                qx, qy, qz = ty_ * e1z - tz_ * e1y, tz_ * e1x - tx_ * e1z, tx_ * e1y - ty_ * e1x
+                v = (dx * qx + dy * qy + dz * qz) / det
+                if v < 0.0 or u + v > 1.0:
+                    continue
+                if near / dist < (e2x * qx + e2y * qy + e2z * qz) / det < 1.0 - OCC_EPS and max(
+                        math.sqrt((a - ox) ** 2 + (b - oy) ** 2 + (c - oz) ** 2) for a, b, c in ((x1, y1, z1), (x2, y2, z2), (x3, y3, z3))) >= near:
+                    hit = 1
+                    break
+            out.append(hit)
+        return out
 
     def _shape_scenario(self, ss, other):
         """Gezamenlijke controles voor blokken en gebieden (ss) -> de nieuwe vorm."""
@@ -24457,7 +24588,7 @@ def main():
         except tk.TclError:
             pass
     else:
-        root.geometry("1500x900")
+        root.geometry("1500x900" if selftest is None else "%dx%d+0+0" % (root.winfo_screenwidth(), root.winfo_screenheight() - 50))
     if selftest is not None:
         state = {"rc": 1}
 
