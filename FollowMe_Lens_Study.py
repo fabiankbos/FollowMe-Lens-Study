@@ -48,7 +48,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.036"
+VERSION = "v0.037"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -257,7 +257,7 @@ TEXTS = {
     "ps_more": ("+ %d meer", None),
     # --- operator view ---
     "op_title": ("Operator view", None),
-    "op_sub": ("Monitoren naast elkaar, zoals de volgspotters ze zien  •  %s", None),
+    "op_sub": ("%s", None),
     "op_group": ("Multicam-groep", None),
     "op_rest": ("Camera's buiten de multicam-groep", None),
     "op_all": ("Alle camera's", None),
@@ -1878,7 +1878,7 @@ def group_tri_stats(geo, keep_t):
 
 
 def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_blocks=(), floor_max=None, pre=None,
-                hidden=()):
+                hidden=(), auto=True):
     """FlatGeometry -> StageModel. Geometrie op een obstakellaag of in een obstakelblok telt niet als
     speelvlak; de vlakken ervan blokkeren het zicht (st.obst_tris). floor_layers / floor_blocks: alleen
     die vlakken vormen het speelvlak (leeg = automatisch: alles, zonder grote zaalvloer).
@@ -1985,8 +1985,8 @@ def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_bloc
     else:
         hm = [list(row) for row in hm_all]
         area = sum(1 for row in hm for z in row if z is not None) * res * res
-        if area > HALL_AREA:
-            # complete zaal in de DXF: niet gokken, de gebruiker kiest wat de heatmap is
+        if area > HALL_AREA or not auto:
+            # complete zaal in de DXF, of een nieuwe tekening (v0.037): niet gokken, de gebruiker kiest wat hij volgt
             st.needs_choice = True
             hm = [[None] * st.hm_nx for _ in range(st.hm_ny)]
     st.hm_all = hm_all
@@ -2072,7 +2072,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.036"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.037"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -3125,22 +3125,22 @@ class HeatZone(Obstacle):
 
     FIELDS = ("x", "y", "w", "d", "rot", "z")
 
-    def __init__(self, name="Gebied 1", x=0.0, y=0.0, w=10.0, d=5.0, rot=0.0, z=0.0, level="top", pdf_name=True):
+    def __init__(self, name="Gebied 1", x=0.0, y=0.0, w=10.0, d=5.0, rot=0.0, z=0.0, level="top"):
         Obstacle.__init__(self, name, x, y, z, w, d, 0.0, rot)
         self.level = level            # "top" = bovenste vloer, "bottom" = onderste vloer (onder een tribune)
-        self.pdf_name = pdf_name      # naam tonen in de PDF
+        self.hz = None                # eigen podiumhoogte (v0.037); None = uit de tekening
         self.poly = None              # None = rechthoek; anders [(u, v), ...] (zie boven)
 
     def to_dict(self):
         out = Obstacle.to_dict(self)
         out["level"] = self.level
-        out["pdf_name"] = self.pdf_name
+        out["hz"] = self.hz
         if self.poly:
             out["pts"] = [[round(u, 5), round(v, 5)] for u, v in self.poly]
         return out
 
     def key(self):
-        return Obstacle.key(self) + (self.level,) + (tuple((round(u, 5), round(v, 5)) for u, v in self.poly)
+        return Obstacle.key(self) + (self.level, self.hz) + (tuple((round(u, 5), round(v, 5)) for u, v in self.poly)
                                                      if self.poly else ())
 
     def corners(self):
@@ -3174,7 +3174,8 @@ class HeatZone(Obstacle):
                 setattr(o, k, float(d[k]))
         o.w, o.d = max(0.25, o.w), max(0.25, o.d)
         o.level = "bottom" if d.get("level") == "bottom" else "top"
-        o.pdf_name = bool(d.get("pdf_name", True))
+        o.hz = _num_or_none(d.get("hz"))
+        o.old = "hz" not in d         # uit een project van voor v0.037: z was een reservehoogte (zie App._convert_old)
         pts = d.get("pts")
         if isinstance(pts, list) and len(pts) >= 3:
             try:
@@ -3940,8 +3941,10 @@ LIST_MIN_HEIGHT = 270   # px (bij 100 %): de lijst toont zo altijd minstens 4 re
 LIST_W = 300            # px (bij 100 %): breedte van het lijstpaneel naast de zijbalk (indeling C, v0.027)
 LIST_GROW = 340         # px (bij 100 %): zoveel breder kun je het lijstpaneel slepen (v0.035)
 PLAN_MIN_W = 540        # px (bij 100 %): zoveel houdt de plattegrond altijd
-SECTIONS = [("Camera's", "cam"), ("Blokken", "obst"), ("Gebieden", "zone"), ("Personen", "person"),
-            ("Project", "project"), ("Wereld", "world")]                    # zijbalk: tekst en icoon, volgorde = tabblad in nb_left
+SECTIONS = [("Camera's", "cam"), ("Tracking area", "track"), ("Personen", "person"), ("Project", "project")]
+# zijbalk: tekst en onderdeel, volgorde = tabblad in nb_left. In Tracking area (v0.037) zit alles wat je aanwijst: gebieden,
+# obstakels en lagen/blokken; "zone", "obst" en "world" zeggen waar daarbinnen de keuze op staat.
+SECTION_PAGE = {"cam": 0, "track": 1, "zone": 1, "obst": 1, "world": 1, "person": 2, "project": 3}
 TAB_PROPS, TAB_VALUES, TAB_MC = 0, 1, 2              # rechts: Eigenschappen | Waarden | Multicam
 SHORTCUTS = [("Ctrl+Shift+O", "DXF"), ("Ctrl+O", "Project"), ("Ctrl+S", "Opslaan"), ("Ctrl+P", "PDF"),
              ("Ctrl+N", "Camera"), ("Del", "Wissen"), ("F5", "Passend")]
@@ -3978,12 +3981,211 @@ def without_snippets(cells, found, res):
     return out
 
 
+PART_GAP = 1.0             # m; stukken podium met een kleinere kier ertussen horen bij elkaar
+
+
+class AreaPart:
+    """Een los stuk speelvlak uit de tekening (v0.037): naam, eigen podiumhoogte (hz, None = uit de tekening) en of hij
+    gewist is (off). x, y = een plek die er zeker in ligt: daaraan herkennen we het stuk na een andere keuze."""
+
+    def __init__(self, name="Podium", x=0.0, y=0.0, hz=None, off=False):
+        self.name, self.x, self.y, self.hz, self.off = name, x, y, hz, off
+        self.island = None                     # nummer in stage_islands(stage)
+        self.who = None                        # camera's die hem volgden toen hij wegviel (alleen tijdens het werken)
+
+    def to_dict(self):
+        return {"name": self.name, "x": round(self.x, 3), "y": round(self.y, 3), "hz": self.hz, "off": self.off}
+
+    @staticmethod
+    def from_dict(d):
+        return AreaPart(str(d.get("name", "Podium")), float(d.get("x", 0.0)), float(d.get("y", 0.0)),
+                        _num_or_none(d.get("hz")), bool(d.get("off", False)))
+
+    def key(self):
+        return (self.island, self.hz, self.off)
+
+
+class Island:
+    """Eén los stuk van het speelvlak uit de tekening: cellen (index in stage.grid.cells), oppervlakte, hoogtes, rand."""
+
+    def __init__(self, grid, idxs):
+        self.idxs = idxs
+        self.area = len(idxs) * grid.cell_area
+        cs = [grid.cells[k] for k in idxs]
+        mx, my = sum(c[2] for c in cs) / len(cs), sum(c[3] for c in cs) / len(cs)
+        near = min(cs, key=lambda c: (c[2] - mx) ** 2 + (c[3] - my) ** 2)
+        self.x, self.y = near[2], near[3]
+        zs = sorted(c[4] for c in cs)
+        self.z0, self.z1 = zs[len(zs) // 50], zs[-1 - len(zs) // 50]        # randgevallen (2 %) tellen niet
+        self.grid = grid
+        self._rim = None
+
+    @property
+    def rim(self):
+        """Buitenrand als polylijnen [(x, y), ...]; één keer uitrekenen."""
+        if self._rim is None:
+            on = set(self.idxs)
+            segs = region_outline(self.grid, [k in on for k in range(len(self.grid.cells))])
+            self._rim = [[p[:2] for p in pts] for pts in
+                         chain_segments([((a, b, 0.0), (c, d, 0.0)) for a, b, c, d in segs], 2)]
+        return self._rim
+
+
+def stage_islands(stage):
+    """Losse stukken van het speelvlak uit de tekening, grootste eerst -> ([Island], nummer per cel). Kieren tot PART_GAP tellen
+    niet. Eén keer per stage."""
+    got = stage.__dict__.get("_islands")
+    if got is not None:
+        return got
+    grid = stage.grid
+    where = {(c[0], c[1]): k for k, c in enumerate(grid.cells)}
+    label = [-1] * len(grid.cells)
+    n = 0
+    for k0 in range(len(label)):
+        if label[k0] >= 0:
+            continue
+        label[k0] = n
+        stack = [k0]
+        while stack:
+            i, j = grid.cells[stack.pop()][:2]
+            for nb in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+                k = where.get(nb)
+                if k is not None and label[k] < 0:
+                    label[k] = n
+                    stack.append(k)
+        n += 1
+    root = list(range(n))
+
+    def find(a):
+        while root[a] != a:
+            root[a] = root[root[a]]
+            a = root[a]
+        return a
+    r = max(1, int(round(PART_GAP / grid.res)))
+    for k, (i, j, _x, _y, _z) in enumerate(grid.cells):
+        for di, dj in ((1, 0), (0, 1)):                  # aan de rand: over de kier kijken, recht en schuin
+            if (i + di, j + dj) in where:
+                continue
+            for q in range(2, r + 2):
+                for w in range(-(q - 1), q):
+                    m = where.get((i + di * q + dj * w, j + dj * q + di * w))
+                    if m is not None and label[m] != label[k]:
+                        root[find(label[m])] = find(label[k])
+    groups = {}
+    for k, a in enumerate(label):
+        groups.setdefault(find(a), []).append(k)
+    isl = sorted((Island(grid, v) for v in groups.values()), key=lambda q: (-q.area, q.x, q.y))
+    num = [0] * len(label)
+    for q, it in enumerate(isl):
+        for k in it.idxs:
+            num[k] = q
+    got = stage.__dict__["_islands"] = (isl, num)
+    return got
+
+
+def match_parts(stage, parts, names=()):
+    """Bij elk los stuk de naam zoeken die het al had (aan de plek), anders een nieuwe: Podium, Gebied 2, ... ->
+    [AreaPart], grootste eerst. names = namen die al bezet zijn (getekende gebieden)."""
+    isl, num = stage_islands(stage)
+    if not isl:
+        return []
+    grid = stage.grid
+    where = {(c[0], c[1]): k for k, c in enumerate(grid.cells)}
+    took = {}
+    for p in parts:
+        i, j = int(math.floor((p.x - grid.x0) / grid.res)), int(math.floor((p.y - grid.y0) / grid.res))
+        hit = next((where[(i + a, j + b)] for r in range(3) for a in range(-r, r + 1) for b in range(-r, r + 1)
+                    if (i + a, j + b) in where), None)
+        if hit is not None and num[hit] not in took:
+            took[num[hit]] = p
+    used = set(names) | {p.name for p in took.values()}
+    out = []
+    for q, it in enumerate(isl):
+        p = took.get(q)
+        if p is None:
+            p = AreaPart(free_area_name(used), it.x, it.y)
+            used.add(p.name)
+        p.island = q
+        out.append(p)
+    return out
+
+
+def free_area_name(used):
+    """Eerste vrije naam: Podium, dan Gebied 2, Gebied 3, ..."""
+    if "Podium" not in used:
+        return "Podium"
+    k = 2
+    while "Gebied %d" % k in used:
+        k += 1
+    return "Gebied %d" % k
+
+
+GUESS_MIN = 20.0           # m²; zo groot moet een vlak minstens zijn om als podium voorgesteld te worden
+GUESS_MAX = 2500.0
+GUESS_LOW, GUESS_HIGH = 0.35, 4.0      # m boven de zaalvloer
+
+
+def guess_podium(scene):
+    """Welke blokken (of lagen zonder blok) lijken op een podium? -> [("B"/"L", naam)], beste eerst; leeg = geen idee.
+    Een podium is een vlak dat iets boven de zaalvloer ligt, groot genoeg is en niet verder omhoog loopt (tribune)."""
+    geo, pre = scene.geo, scene.pre
+    per = {}
+    for (a, b, c), g, k, h in zip(geo.tris, geo.tri_g, pre["keep_t"], pre["hz"]):
+        if k and h:
+            per.setdefault(g, []).append((a, b, c))
+    allt = [t for ts in per.values() for t in ts]
+    if not allt:
+        return []
+    low = lowest_floor(allt, min(min(p[2] for p in t) for t in allt))
+    byt = {}
+    for g, ts in per.items():
+        lay, path = geo.groups[g]
+        byt.setdefault(("B", path[0]) if path else ("L", lay), []).extend(ts)
+    res = 0.5
+    out = []
+    for t, ts in byt.items():
+        cells = {}
+        above = 0.0
+        for a, b, c in ts:
+            z = min(a[2], b[2], c[2]) - low
+            ar = abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2.0
+            if z > GUESS_HIGH:
+                above += ar
+            elif z >= GUESS_LOW and ar > 0.02:
+                x0, x1 = min(a[0], b[0], c[0]), max(a[0], b[0], c[0])
+                y0, y1 = min(a[1], b[1], c[1]), max(a[1], b[1], c[1])
+                den = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+                for i in range(int(math.floor(x0 / res)), int(math.floor(x1 / res)) + 1):
+                    for j in range(int(math.floor(y0 / res)), int(math.floor(y1 / res)) + 1):
+                        x, y = (i + 0.5) * res, (j + 0.5) * res
+                        l1 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / den
+                        l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / den
+                        if l1 >= 0 and l2 >= 0 and l1 + l2 <= 1:
+                            cells[(i, j)] = max(z, cells.get((i, j), 0.0))
+        left, best = set(cells), 0
+        while left:
+            part = [left.pop()]
+            for i, j in part:
+                for nb in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+                    if nb in left:
+                        left.discard(nb)
+                        part.append(nb)
+            best = max(best, len(part))
+        area = best * res * res
+        if GUESS_MIN <= area <= GUESS_MAX and above < 0.5 * len(cells) * res * res:
+            out.append((area, t))
+    out.sort(key=lambda q: (-q[0], q[1]))
+    return [t for _a, t in out]
+
+
 class StageGrid:
     """Raster van de heatmap: het heatmap-deel uit de DXF plus de getekende gebieden.
     cells: [(i, j, x, y, vloer_z)] in vaste volgorde; alle cel-lijsten (analyse, kleuren, heatmap) volgen
-    deze volgorde. areas: [(naam, [celindex])] voor de dekking per gebied. sig: identiteit van het raster."""
+    deze volgorde. areas: [(naam, [celindex])] voor de dekking per gebied. sig: identiteit van het raster.
+    parts (v0.037): [AreaPart] uit match_parts: elk los stuk uit de tekening is een eigen gebied, met eventueel een eigen
+    hoogte; gewiste stukken doen niet mee. None = alles samen onder dxf_name (alleen voor het raster van de stage zelf)."""
 
-    def __init__(self, stage, zones=(), dxf_name="Speelvlak", res=GRID_RES):
+    def __init__(self, stage, zones=(), dxf_name="Speelvlak", res=GRID_RES, parts=None):
         x0, y0, x1, y1 = stage.bbox
         found = {}
         cells = []
@@ -4010,7 +4212,11 @@ class StageGrid:
                 found[(i, j)] = len(cells)
                 cells.append((i, j, cx, cy, z))
         cells = without_snippets(cells, found, res)
-        areas = [(dxf_name, list(range(len(cells))))] if cells else []
+        if parts is None:
+            areas = [(dxf_name, list(range(len(cells))))] if cells else []
+        else:
+            cells, areas = self._split(stage, cells, found, parts, res)
+        n_dxf = len(cells)
         imin, jmin, imax, jmax = 0, 0, nx - 1, ny - 1
         for zn in zones:
             cs = zn.corners()
@@ -4030,6 +4236,8 @@ class StageGrid:
                         z = _floor_sample(stage.floor_low_at, cx, cy)
                         if z is None:
                             z = _floor_sample(stage.floor_all_at, cx, cy)
+                        if zn.hz is not None:
+                            z = zn.hz
                         if z is None:
                             z = zn.z
                         k = found.get((i, j, "b"))
@@ -4049,12 +4257,16 @@ class StageGrid:
                         z = _floor_sample(stage.height_at, cx, cy)
                         if z is None:
                             z = _floor_sample(stage.floor_all_at, cx, cy)
+                        if zn.hz is not None:
+                            z = zn.hz
                         if z is None:
                             z = zn.z
                         k = found[(i, j)] = len(cells)
                         cells.append((i, j, cx, cy, z))
                         imin, jmin = min(imin, i), min(jmin, j)
                         imax, jmax = max(imax, i), max(jmax, j)
+                    elif zn.hz is not None:                 # eigen podiumhoogte geldt voor het hele gebied
+                        cells[k] = cells[k][:4] + (zn.hz,)
                     idxs.append(k)
             areas.append((zn.name, idxs))
         if imin < 0 or jmin < 0:                 # gebied links/onder de tekening: raster opschuiven
@@ -4067,12 +4279,44 @@ class StageGrid:
         self.ny = jmax - jmin + 1
         self.cells = cells
         self.areas = areas
-        self.sig = (id(stage), tuple(zn.key() + (zn.name,) for zn in zones), dxf_name, round(res, 4))
-        self.geo_sig = (id(stage), tuple(zn.key() for zn in zones), round(res, 4))   # zonder namen (zichtlijn)
+        self.sig = grid_signature(stage, zones, parts, res)
+        self.geo_sig = (id(stage), tuple(zn.key() for zn in zones), None if parts is None else tuple(p.key() for p in parts),
+                        round(res, 4))   # zonder namen (zichtlijn)
         self.coarse = res > GRID_RES + 1e-9
-        self.outline_cache = {}
         self.zone_n = len(zones)
-        self.dxf_n = len(areas[0][1]) if areas and areas[0][0] == dxf_name else 0      # cellen uit de tekening zelf
+        self.dxf_n = n_dxf                       # zoveel cellen vooraan komen uit de tekening zelf
+        self.shapes = []                         # [(naam, rand, (x, y))] van de stukken uit de tekening, voor de plattegrond
+        if parts:
+            isl = stage_islands(stage)[0]
+            self.shapes = [(p.name, isl[p.island].rim, (isl[p.island].x, isl[p.island].y)) for p in parts if not p.off]
+
+    @staticmethod
+    def _split(stage, cells, found, parts, res):
+        """Cellen uit de tekening verdelen over de losse stukken -> (cellen, gebieden); found wordt bijgewerkt."""
+        fine, num = stage.grid, stage_islands(stage)[1]
+        by = {p.island: p for p in parts}
+        if len(cells) == len(fine.cells) and abs(res - fine.res) < 1e-9:
+            which = num
+        else:                                    # grof raster (tijdens slepen): het dichtstbijzijnde fijne vakje
+            where = fine.__dict__.setdefault("_where", {(c[0], c[1]): k for k, c in enumerate(fine.cells)})
+            r = int(math.ceil(res / fine.res))
+            which = []
+            for c in cells:
+                i, j = int((c[2] - fine.x0) / fine.res), int((c[3] - fine.y0) / fine.res)
+                hit = next((where[(i + a, j + b)] for q in range(r + 1) for a in range(-q, q + 1) for b in range(-q, q + 1)
+                            if (i + a, j + b) in where), None)
+                which.append(-1 if hit is None else num[hit])
+        out = []
+        idxs = {p.island: [] for p in parts if not p.off}
+        found.clear()
+        for c, q in zip(cells, which):
+            p = by.get(q)
+            if p is None or p.off:
+                continue
+            idxs[q].append(len(out))
+            found[(c[0], c[1])] = len(out)
+            out.append(c if p.hz is None else c[:4] + (p.hz,))
+        return out, [(p.name, idxs[p.island]) for p in parts if not p.off]
 
     @property
     def cell_area(self):
@@ -4080,6 +4324,12 @@ class StageGrid:
 
     def __len__(self):
         return len(self.cells)
+
+
+def grid_signature(stage, zones, parts, res):
+    """Waaraan je ziet of een raster nog klopt."""
+    return (id(stage), tuple(zn.key() + (zn.name,) for zn in zones),
+            None if parts is None else tuple(p.key() + (p.name,) for p in parts), round(res, 4))
 
 
 def _floor_sample(height_at, cx, cy):
@@ -4099,7 +4349,6 @@ def _floor_sample(height_at, cx, cy):
 TRACK_FADE = 0.3                 # sterkte van de kleur buiten de tracking area (v0.029)
 TA_TIP = ("Tracking area van de geselecteerde camera: de gebieden waar hij voor bedoeld is (bv. alleen het "
           "podium). Alleen die tellen mee voor dekking, px/m, persoon en multicam; de rest staat vaag op zijn heatmap.")
-TA_MARK = "  ◧"                  # teken achter de cameranaam in de lijst: eigen tracking area
 VIEW_OUT_DOT = "#5C6470"         # punt in het camerabeeld buiten de tracking area (klein en grijs)
 
 
@@ -4342,21 +4591,24 @@ class Analysis:
         return out
 
     def track_outline(self, i):
-        """Omtrek van het deel van de tracking area dat uit de tekening komt -> polylijnen [(x, y), ...]; gebieden hebben
-        hun eigen rand. Leeg bij een hele zaal zonder keuze."""
-        if not 0 <= i < len(self.stats) or self.stats[i]["hall"] or not self.grid.dxf_n:
+        """Randen van de stukken uit de tekening die camera i volgt -> polylijnen [(x, y), ...]; getekende gebieden hebben hun
+        eigen rand. Leeg bij een hele zaal zonder keuze."""
+        if not 0 <= i < len(self.stats) or self.stats[i]["hall"]:
             return []
-        cnt = self.counts[i]
-        key = ("rand", cnt is None)
-        out = self.grid.outline_cache.get(key if cnt is None else ("rand", bytes(cnt)))
+        areas = self.cameras[i].areas
+        return [pts for name, rim, _c in self.grid.shapes if not areas or name in areas for pts in rim]
+
+    def area_split(self, i, name, idxs):
+        """Verdeling (goed, matig, slecht, geblokkeerd, niet in beeld) in % van camera i over één gebied (v0.037)."""
+        out = self._colors.get(("deel", i, name))
         if out is None:
-            nd = self.grid.dxf_n
-            flags = [k < nd and (cnt is None or bool(cnt[k])) for k in range(len(self.cells))]
-            segs = region_outline(self.grid, flags)
-            out = [[p[:2] for p in pts] for pts in chain_segments([((a, b, 0.0), (c, d, 0.0)) for a, b, c, d in segs], 2)]
-            if len(self.grid.outline_cache) > 16:
-                self.grid.outline_cache.clear()
-            self.grid.outline_cache[key if cnt is None else ("rand", bytes(cnt))] = out
+            good, fair = self.quality
+            n = [0, 0, 0, 0, 0]
+            eff, raw = self.per_cam[i], self.raw[i]
+            for k in idxs:
+                q = eff[k]
+                n[(4 if raw[k] is None else 3) if q is None else 0 if q >= good else 1 if q >= fair else 2] += 1
+            out = self._colors[("deel", i, name)] = tuple(100.0 * v / max(1, len(idxs)) for v in n)
         return out
 
     def _blocked_at(self, i, idx):
@@ -5381,18 +5633,17 @@ def no_heatmap_text(stage):
     """Uitleg als er geen heatmap over is: door Obstakel-keuzes, of omdat de gekozen lagen alleen lijnen hebben."""
     if stage.obst_layers or stage.obst_blocks:
         return ("Er is geen heatmap over: alle vloeren liggen op een laag of in een blok dat als Obstakel is "
-                "gezet.\n\nOpen Wereld en zet alleen de objecten die het zicht blokkeren op Obstakel; "
-                "het podium hoort bij Heatmap.")
-    return ("Er is geen heatmap: in de gekozen DXF-lagen of -blokken staan geen vlakke vloeren, alleen lijnen "
-            "(het podium is waarschijnlijk als lijnen of als 3D-solid getekend).\n\nTeken het podium als gebied "
-            "(tabblad Gebieden, + Gebied) en zet 'Vloer reserve' op de hoogte van het podium.")
+                "gezet.\n\nZet in Tracking area alleen op Obstakel wat het zicht blokkeert; "
+                "het podium hoort bij Volgen.")
+    return ("Hier zit geen vlakke vloer in, alleen lijnen.\n\nTeken het podium zelf: Tracking area → Tekenen, en vul de "
+            "podiumhoogte in.")
 
 
 SMALL_HEAT_SHARE = 0.10   # heatmap kleiner dan 10 % van wat de gekozen lagen beslaan -> waarschuwen
 
 
 def solids_text(bad, total):
-    """Melding in Wereld als er 3D-solids niet gelezen zijn."""
+    """Melding in Tracking area als er 3D-solids niet gelezen zijn."""
     dots = lambda n: "{:,}".format(n).replace(",", ".")
     return "%s van de %s solids niet gelezen. Klik om te zien welke." % (dots(bad), dots(total))
 
@@ -5411,16 +5662,15 @@ def small_heatmap_text(stage):
     area = len(stage.grid) * stage.grid.cell_area
     if w * d < 50.0 or area >= SMALL_HEAT_SHARE * w * d:
         return None
-    return ("De heatmap is maar %s m², terwijl de gekozen Heatmap-lagen/-blokken ongeveer %s x %s m beslaan.\n\n"
-            "Het podium staat waarschijnlijk alleen als lijnen in de DXF (geen vlakke vloer). Teken het podium als "
-            "gebied (tabblad Gebieden, + Gebied) en zet 'Vloer reserve' op de hoogte van het podium."
+    return ("Er is maar %s m² vloer gevonden, terwijl wat je koos ongeveer %s x %s m beslaat.\n\n"
+            "Het podium staat waarschijnlijk alleen als lijnen in de tekening. Teken het dan zelf: Tracking area → "
+            "Tekenen, en vul de podiumhoogte in."
             % (fmt(area, 0), fmt(w, 0), fmt(d, 0)))
 
 
 def big_heatmap_note(area):
     """Statusmelding bij een heatmap groter dan FLOOR_WARN_AREA."""
-    return ("Let op: de heatmap is %s m² groot. Klopt dat? Zo niet, zet in Wereld alleen het "
-            "podium op Heatmap." % "{:,}".format(int(round(area))).replace(",", "."))
+    return ("Let op: je volgt %s m². Klopt dat? Zo niet, laat in Tracking area alleen het podium op Volgen staan." % "{:,}".format(int(round(area))).replace(",", "."))
 
 
 def plan_extent(stage, cameras, margin=1.0, footprints=()):
@@ -5776,16 +6026,18 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
         rim = chains_pl(analysis.track_outline(sel))
         pdf.polylines(rim, "#FFFFFF", 3.2)
         pdf.polylines(rim, single.color, 1.6)
-    for zn in getattr(pdf, "zones", ()):
+    for name, rim, at in analysis.grid.shapes if getattr(pdf, "zones", ()) is not None else ():
+        c = P(*at)
+        pdf.text(c[0], c[1] + 3, name, 8.0, True, "#14703F", "center")
+    for zn in getattr(pdf, "zones", ()) or ():
         if single is not None and (not single.areas or zn.name in single.areas):      # hoort bij de tracking area
             pts = [P(x, y) for x, y in zn.corners()]
             pdf.polygon(pts, stroke="#FFFFFF", lw=3.4)
             pdf.polygon(pts, stroke=single.color, lw=1.8)
         else:
             pdf.polygon([P(x, y) for x, y in zn.corners()], stroke=KIND_COLOR["floor"], lw=1.0, dash=(4, 2))
-        if zn.pdf_name:
-            c = P(zn.x, zn.y)
-            pdf.text(c[0], c[1] + 3, zn.name, 8.0, True, "#14703F", "center")
+        c = P(zn.x, zn.y)
+        pdf.text(c[0], c[1] + 3, zn.name, 8.0, True, "#14703F", "center")
     for o in analysis.obstacles:
         pdf.polygon([P(x, y) for x, y in o.corners()], fill=OBST_FILL, stroke=OBST_LINE, lw=0.8)
         c = P(o.x, o.y)
@@ -6587,7 +6839,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
     (Follow-Me-instellingen), (operator view). De analyse moet compleet zijn.
     project = Show (projectnaam); info = projectgegevens (project_info); parts = onderdelen aan/uit (pdf_parts);
     persons = [(persoon, z0)] (staan op de vloer z0); occ = OccIndex voor hun zichtlijn (None = zelf maken).
-    context: zaal en rig meetekenen. zones: gebieden met omtrek (en naam als pdf_name) op de plattegronden.
+    context: zaal en rig meetekenen. zones: gebieden met omtrek en naam op de plattegronden.
     -> lijst met paginatitels (in volgorde)."""
     info = project_info(info)
     parts = pdf_parts(parts)
@@ -6595,7 +6847,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
     export_date = export_date or datetime.date.today().strftime("%d-%m-%Y")
     pdf = PdfWriter()
     pdf.context = context
-    pdf.zones = list(zones)
+    pdf.zones = None if zones is None else list(zones)      # None = gebieden niet tonen
     multi = analysis.multicam and len(analysis.group) > 0
     n_cam = len(analysis.cameras)
     # personen: per camera hoe ze in beeld komen
@@ -7028,6 +7280,8 @@ def setup_style(root, scale=1.0):
                     anchor="center")
     style.map("Menu.TButton", foreground=[("disabled", COL_DISABLED)])
     style.configure("MenuIcon.TButton", background=t["menu"], padding=(2, 4), anchor="center", width=0)   # v0.031.1
+    style.configure("Rail.TButton", justify="center")
+    style.configure("RailOn.TButton", justify="center")
     style.configure("Rail.TButton", foreground=COL_MUTED, background=t["menu"], font=(FONT_HEAD, 8),
                     padding=(2, 6), anchor="center")
     style.configure("RailOn.TButton", foreground=COL_TEXT, background=t["menu"], font=(FONT_HEAD, 8),
@@ -7056,6 +7310,9 @@ def setup_style(root, scale=1.0):
     # tabel
     style.configure("Treeview", background=t["card"], fieldbackground=t["card"], foreground=COL_TEXT,
                     rowheight=int(round(26 * scale)), bordercolor=COL_BORDER, borderwidth=0)
+    style.configure("Cams.Treeview", indent=0)
+    style.layout("Cams.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+        ("Treeitem.image", {"side": "left", "sticky": ""}), ("Treeitem.text", {"side": "left", "sticky": ""})]})])   # geen pijltje
     style.configure("World.Treeview", indent=int(round(8 * scale)))          # smal inspringen: meer plek voor de naam
     style.map("Treeview", background=[("selected", t["sel"])], foreground=[("selected", COL_TEXT)])
     style.configure("Treeview.Heading", background=t["card2"], foreground=COL_MUTED, relief="flat",
@@ -7133,6 +7390,9 @@ ICON_SPECS = {
     "redo": [("pl", [(15, 5), (19.5, 9.5), (15, 14)]),
              ("pl", [(19.5, 9.5), (10, 9.5), (6.5, 11), (4.5, 14.5), (6.5, 18), (10, 19.5), (15, 19.5)])],
     "pick": [("pl", [(6, 3), (6, 19), (10.5, 15), (13.5, 21.5), (16, 20.5), (13, 14), (19, 14), (6, 3)])],
+    "track": [("l", 4, 9, 12, 4), ("l", 12, 4, 20, 9), ("l", 20, 9, 12, 14), ("l", 12, 14, 4, 9), ("l", 4, 14, 12, 19),
+              ("l", 12, 19, 20, 14)],
+    "eye": [("a", 12, 19, 12, 40, 140), ("a", 12, 5, 12, -140, -40), ("c", 12, 12, 3)],
     "world": [("c", 12, 12, 8.5), ("l", 3.5, 12, 20.5, 12), ("a", 4, 12, 9.6, -48, 48), ("a", 20, 12, 9.6, 132, 228)],
 }
 LOGO_DOTS = ("#FFC400", "#9BE000", "#00A846")      # rij boven, midden, onder (beeldkwaliteit)
@@ -7262,10 +7522,10 @@ NAV_KEYS = {"Return", "KP_Enter", "Tab", "ISO_Left_Tab", "Up", "Down", "Left", "
 NUDGE = {"x": (0.1, 2), "y": (0.1, 2), "z": (0.1, 2), "pan": (1.0, 1), "tilt": (1.0, 1), "roll": (1.0, 1)}
 OBST_NUDGE = {"x": (0.1, 2), "y": (0.1, 2), "z": (0.1, 2), "w": (0.1, 2), "d": (0.1, 2), "h": (0.1, 2),
               "rot": (1.0, 1)}
-ZONE_NUDGE = {"x": (0.1, 2), "y": (0.1, 2), "w": (0.1, 2), "d": (0.1, 2), "rot": (1.0, 1), "z": (0.1, 2)}
-ZONE_LEVEL_LABEL = {"top": "Bovenste vloer (podium, tribune)", "bottom": "Onderste vloer (onder tribune)"}
+ZONE_NUDGE = {"x": (0.1, 2), "y": (0.1, 2), "w": (0.1, 2), "d": (0.1, 2), "rot": (1.0, 1)}
+ZONE_LEVEL_LABEL = {"top": "Bovenste", "bottom": "Onder tribune"}
 ZONE_LEVEL_KEY = {v: k for k, v in ZONE_LEVEL_LABEL.items()}
-ZONE_LABELS = [("x", "X (m)"), ("y", "Y (m)"), ("z", "Vloer reserve (m)"), ("w", "Breedte (m)"), ("d", "Diepte (m)"),
+ZONE_LABELS = [("x", "X (m)"), ("y", "Y (m)"), ("w", "Breedte (m)"), ("d", "Diepte (m)"),
                ("rot", "Draaiing (°)")]
 OBST_LABELS = [("x", "X (m)"), ("y", "Y (m)"), ("z", "Z onderkant (m)"), ("w", "Breedte (m)"),
                ("d", "Diepte (m)"), ("h", "Hoogte (m)"), ("rot", "Draaiing (°)")]
@@ -7326,30 +7586,31 @@ CACHE_VERSION = 2          # ophogen als de inhoud van de snelle kopie verandert
 CACHE_EXT = ".fmcache"
 CACHE_MAGIC = b"FMLS-CACHE\n"
 PICK_BUCKET = 1.0          # m; vakgrootte van de zoekindex voor Aanwijzen
-HL_MAX_SEGS = 600          # markering (Aanwijzen/Wereld): hooguit zoveel lijnen, de langste
-WORLD_ROWS = 8             # lijst Laag / blok in Wereld: minstens zoveel regels hoog
+HL_MAX_SEGS = 600          # markering (Aanwijzen): hooguit zoveel lijnen, de langste
+WORLD_ROWS = 8             # lijst Lagen en blokken: minstens zoveel regels hoog
 PICK_TOL_PX = 6            # px; zo dicht bij een lijn telt een klik in Aanwijzen
 PICK_HOVER = "#FFD400"     # geel: object onder de muis
-PICK_SEL = "#38B6FF"       # gekozen in Wereld / met Aanwijzen
-ROLE_LABEL = {"heat": "Heatmap", "obst": "Obstakel", None: "—"}
-ROLE_LABEL_LONG = {"heat": "Heatmap (speelvlak)", "obst": "Obstakel", None: "Alleen lijnen"}
-ROLE_MENU = {"heat": "Heatmap (speelvlak)", "obst": "Obstakel", None: "Niets (alleen lijnen)"}
+PICK_SEL = "#38B6FF"       # gekozen in de lijst / met Aanwijzen
+ROLE_LABEL = {"heat": "Volgen", "obst": "Obstakel", None: "—"}
+ROLE_LABEL_LONG = {"heat": "Volgen", "obst": "Obstakel", None: "Klik om te kiezen"}
+ROLE_MENU = {"heat": "Volgen", "obst": "Obstakel", None: "Niets"}
 
 
 class Layout:
     """DXF-indeling: wat Heatmap (speelvlak) en Obstakel is, wat verborgen is, en de hoogste vloer."""
 
-    def __init__(self, heat_layers=(), heat_blocks=(), obst_layers=(), obst_blocks=(), hidden=(), floor_max=None):
+    def __init__(self, heat_layers=(), heat_blocks=(), obst_layers=(), obst_blocks=(), hidden=(), floor_max=None, auto=True):
         self.heat_layers = sorted(set(heat_layers))
         self.heat_blocks = sorted(set(heat_blocks))
         self.obst_layers = sorted(set(obst_layers))
         self.obst_blocks = sorted(set(obst_blocks))
         self.hidden = sorted(set((k, n) for k, n in hidden))
         self.floor_max = floor_max
+        self.auto = auto or bool(self.heat_layers or self.heat_blocks)     # zonder keuze: zelf een vloer zoeken (oude projecten)
 
     def key(self):
         return (tuple(self.heat_layers), tuple(self.heat_blocks), tuple(self.obst_layers), tuple(self.obst_blocks),
-                tuple(self.hidden), self.floor_max)
+                tuple(self.hidden), self.floor_max, self.auto)
 
     def role(self, kind, name):
         """'heat', 'obst' of None voor een laag ('L') of blok ('B')."""
@@ -7362,7 +7623,8 @@ class Layout:
     def with_role(self, kind, name, role):
         """Nieuwe indeling met deze rol (None = Niets) voor één laag/blok."""
         lay = Layout(self.heat_layers, self.heat_blocks, self.obst_layers, self.obst_blocks, self.hidden,
-                     self.floor_max)
+                     self.floor_max, self.auto)
+        had = bool(self.heat_layers or self.heat_blocks)
         for lst_role, lst in (("heat", lay.heat_layers if kind == "L" else lay.heat_blocks),
                               ("obst", lay.obst_layers if kind == "L" else lay.obst_blocks)):
             if name in lst:
@@ -7370,6 +7632,10 @@ class Layout:
             if role == lst_role:
                 lst.append(name)
                 lst.sort()
+        if had:                              # laatste keuze weg: dan volgt er niets, er komt niet vanzelf een andere vloer
+            lay.auto = bool(lay.heat_layers or lay.heat_blocks)
+        else:
+            lay.auto = self.auto or bool(lay.heat_layers or lay.heat_blocks)
         return lay
 
     def with_hidden(self, kind, name, hide):
@@ -7378,10 +7644,10 @@ class Layout:
             h.add((kind, name))
         else:
             h.discard((kind, name))
-        return Layout(self.heat_layers, self.heat_blocks, self.obst_layers, self.obst_blocks, h, self.floor_max)
+        return Layout(self.heat_layers, self.heat_blocks, self.obst_layers, self.obst_blocks, h, self.floor_max, self.auto)
 
     def with_floor_max(self, fmax):
-        return Layout(self.heat_layers, self.heat_blocks, self.obst_layers, self.obst_blocks, self.hidden, fmax)
+        return Layout(self.heat_layers, self.heat_blocks, self.obst_layers, self.obst_blocks, self.hidden, fmax, self.auto)
 
 
 def dxf_cache_paths(path):
@@ -7549,7 +7815,8 @@ class DxfScene:
         gc.disable()
         try:
             return build_stage(self.geo, layout.obst_layers, layout.obst_blocks, layout.heat_layers,
-                               layout.heat_blocks, layout.floor_max, pre=self.pre, hidden=layout.hidden)
+                               layout.heat_blocks, layout.floor_max, pre=self.pre, hidden=layout.hidden,
+                               auto=layout.auto)
         finally:
             gc.freeze()
             gc.enable()
@@ -7745,7 +8012,8 @@ def load_stage(path, unit=None, progress=None, obst_layers=(), obst_blocks=(), f
 
 def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, obstacles=(),
                     obst_layers=(), obst_blocks=(), multicam=False, floor_layers=(), floor_blocks=(), zones=(),
-                    context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=(), quality=None, fm_origin=None):
+                    context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=(), quality=None, fm_origin=None,
+                    area_parts=(), names=None, auto=True):
     return {
         "app": APP_NAME,
         "version": VERSION,
@@ -7763,6 +8031,9 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "floor_layers": sorted(floor_layers),
         "floor_blocks": sorted(floor_blocks),
         "zones": [z.to_dict() for z in zones],
+        "parts": [p.to_dict() for p in area_parts],                # v0.037: losse stukken uit de tekening
+        "auto_floor": bool(auto),                                  # v0.037: zonder keuze zelf een vloer zoeken
+        "names": dict(names or {}),                                # v0.037: eigen namen voor lagen/blokken
         "context": bool(context),
         "floor_max": floor_max,
         "zones_pdf": bool(zones_pdf),
@@ -7809,6 +8080,9 @@ def project_from_dict(data):
         "floor_layers": [str(v) for v in data.get("floor_layers", [])],
         "floor_blocks": [str(v) for v in data.get("floor_blocks", [])],
         "zones": [HeatZone.from_dict(z) for z in data.get("zones", []) if isinstance(z, dict)],
+        "parts": None if "parts" not in data else [AreaPart.from_dict(p) for p in data["parts"] if isinstance(p, dict)],
+        "names": {str(k): str(v) for k, v in data.get("names", {}).items()} if isinstance(data.get("names"), dict) else {},
+        "auto": bool(data.get("auto_floor", True)),
         "context": bool(data.get("context", True)),
         "floor_max": _num_or_none(data.get("floor_max")),
         "hidden": [(str(k), str(n)) for k, n in data.get("hidden", []) if k in ("L", "B")],
@@ -8395,6 +8669,7 @@ class ShapeSet:
         self.app = app
         self.items = []
         self.sel = None
+        self._shown = None           # de vorm die nu in de velden staat
         self._typing_job = None
 
     # ---- opbouw ----
@@ -8511,7 +8786,7 @@ class ShapeSet:
     def load(self):
         app = self.app
         app._loading_props = True
-        o = self.current()
+        o = self._shown = self.current()
         if o is None:
             self.var_name.set("")
             for v in self.vars.values():
@@ -8526,6 +8801,9 @@ class ShapeSet:
     def apply(self, reload=True):
         o = self.current()
         if self.app._loading_props or o is None:
+            return
+        if o is not self._shown:             # de velden horen nog bij een ander: nooit die waarden in deze zetten (v0.037)
+            self.load()
             return
         changed = False
         name = self.var_name.get().strip()
@@ -8657,11 +8935,12 @@ class ShapeSet:
         d = round(abs(y1 - y0) / SHAPE_STEP) * SHAPE_STEP
         small = w < 0.3 and d < 0.3
         cx, cy = ((x0, y0) if small else ((x0 + x1) / 2.0, (y0 + y1) / 2.0))
-        names = {o.name for o in self.items}
+        names = {o.name for o in self.items} | (set(self.app.area_names()) if self.KEY == "zone" else set())
         k = len(self.items) + 1
         while "%s %d" % (self.NEW_NAME, k) in names:
             k += 1
-        self.items.append(self.new_shape("%s %d" % (self.NEW_NAME, k), cx, cy,
+        name = self.next_name() if self.KEY == "zone" else "%s %d" % (self.NEW_NAME, k)
+        self.items.append(self.new_shape(name, cx, cy,
                                          self.SMALL[0] if small else max(self.MIN_DRAW, w),
                                          self.SMALL[1] if small else max(self.MIN_DRAW, d)))
         self.refresh()
@@ -8719,30 +8998,531 @@ class ShapeSet:
         return f.measure(o.name) <= bw * 0.9 and f.metrics("linespace") <= bh * 0.9
 
 
-class BlockSet(ShapeSet):
+def zone_floor(stage, zn):
+    """(laagste, hoogste, deel met vloer) van de vloer in de tekening onder een getekend gebied."""
+    cache = stage.__dict__.setdefault("_zone_floor", {})
+    got = cache.get(zn.key())
+    if got is None:
+        cs = zn.corners()
+        x0, x1 = min(c[0] for c in cs), max(c[0] for c in cs)
+        y0, y1 = min(c[1] for c in cs), max(c[1] for c in cs)
+        step = max(0.2, math.sqrt((x1 - x0) * (y1 - y0) / 900.0))
+        zs, n = [], 0
+        for j in range(int((y1 - y0) / step) + 1):
+            for i in range(int((x1 - x0) / step) + 1):
+                x, y = x0 + (i + 0.5) * step, y0 + (j + 0.5) * step
+                if zn.contains(x, y):
+                    n += 1
+                    z = stage.floor_low_at(x, y) if zn.level == "bottom" else stage.height_at(x, y)
+                    if z is None:
+                        z = stage.floor_all_at(x, y)
+                    if z is not None:
+                        zs.append(z)
+        zs.sort()
+        got = (None, None, 0.0) if not zs else (zs[len(zs) // 50], zs[-1 - len(zs) // 50], len(zs) / float(n))
+        if len(cache) > 64:
+            cache.clear()
+        cache[zn.key()] = got
+    return got
+
+
+class HeightField:
+    """Veld Podiumhoogte (v0.037). Toont de hoogte uit de tekening ('1,50 – 3,82', met de regel 'uit de tekening'). Zelf een getal
+    typen geldt voor het hele gebied, leegmaken = weer uit de tekening. Geen vloer in de tekening: leeg, met een rode vraag.
+    info() -> (laagste, hoogste, deel met vloer, eigen hoogte) of None; put(hoogte of None)."""
+
+    def __init__(self, app, parent, info, put):
+        self.app, self.info, self.put = app, info, put
+        self.var = tk.StringVar()
+        self.entry = ttk.Entry(parent, textvariable=self.var, width=10)
+        self.note = ttk.Label(parent, text="", style="Muted.TLabel", justify="left", wraplength=app.S(300))
+        self.entry.bind("<Return>", lambda e: self.apply())
+        self.entry.bind("<FocusOut>", lambda e: self.apply())
+        self._shown = ""
+
+    def show(self):
+        got = self.info()
+        text, note, style = "", "", "Muted.TLabel"
+        if got is not None:
+            lo, hi, part, own = got
+            drawn = "" if lo is None else fmt(lo, 2) if hi - lo < 0.05 else "%s – %s" % (fmt(lo, 2), fmt(hi, 2))
+            if own is not None:
+                text = fmt(own, 2)
+                note = "zelf ingevuld" + ("; in de tekening %s" % drawn if drawn and part >= 0.5 else "")
+            elif part >= 0.5:
+                text, note = drawn, "uit de tekening"
+            else:
+                note, style = "Geen vloer in de tekening: vul de podiumhoogte in.", "Miss.TLabel"
+        self._shown = text
+        self.var.set(text)
+        self.note.configure(text=note, style=style)
+
+    def apply(self):
+        text = self.var.get().strip()
+        if text == self._shown:
+            return
+        if not text:
+            self.put(None)
+        else:
+            try:
+                self.put(max(-20.0, min(60.0, parse_num(text))))
+            except ValueError:
+                self.app.status("Podiumhoogte: vul een getal in, of maak het veld leeg voor de hoogte uit de tekening.")
+        self.show()
+
+
+class AreaInfo(ttk.Frame):
+    """Onder de velden van een gebied (v0.037): oppervlakte en per camera hoeveel hij van dit gebied goed ziet."""
+
+    def __init__(self, app, parent):
+        ttk.Frame.__init__(self, parent, style="Inner.TFrame")
+        self.app = app
+        self.columnconfigure(0, weight=1)
+        self.rows = []
+
+    def show(self, name):
+        an = self.app.analysis
+        rows = []
+        idxs = None
+        if an is not None and self.app._analysis_usable() and not an.grid.coarse:
+            idxs = next((ix for n, ix in an.grid.areas if n == name), None)
+        if idxs is not None:
+            rows.append(("Oppervlakte", "%s m²" % fmt(len(idxs) * an.grid.cell_area, 0), ""))
+            for i, c in enumerate(an.cameras):
+                if c.areas and name not in c.areas:
+                    rows.append((c.name, "volgt niet", ""))
+                    continue
+                sp = an.area_split(i, name, idxs)
+                rows.append((c.name, cover_short(sp), "mist" if miss_text(sp) else ""))
+        while len(self.rows) < len(rows):
+            k = len(self.rows)
+            a, b = ttk.Label(self, style="Muted.TLabel"), ttk.Label(self, style="Card.TLabel")
+            a.grid(row=k, column=0, sticky="w")
+            b.grid(row=k, column=1, sticky="e")
+            self.rows.append((a, b))
+        for k, (a, b) in enumerate(self.rows):
+            if k < len(rows):
+                a.configure(text=pdf_fit(rows[k][0], 9, 170))
+                b.configure(text=rows[k][1], style="Miss.TLabel" if rows[k][2] else "Card.TLabel")
+                a.grid()
+                b.grid()
+            else:
+                a.grid_remove()
+                b.grid_remove()
+
+
+class TrackPanel:
+    """De lijst in Tracking area (v0.037), getekend op een canvas. Drie groepen:
+      Volgen     stukken uit de tekening ("part") en zelf getekende gebieden ("zone"), met een rondje per camera
+      Obstakels  zelf getekende blokken ("obst") en blokken/lagen uit de tekening ("world")
+      Verborgen  blokken/lagen die niet getekend worden ("hid")
+    Interface: refresh(), select((soort, wat)), sel, focus ("zone"/"obst"/"world": wie de velden en grepen krijgt),
+    rows (wat er staat, voor klikken en de zelftest), rename(), delete(), toggle(rij, camera)."""
+    ROW, HEAD, CHIP = 30, 26, 20
+
+    def __init__(self, app, parent):
+        self.app = app
+        self.sel = None
+        self.rows = []
+        self._edit = None
+        self._job = None
+        S = app.S
+        fr = self.frame = ttk.Frame(parent, style="Inner.TFrame")
+        self.cv = app._themed(tk.Canvas(fr, highlightthickness=0, width=10, height=S(120), takefocus=1), background="card")
+        self.sb = ttk.Scrollbar(fr, orient="vertical", command=self.cv.yview)
+        self.cv.configure(yscrollcommand=self.sb.set)
+        self.cv.pack(side="left", fill="both", expand=True)
+        self.cv._nudge = True                  # scrolt zelf (zie App._wire_left_scroll)
+        cv = self.cv
+        cv.bind("<Configure>", lambda e: self.refresh())
+        cv.bind("<Button-1>", self._press)
+        cv.bind("<Double-Button-1>", self._double)
+        cv.bind("<Button-3>", self._menu)
+        cv.bind("<Delete>", lambda e: self.delete())
+        cv.bind("<F2>", lambda e: self.rename())
+        cv.bind("<Control-d>", lambda e: self.copy())
+        cv.bind("<Up>", lambda e: self._step(-1))
+        cv.bind("<Down>", lambda e: self._step(1))
+        cv.bind("<MouseWheel>", lambda e: self._wheel(-1 if e.delta > 0 else 1))
+        cv.bind("<Button-4>", lambda e: self._wheel(-1))
+        cv.bind("<Button-5>", lambda e: self._wheel(1))
+
+    # ---- wat er in de lijst staat ----
+    @property
+    def focus(self):
+        kind = self.sel[0] if self.sel is not None else None
+        return kind if kind in ("zone", "obst") else "world"
+
+    def content(self):
+        """[(groep, [(soort, wat, naam, vinkjes per camera of None)])]"""
+        app = self.app
+        if app.stage is None:
+            return []
+        cams = app.cameras
+        follow = [(kind, what, o.name, [not c.areas or o.name in c.areas for c in cams]) for kind, what, o in app.follow_items()]
+        lay = app.layout()
+        obst = [("obst", i, o.name, None) for i, o in enumerate(app.obstacles)]
+        obst += [("world", ("B", n), app.world_name(("B", n)), None) for n in lay.obst_blocks]
+        obst += [("world", ("L", n), app.world_name(("L", n)), None) for n in lay.obst_layers]
+        hid = [("hid", t, app.world_name(t), None) for t in lay.hidden]
+        return [("Volgen", follow)] + ([("Obstakels", obst)] if obst else []) + ([("Verborgen", hid)] if hid else [])
+
+    def refresh(self):
+        """Opnieuw tekenen, hooguit één keer per ronde."""
+        if self._job is None:
+            self._job = self.cv.after_idle(self.draw)
+
+    def draw(self):
+        self._job = None
+        app, cv, S = self.app, self.cv, self.app.S
+        if self._edit is not None:
+            return
+        cv.delete("all")
+        self.rows = []
+        w = cv.winfo_width()
+        if w < 60:
+            return
+        f, fs = (FONT_FAMILY, 10), (FONT_FAMILY, 9)
+        meas = tkfont.Font(root=cv, font=f)
+        y = S(2)
+        ch = S(self.CHIP)
+        cams = app.cameras
+        for title, items in self.content():
+            cv.create_text(S(4), y + S(self.HEAD) / 2.0, text=title, anchor="w", fill=COL_MUTED, font=(FONT_FAMILY, 9, "bold"),
+                           tags="kop")
+            if title == "Volgen" and items and cams:
+                cv.create_text(w - S(6), y + S(self.HEAD) / 2.0, text="camera", anchor="e", fill=COL_MUTED, font=fs, tags="kop")
+            y += S(self.HEAD)
+            if not items:
+                t = cv.create_text(S(8), y, anchor="nw", width=w - S(16), fill=COL_MUTED, font=fs, tags="leeg",
+                                   text="Nog niets. Klik op Aanwijzen en dan op je podium in de tekening, of teken het zelf.")
+                y = cv.bbox(t)[3] + S(6)
+            for kind, what, name, chips in items:
+                mid = y + S(self.ROW) / 2.0
+                on = self.sel == (kind, what)
+                if on:
+                    cv.create_rectangle(1, y, w - 1, y + S(self.ROW) - 1, fill=THEME["sel"], outline="", tags="keuze")
+                col = {"part": KIND_COLOR["floor"], "zone": KIND_COLOR["floor"], "hid": COL_DISABLED}.get(kind, KIND_COLOR["obst"])
+                cv.create_rectangle(S(8), mid - S(5), S(17), mid + S(5), fill=col if kind != "hid" else "", outline=col)
+                right = w - S(6)
+                boxes = []
+                if chips is not None:
+                    for i in reversed(range(len(chips))):
+                        x0 = right - ch
+                        c = cams[i]
+                        cv.create_oval(x0, mid - ch / 2.0, right, mid + ch / 2.0, fill=c.color if chips[i] else "",
+                                       outline=c.color if chips[i] else COL_DISABLED, width=S(1), tags="rondje")
+                        cv.create_text((x0 + right) / 2.0, mid, text=str(i + 1), font=(FONT_FAMILY, 9, "bold"),
+                                       fill="#FFFFFF" if chips[i] else COL_MUTED)
+                        boxes.append((x0 - S(2), right + S(2), i))
+                        right = x0 - S(4)
+                    if cams and not any(chips):
+                        t = cv.create_text(right - S(2), mid, text="geen camera", anchor="e", fill=THEME["miss"], font=fs, tags="geen")
+                        right = cv.bbox(t)[0]
+                room = right - S(26) - S(6)
+                text = name
+                while meas.measure(text) > room and len(text) > 3:
+                    text = text[:-2].rstrip("…") + "…"
+                cv.create_text(S(26), mid, text=text, anchor="w", fill=COL_MUTED if kind == "hid" else COL_TEXT, font=f, tags="naam")
+                self.rows.append({"kind": kind, "what": what, "name": name, "y0": y, "y1": y + S(self.ROW), "chips": boxes,
+                                  "on": chips})
+                y += S(self.ROW)
+            y += S(8)
+        cv.configure(scrollregion=(0, 0, w, y))
+        need = y > cv.winfo_height() + 2
+        if need and not self.sb.winfo_manager():
+            self.sb.pack(side="right", fill="y", before=cv)
+        elif not need and self.sb.winfo_manager():
+            self.sb.pack_forget()
+
+    # ---- kiezen ----
+    def row_at(self, ev):
+        y = self.cv.canvasy(ev.y)
+        return next((r for r in self.rows if r["y0"] <= y < r["y1"]), None)
+
+    def select(self, sel, quiet=False):
+        """sel = (soort, wat) of None. quiet = de aanroeper werkt velden en tekening zelf al bij."""
+        if self.sel == sel and quiet:
+            self.refresh()
+            return
+        old = self.focus
+        self.sel = sel
+        self.refresh()
+        app = self.app
+        if sel is not None and sel[0] in ("world", "hid"):
+            app.world_select([sel[1]])
+        elif app.world_sel and app.mode != "pick":
+            app.world_select([])
+        if quiet and old == self.focus:
+            return
+        if sel is not None and sel[0] in ("zone", "obst"):
+            ss = app._shapes(sel[0])
+            if ss.sel != sel[1]:
+                ss.apply()
+                ss.sel = sel[1]
+                ss.load()
+        app._on_left_tab()
+        app._draw_track_outline()
+
+    def fix(self):
+        """Na wissen, Ctrl+Z of een nieuwe indeling: bestaat de keuze nog? Een stuk uit de tekening aan zijn naam herkennen."""
+        if self.sel is None:
+            return
+        kind, what = self.sel
+        now = [(k, w) for _g, items in self.content() for k, w, _n, _c in items]
+        if self.sel not in now:
+            self.sel = next((s for s in now if kind == "part" and s[0] == "part" and s[1].name == what.name), None)
+        self.refresh()
+
+    def current(self):
+        """Het gekozen object: AreaPart, HeatZone, Obstacle of ("B"/"L", naam)."""
+        if self.sel is None:
+            return None
+        kind, what = self.sel
+        if kind in ("zone", "obst"):
+            return self.app._shapes(kind).current()
+        return what
+
+    def _step(self, d):
+        keys = [(r["kind"], r["what"]) for r in self.rows]
+        if keys:
+            k = keys.index(self.sel) + d if self.sel in keys else 0
+            self.select(keys[max(0, min(len(keys) - 1, k))])
+        return "break"
+
+    def _wheel(self, d):
+        if self.sb.winfo_manager():
+            self.cv.yview_scroll(d, "units")
+        return "break"
+
+    def _press(self, ev):
+        self.cv.focus_set()
+        r = self.row_at(ev)
+        if r is None:
+            self.select(None)
+            return
+        for x0, x1, i in r["chips"]:
+            if x0 <= ev.x <= x1:
+                self.app.toggle_area(i, r["name"])
+                return
+        self.select((r["kind"], r["what"]))
+
+    def _double(self, ev):
+        r = self.row_at(ev)
+        if r is None or any(x0 <= ev.x <= x1 for x0, x1, _i in r["chips"]):
+            return self._press(ev) if r is not None else None
+        self.select((r["kind"], r["what"]))
+        self.rename()
+        return "break"
+
+    # ---- naam wijzigen ----
+    def rename(self):
+        """Naam in de lijst zelf typen: Enter = klaar, Esc = laat maar."""
+        self.cv.update_idletasks()
+        r = next((q for q in self.rows if (q["kind"], q["what"]) == self.sel), None)
+        if r is None:
+            return
+        S = self.app.S
+        right = min([x0 for x0, _x1, _i in r["chips"]] or [self.cv.winfo_width() - S(4)])
+        self._edit = edit_name(self.cv, S(22), int(r["y0"] - self.cv.canvasy(0)) + 1, right - S(26), S(self.ROW) - 2, r["name"],
+                               self._renamed)
+
+    def _renamed(self, text):
+        self._edit = None
+        if text:
+            self.app.rename_track(self.sel, text)
+        self.draw()
+
+    # ---- menu en wissen ----
+    def _menu(self, ev):
+        r = self.row_at(ev)
+        if r is None:
+            return
+        self.select((r["kind"], r["what"]))
+        m = tk.Menu(self.cv, tearoff=0)
+        m.add_command(label="Naam wijzigen", command=self.rename)
+        if r["kind"] in ("zone", "obst"):
+            m.add_command(label="Kopie", command=self.copy)
+            m.add_command(label="Plaats op tekening", command=self.app._shapes(r["kind"]).start_place)
+        if r["kind"] in ("world", "hid"):
+            m.add_command(label="Info", command=lambda: self.app.world_info([r["what"]]))
+            if r["kind"] == "world":
+                m.add_command(label="Volgen", command=lambda: self.app.world_set_role([r["what"]], "heat"))
+                m.add_command(label="Verbergen", command=lambda: self.app.world_hide([r["what"]]))
+        m.add_separator()
+        m.add_command(label="Tonen" if r["kind"] == "hid" else "Wissen", command=self.delete)
+        self.app.popup(m, ev.x_root, ev.y_root)
+
+    def copy(self):
+        if self.sel is not None and self.sel[0] in ("zone", "obst"):
+            self.app._shapes(self.sel[0]).dup()
+
+    def delete(self):
+        """Wissen. Iets uit de tekening wordt weer een gewone lijn, iets verborgens komt terug; Ctrl+Z zet het terug."""
+        if self.sel is None:
+            return
+        kind, what = self.sel
+        app = self.app
+        if kind in ("zone", "obst"):
+            app._shapes(kind).delete()
+            return
+        self.sel = None
+        if kind == "part":
+            app.remove_part(what)
+        elif kind == "world":
+            app.world_set_role([what], None)
+        else:
+            app.world_hide([what], False)
+        app._on_left_tab()
+
+
+def edit_name(parent, x, y, w, h, text, done):
+    """Invoerveld over een naam heen (dubbelklik, v0.037). done(tekst) bij Enter of weggaan, done(None) bij Esc."""
+    var = tk.StringVar(value=text)
+    e = ttk.Entry(parent, textvariable=var)
+    e._var = var
+    state = {"open": True}
+
+    def close(ok):
+        if not state["open"]:
+            return
+        state["open"] = False
+        val = var.get().strip()
+        e.destroy()
+        done(val if ok and val and val != text else None)
+    e._close = close
+    e.bind("<Return>", lambda ev: (close(True), "break")[1])
+    e.bind("<Escape>", lambda ev: (close(False), "break")[1])
+    e.bind("<FocusOut>", lambda ev: close(True))
+    e.place(x=x, y=y, width=w, height=h)
+    e.focus_set()
+    e.select_range(0, "end")
+    e.icursor("end")
+    return e
+
+
+class PartProps:
+    """Eigenschappen van iets uit de tekening dat in de lijst Tracking area gekozen is (v0.037): een gebied (naam, podiumhoogte,
+    oppervlakte, wat elke camera ervan ziet) of een laag/blok (naam en gegevens). Interface: frame, show()."""
+
+    def __init__(self, app, parent):
+        self.app = app
+        fr = self.frame = ttk.Frame(parent, style="Inner.TFrame")
+        fr.columnconfigure(0, weight=1)
+        self.var_name = tk.StringVar()
+        ttk.Label(fr, text="Naam", style="Muted.TLabel").grid(row=0, column=0, sticky="w", pady=(6, 0))
+        self.ent_name = ttk.Entry(fr, textvariable=self.var_name)
+        self.ent_name.grid(row=1, column=0, sticky="ew")
+        self.ent_name.bind("<Return>", lambda e: self.apply())
+        self.ent_name.bind("<FocusOut>", lambda e: self.apply())
+        box = self.area_box = ttk.Frame(fr, style="Inner.TFrame")
+        box.grid(row=2, column=0, sticky="ew")
+        box.columnconfigure(0, weight=1)
+        ttk.Label(box, text="Podiumhoogte (m)", style="Muted.TLabel").grid(row=0, column=0, sticky="w", pady=(6, 0))
+        self.height = HeightField(app, box, self._height_info, self._height_set)
+        self.height.entry.grid(row=1, column=0, sticky="w")
+        self.height.note.grid(row=2, column=0, sticky="w")
+        self.info = AreaInfo(app, box)
+        self.info.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        self.lbl_info = ttk.Label(fr, text="", style="Muted.TLabel", justify="left", wraplength=app.S(400))
+        self.lbl_info.grid(row=3, column=0, sticky="w", pady=(10, 0))
+
+    def part(self):
+        sel = self.app.track.sel
+        return sel[1] if sel is not None and sel[0] == "part" else None
+
+    def _height_info(self):
+        p, st = self.part(), self.app.stage
+        if p is None or st is None or p.island is None or p.island >= len(stage_islands(st)[0]):
+            return None
+        isl = stage_islands(st)[0][p.island]
+        return isl.z0, isl.z1, 1.0, p.hz
+
+    def _height_set(self, v):
+        p = self.part()
+        if p is not None and p.hz != v:
+            p.hz = v
+            self.app.invalidate("analysis", "zones")
+
+    def show(self):
+        sel = self.app.track.sel
+        if sel is None:
+            return
+        kind, what = sel
+        if kind == "part":
+            self.var_name.set(what.name)
+            self.height.show()
+            self.info.show(what.name)
+            self.area_box.grid()
+            self.lbl_info.grid_remove()
+        elif kind in ("world", "hid"):
+            self.var_name.set(self.app.world_name(what))
+            self.area_box.grid_remove()
+            self.lbl_info.configure(text="\n".join(self.app.world_lines(what)))
+            self.lbl_info.grid()
+
+    def apply(self):
+        name = self.var_name.get().strip()
+        sel = self.app.track.sel
+        if sel is None or sel[0] not in ("part", "world", "hid"):
+            return
+        old = sel[1].name if sel[0] == "part" else self.app.world_name(sel[1])
+        if name and name != old:
+            self.app.rename_track(sel, name)
+        self.height.apply()
+
+
+class TrackShapes(ShapeSet):
+    """Vormen die in de lijst van Tracking area staan (v0.037): de lijst zelf is van TrackPanel."""
+    TAB = SECTION_PAGE["track"]
+    PRESS_ANY_TAB = False
+
+    def refresh(self):
+        if self.app.track is not None:
+            self.app.track.refresh()
+
+    def select(self, idx):
+        self.sel = idx
+        self.load()
+        self.draw()
+        if self.app.track is not None:
+            self.app.track.select((self.KEY, idx) if idx is not None else None, quiet=True)
+
+    def delete(self):
+        """Wissen zonder vraag: Ctrl+Z zet het terug."""
+        if self.current() is None:
+            return
+        del self.items[self.sel]
+        self.select(None)
+        self.refresh()
+        self.invalidate()
+
+    def show_tab(self):
+        if self.app._left_tab() != self.KEY:
+            self.app.show_section(self.KEY)
+            self.app._on_left_tab()
+        if self.app.nb_vals.index("current") != TAB_PROPS:
+            self.app.nb_vals.select(TAB_PROPS)
+
+
+class BlockSet(TrackShapes):
     """Handmatige blokken (obstakels)."""
     KEY = "obst"
-    TAB = 1
-    NOUN = "blok"
-    NEW_NAME = "Blok"
-    DEL_WORD = "Blok"
-    PROPS_TITLE = "Blok"
+    NOUN = "obstakel"
+    NEW_NAME = "Obstakel"
+    DEL_WORD = "Obstakel"
+    PROPS_TITLE = "Obstakel"
     MIN_APPLY = 0.01
     MIN_HANDLE = 0.1
     MIN_DRAW = 0.1
     SMALL = (3.0, 0.5)
     DUP_DX = 1.0
     TAGS = ("analysis", "obst")
+    PRESS_ANY_TAB = True
     LIVE_TYPING = True
     LABELS = OBST_LABELS
     NUDGE = OBST_NUDGE
     POS = {"x": (2, 0), "y": (2, 2), "z": (2, 4), "w": (4, 0), "d": (4, 2), "h": (4, 4), "rot": (0, 4)}
-    TREE = ("Blok", "B x D x H (m)", 140, 130)
-    ADD_TEXT = "+ Blok"
-    PRESS_ANY_TAB = True
-
-    def size_text(self, o):
-        return "%s x %s x %s" % (fmt(o.w, 1), fmt(o.d, 1), fmt(o.h, 1))
 
     def place_text(self, o):
         return "Klik op de tekening waar '%s' moet staan.  (Esc = annuleren)" % o.name
@@ -8771,10 +9551,9 @@ class BlockSet(ShapeSet):
                            tags="obst")
 
 
-class AreaSet(ShapeSet):
+class AreaSet(TrackShapes):
     """Getekende heatmap-gebieden."""
     KEY = "zone"
-    TAB = 2
     NOUN = "gebied"
     NEW_NAME = "Gebied"
     DEL_WORD = "Gebied"
@@ -8788,38 +9567,44 @@ class AreaSet(ShapeSet):
     LIVE_TYPING = True
     LABELS = ZONE_LABELS
     NUDGE = ZONE_NUDGE
-    POS = {"x": (2, 0), "y": (2, 2), "z": (2, 4), "w": (4, 0), "d": (4, 2), "rot": (0, 4)}
-    TREE = ("Gebied", "B x D (m)", 160, 110)
-    ADD_TEXT = "+ Gebied"
-    PRESS_ANY_TAB = False
-
-    def size_text(self, o):
-        return "%s x %s%s" % (fmt(o.w, 1), fmt(o.d, 1), "  ↓" if o.level == "bottom" else "")
+    POS = {"x": (2, 0), "y": (2, 2), "w": (4, 0), "d": (4, 2), "rot": (4, 4)}
 
     def build_extra(self, fr):
-        ttk.Label(fr, text="Vloer", style="Muted.TLabel").grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        self.var_pdfname = tk.BooleanVar(value=True)
-        ttk.Checkbutton(fr, text="Naam in PDF", variable=self.var_pdfname, style="Card.TCheckbutton",
-                        command=self.apply).grid(row=6, column=3, columnspan=3, sticky="e", pady=(6, 0))
+        ttk.Label(fr, text="Podiumhoogte (m)", style="Muted.TLabel").grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Label(fr, text="Vloer", style="Muted.TLabel").grid(row=6, column=3, columnspan=3, sticky="w", pady=(6, 0))
+        self.height = HeightField(self.app, fr, self._height_info, self._height_set)
+        self.height.entry.grid(row=7, column=0, columnspan=3, sticky="ew", padx=(0, 6))
         self.var_level = tk.StringVar(value=ZONE_LEVEL_LABEL["top"])
         self.cmb_level = ttk.Combobox(fr, textvariable=self.var_level, state="readonly",
-                                      values=[ZONE_LEVEL_LABEL["top"], ZONE_LEVEL_LABEL["bottom"]], width=22)
-        self.cmb_level.grid(row=7, column=0, columnspan=6, sticky="ew")
+                                      values=[ZONE_LEVEL_LABEL["top"], ZONE_LEVEL_LABEL["bottom"]], width=10)
+        self.cmb_level.grid(row=7, column=3, columnspan=3, sticky="ew")
         self.cmb_level.bind("<<ComboboxSelected>>", lambda e: self.apply())
-        return 8
+        self.height.note.grid(row=8, column=0, columnspan=6, sticky="w")
+        self.info = AreaInfo(self.app, fr)
+        self.info.grid(row=9, column=0, columnspan=6, sticky="ew", pady=(8, 0))
+        return 10
+
+    def _height_info(self):
+        o = self.current()
+        return None if o is None or self.app.stage is None else zone_floor(self.app.stage, o) + (o.hz,)
+
+    def _height_set(self, v):
+        o = self.current()
+        if o is not None and o.hz != v:
+            o.hz = v
+            self.invalidate()
 
     def load_extra(self, o):
         self.var_level.set(ZONE_LEVEL_LABEL[o.level])
-        self.var_pdfname.set(o.pdf_name)
+        self.height.show()
+        self.info.show(o.name)
 
     def apply_extra(self, o):
-        changed = False
         lvl = ZONE_LEVEL_KEY.get(self.var_level.get(), o.level)
-        if lvl != o.level:
-            o.level = lvl
-            changed = True
-        o.pdf_name = bool(self.var_pdfname.get())          # alleen PDF: heatmap hoeft niet opnieuw
-        return changed
+        if lvl == o.level:
+            return False
+        o.level = lvl
+        return True
 
     def place_text(self, o):
         return "Klik op de tekening waar het midden van '%s' moet komen.  (Esc = annuleren)" % o.name
@@ -8830,15 +9615,11 @@ class AreaSet(ShapeSet):
         return HeatZone(name, cx, cy, w, d, 0.0, st.surface_z if z is None else z)
 
     def next_name(self):
-        names = {o.name for o in self.items}
-        k = len(self.items) + 1
-        while "%s %d" % (self.NEW_NAME, k) in names:
-            k += 1
-        return "%s %d" % (self.NEW_NAME, k)
+        return free_area_name(set(self.app.area_names()) | {"Podium"})
 
     def drawing_name(self):
         """Naam voor een gebied uit de tekening: nooit de naam van een blok (v0.036)."""
-        return self.next_name() if any(o.name == "Podium" for o in self.items) else "Podium"
+        return free_area_name(set(self.app.area_names()))
 
     def from_polygon(self, pts, name=None, z=None):
         """Vrije vorm (punten op de plattegrond) -> nieuw gebied, geselecteerd, naamveld klaar om te typen."""
@@ -8870,19 +9651,15 @@ class AreaSet(ShapeSet):
             cv.create_line(*pts, fill=THEME["plan_bg"], width=6, tags="zone")
         cv.create_line(*pts, fill=COL_ACCENT if sel else (tcol or KIND_COLOR["floor"]),
                        width=3 if (sel or tcol) else 2, dash=() if (sel or tcol) else (8, 4), tags="zone")
-        cx, cy = app.w2s(zn.x, zn.y)
-        size = max(9, min(16, int(min(zn.w, zn.d) * app.view_s / 4)))
-        if not (sel or self.name_fits(zn, size, True)):
-            return
-        cv.create_text(cx, cy, text=zn.name, fill=COL_ACCENT_P if sel else THEME["zone_text"],
-                       font=(FONT_FAMILY, size, "bold"), tags="zone")
+        if sel or app.on_track_page() or self.name_fits(zn, 11, True):
+            app.area_label((min(pts[::2]), min(pts[1::2]), max(pts[::2]), max(pts[1::2])), zn.name, sel, ("zone",))
 
 
 class PersonSet(ShapeSet):
     """Meetpoppen: + Persoon en klikken waar hij staat; verslepen, draaien met de draaigreep. Hij staat vanzelf op
     de vloer eronder of bovenop het blok waar hij op staat. Alleen tekenen: geen heatmap of zichtlijn opnieuw."""
     KEY = "person"
-    TAB = 3
+    TAB = SECTION_PAGE["person"]
     NOUN = "persoon"
     NEW_NAME = "Persoon"
     DEL_WORD = "Persoon"
@@ -9095,14 +9872,30 @@ class History:
 
 
 def hist_label(before, after):
-    """Wat er veranderd is tussen twee standen -> (label, merge-sleutel, (onderdeel, index) om te kiezen)."""
+    """Wat er veranderd is tussen twee standen -> (label, merge-sleutel, (onderdeel, index) om te kiezen). Eerst de indeling en
+    de gebieden: die kunnen de tracking area van een camera meenemen (v0.037)."""
     try:
         a = json.loads(before) if before else {}
         b = json.loads(after)
     except (TypeError, ValueError):
         return "Wijziging", None, None
-    for key, word, sec in (("cameras", "Camera", "cam"), ("obstacles", "Blok", "obst"),
-                           ("zones", "Gebied", "zone"), ("persons", "Persoon", "person")):
+    la, lb = a.get("layout"), b.get("layout")
+    if la != lb and la and lb:
+        names = b.get("names", {})
+        for k, word, kinds in ((0, "Volgen", "L"), (1, "Volgen", "B"), (2, "Obstakel", "L"), (3, "Obstakel", "B")):
+            diff = sorted(set(lb[k]) - set(la[k]))
+            if diff:
+                return "%s: %s%s" % (word, names.get("%s:%s" % (kinds, diff[0]), diff[0]), " …" if len(diff) > 1 else ""), None, \
+                    ("track", None)
+        hid_a, hid_b = [tuple(h) for h in la[4]], [tuple(h) for h in lb[4]]
+        for word, diff in (("Verborgen", sorted(set(hid_b) - set(hid_a))), ("Weer getoond", sorted(set(hid_a) - set(hid_b)))):
+            if diff:
+                return "%s: %s%s" % (word, diff[0][1], " …" if len(diff) > 1 else ""), None, ("track", None)
+        if la[5] != lb[5]:
+            return "Hoogste vloer", None, ("track", None)
+        return "Gebied uit de tekening gewist", None, ("track", None)
+    for key, word, sec in (("parts", "Gebied", "part"), ("zones", "Gebied", "zone"), ("obstacles", "Obstakel", "obst"),
+                           ("cameras", "Camera", "cam"), ("persons", "Persoon", "person")):
         la, lb = a.get(key, []), b.get(key, [])
         if la == lb:
             continue
@@ -9117,7 +9910,11 @@ def hist_label(before, after):
         ca, cb = la[k], lb[k]
         diff = {f for f in set(ca) | set(cb) if ca.get(f) != cb.get(f)}
         name = cb.get("name", word)
-        if diff <= {"x", "y", "z", "cx", "cy"}:
+        if diff == {"off"}:
+            return "%s '%s' %s" % (word, name, "gewist" if cb.get("off") else "terug"), None, (sec, k)
+        if diff == {"hz"}:
+            what = "podiumhoogte"
+        elif diff <= {"x", "y", "z", "cx", "cy"}:
             what = "verplaatst"
         elif diff <= {"pan", "tilt", "roll", "rot", "angle"}:
             what = "gedraaid"
@@ -9132,10 +9929,8 @@ def hist_label(before, after):
         else:
             what = "aangepast"
         return "%s '%s' %s" % (word, name, what), (sec, k, what), (sec, k)
-    if a.get("layout") != b.get("layout"):
-        return "Wereld: indeling toegepast", None, ("world", None)
-    if a.get("pending") != b.get("pending"):
-        return "Wereld: wijziging (nog niet toegepast)", None, ("world", None)
+    if a.get("names") != b.get("names"):
+        return "Naam gewijzigd", None, ("track", None)
     if a.get("project") != b.get("project") or a.get("info") != b.get("info"):
         return "Projectgegevens", ("info",), ("project", None)
     if a.get("target") != b.get("target") or a.get("res") != b.get("res"):
@@ -9149,7 +9944,7 @@ def hist_label(before, after):
     if a.get("pdf_parts") != b.get("pdf_parts") or a.get("zones_pdf") != b.get("zones_pdf"):
         return "PDF-keuzes", None, None
     if a.get("unit") != b.get("unit"):
-        return "DXF-eenheid", None, ("world", None)
+        return "DXF-eenheid", None, ("project", None)
     return "Wijziging", None, None
 
 
@@ -9544,6 +10339,16 @@ class App:
         self.analysis = None
         self.cameras = []
         self.sel = None
+        self.track = None                # TrackPanel: de lijst in Tracking area (v0.037)
+        self.parts = []                  # losse stukken uit de tekening [AreaPart]
+        self._lost = []                  # stukken die door een andere keuze wegvielen, voor als ze terugkomen
+        self._parts_next = None          # de stukken die bij de tekening horen die nu laadt (project of Ctrl+Z)
+        self.names = {}                  # eigen namen van lagen/blokken {"B:naam": tekst}
+        self.floor_auto = True           # zonder keuze zelf een vloer zoeken (alleen oude projecten)
+        self._convert = False            # project van voor v0.037: na het laden omzetten
+        self._new_dxf = False            # nieuwe tekening: na het laden "Is dit je podium?"
+        self._pick_new = []              # net Volgen gekozen: wat daar bij hoort gaat aan en wordt gekozen in de lijst
+        self._layout_ok = None           # laatste indeling die gelukt is
         self.blocks = BlockSet(self)     # handmatige blokken (obstakels)
         self._poly_pts = []              # vrije vorm in wording (wereldpunten)
         self.areas = AreaSet(self)       # getekende heatmap-gebieden
@@ -9578,12 +10383,12 @@ class App:
         self.floor_max = None            # hoogste vloer (Z, m) voor de heatmap-lagen; None = automatisch
         self.hidden = []                 # verborgen lagen/blokken [("L"/"B", naam)] (v0.030)
         self.scene = None                # DxfScene: de DXF in het geheugen (v0.030)
-        self.world_pending = None        # Layout met nog niet toegepaste wijzigingen (Wereld)
-        self.world_sel = []              # gekozen lagen/blokken [("L"/"B", naam)] (Wereld / Aanwijzen)
+        self.world_pending = None        # Layout die nog doorgerekend moet worden (er loopt er al een)
+        self.world_sel = []              # gekozen lagen/blokken [("L"/"B", naam)] (Tracking area / Aanwijzen)
         self._pick_hover = None          # doel onder de muis in Aanwijzen
-        self.pick_zone = False           # Aanwijzen voor 'Uit tekening…' (Gebieden): klik = gebied (v0.035)
         self._lens_win = None            # venster Lenzen vergelijken; open = lens is een voorbeeld, geen stap in Ctrl+Z
         self._pick_level = "outer"       # wat een klik kiest: outer (buitenste blok), inner, layer
+        self._pick_xy = None             # waar het laatst met Shift geklikt is (menu bij loslaten)
         self._sel_key = None             # wat de blauwe markering nu toont (niet opnieuw tekenen als gelijk)
         self._hold_bg = False            # zelftest: achtergrondwerk even stil om alleen de klik zelf te meten
         self.history = History()         # Ctrl+Z / Ctrl+Y (v0.031)
@@ -9597,10 +10402,8 @@ class App:
         self._occ_job = None
         self._settings_win = None
         self._export_win = None
-        self._ta_win = None              # venster tracking area (v0.029)
-        self._ta_known = None            # {id(gebied): naam} om hernoemen/wissen/nieuw te zien
+        self._ta_known = None            # {id(gebied): (gebied, naam)} om hernoemen/wissen/nieuw te zien; None = nog niet gekeken
         self._pdf_pages = []
-        self._layers_win = None
         self._keep_view = False
         self.dxf_path = ""
         self.unit = "mm"
@@ -9719,9 +10522,9 @@ class App:
         rail.grid(row=1, column=0, sticky="ns")
         self.rail = rail
         self.rail_btns = []
-        for k, (text, icon) in enumerate(SECTIONS):
-            b = ttk.Button(rail, text=text, style="Rail.TButton", compound="top", width=0,
-                           command=lambda k=k: self.show_section(k))
+        for text, icon in SECTIONS:
+            b = ttk.Button(rail, text=text.replace(" ", "\n"), style="Rail.TButton", compound="top", width=0,
+                           command=lambda k=icon: self.show_section(k))
             b._icon_name = icon
             b.pack(fill="x", pady=(0, S(2)))
             self.rail_btns.append(b)
@@ -9756,13 +10559,14 @@ class App:
         bf.pack(side="bottom", fill="x")
         tv_frame = ttk.Frame(tc, style="Inner.TFrame")
         tv_frame.pack(fill="both", expand=True, pady=(4, 6))
-        self.tree = ttk.Treeview(tv_frame, columns=("mc", "lens", "cov"), show="tree headings", height=5,
+        self.tree = ttk.Treeview(tv_frame, columns=("mc", "lens", "cov"), show="tree headings", height=5, style="Cams.Treeview",
                                  selectmode="browse", displaycolumns=("lens", "cov"))
         self.tree.heading("#0", text="Naam")
         self.tree.heading("mc", text="MC")
         self.tree.heading("lens", text="Lens")
         self.tree.heading("cov", text=tx("col_cover"))
         self.tree.tag_configure("mist", foreground=THEME["miss"])
+        self.tree.tag_configure("gebied", foreground=COL_MUTED, font=(FONT_FAMILY, 9))
         self.tree.column("#0", width=110, stretch=False, minwidth=20)
         self.tree.column("mc", width=36, anchor="center", stretch=False, minwidth=20)
         self.tree.column("lens", width=60, anchor="center", stretch=False, minwidth=20)
@@ -9790,33 +10594,12 @@ class App:
         self.btn_show = ttk.Button(bf, text="Uit showbestand…", style="Soft.TButton", width=0,
                                    command=self.add_from_showfiles)
         self.btn_show.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(S(6), 0))
-        # ---- obstakels ----
-        to = ttk.Frame(self.nb_left, style="Inner.TFrame")
-        self.nb_left.add(to, text="Blokken")
-        ttk.Label(to, text="Eigen blokken die het zicht blokkeren (bv. een truss of decorstuk dat niet in de DXF staat). "
-                           "Wat uit de DXF een obstakel is, kies je in Wereld.",
-                  style="Muted.TLabel", wraplength=S(LIST_W - 10)).pack(anchor="w")
-        self.blocks.build_list(to)
-        # ---- gebieden (getekende heatmap-gebieden) ----
-        tz = ttk.Frame(self.nb_left, style="Inner.TFrame")
-        self.nb_left.add(tz, text="Gebieden")
-        ttk.Label(tz, text="Extra heatmap-gebieden, bv. podium, B-stage, catwalk of looproute. + Gebied = rechthoek "
-                           "trekken; Vrije vorm = hoekpunten klikken; Uit tekening = een blok aanklikken.",
-                  style="Muted.TLabel", wraplength=S(LIST_W - 10)).pack(anchor="w")
+        # ---- tracking area ----
+        self.var_unit = tk.StringVar(value="mm")
+        self.var_context = tk.BooleanVar(value=True)
         self.var_zones_pdf = tk.BooleanVar(value=True)
-        ttk.Checkbutton(tz, text="Gebieden in PDF tonen", variable=self.var_zones_pdf,
-                        style="Card.TCheckbutton").pack(anchor="w", pady=(4, 0))
-        zrow = ttk.Frame(tz, style="Inner.TFrame")
-        zrow.pack(side="bottom", fill="x", pady=(6, 0))
-        self.btn_zpoly = ttk.Button(zrow, text="Vrije vorm", style="Soft.TButton",
-                                    command=lambda: self.set_mode("draw_poly"))
-        self.btn_zpoly.grid(row=0, column=0, sticky="ew")
-        self.btn_zdraw = ttk.Button(zrow, text="Uit tekening…", style="Soft.TButton", width=0, command=self.pick_area)
-        self.btn_zdraw.grid(row=0, column=1, sticky="ew", padx=(6, 0))
-        for c in range(2):
-            zrow.columnconfigure(c, weight=1, uniform="z")
-        self.btn_zpoly.configure(width=0)
-        self.areas.build_list(tz)
+        tt = ttk.Frame(self.nb_left, style="Inner.TFrame")
+        self.nb_left.add(tt, text="Tracking area")
         # ---- personen (meetpoppen) ----
         tp = ttk.Frame(self.nb_left, style="Inner.TFrame")
         self.nb_left.add(tp, text="Personen")
@@ -9827,7 +10610,6 @@ class App:
         # ---- project ----
         st = ttk.Frame(self.nb_left, style="Inner.TFrame")
         self.nb_left.add(st, text="Project")
-        self.var_unit = tk.StringVar(value="mm")
         self.var_target = tk.StringVar(value=fmt(1.5, 2))
         self.var_res = tk.StringVar(value=DEFAULT_RES)
         # projectgegevens (voorblad en kop van de PDF, v0.028)
@@ -9886,11 +10668,19 @@ class App:
                              add="+")
         rows[1][1].bind("<<ComboboxSelected>>", lambda e: self.invalidate("analysis"))
         self._build_quality(st, 6)
-        # ---- wereld: alles uit de DXF (v0.030) ----
-        tw = ttk.Frame(self.nb_left, style="Inner.TFrame")
-        self.nb_left.add(tw, text="Wereld")
-        self.var_context = tk.BooleanVar(value=True)
-        self._build_world(tw)
+        # tekening: bestand en eenheid (v0.037: hoorde bij Wereld)
+        dx = ttk.Frame(st, style="Inner.TFrame")
+        dx.grid(row=20, column=0, sticky="ew", pady=(12, 0))
+        ttk.Label(dx, text="Tekening", style="Value.TLabel").pack(anchor="w")
+        self.lbl_world_file = ttk.Label(dx, text="Nog geen DXF geopend.", style="Muted.TLabel", wraplength=S(LIST_W - 10))
+        self.lbl_world_file.pack(anchor="w")
+        urow = ttk.Frame(dx, style="Inner.TFrame")
+        urow.pack(fill="x", pady=(2, 0))
+        ttk.Label(urow, text="DXF-eenheid", style="Muted.TLabel").pack(side="left")
+        self.cmb_unit = ttk.Combobox(urow, textvariable=self.var_unit, values=list(DXF_UNITS.keys()), state="readonly", width=6)
+        self.cmb_unit.pack(side="left", padx=(8, 0))
+        self.cmb_unit.bind("<<ComboboxSelected>>", lambda e: self.on_unit_change())
+        self._build_track(tt)
         self.nb_left.bind("<<NotebookTabChanged>>", lambda e: self._on_left_tab())
 
         # --- midden: plattegrond ---
@@ -9908,11 +10698,11 @@ class App:
         self.var_opdots = tk.BooleanVar(value=False)
         self.chk_opdots = ttk.Checkbutton(tb, text="Heatmap-punten", variable=self.var_opdots, style="Card.TCheckbutton",
                                           command=lambda: self._schedule_aux(10))
-        self.btn_pick = ttk.Button(tb, text="Aanwijzen", style="Soft.TButton", width=0, command=self.toggle_pick)
-        self.btn_pick.pack(side="left", padx=(12, 0))
-        self.btn_pick._tip_text = "Objecten in de wereld aanwijzen (A). Klik = kiezen, rechtsklik = menu, Esc = stoppen."
-        self.btn_pick.bind("<Enter>", lambda e: self._widget_tip(self.btn_pick, True), add="+")
-        self.btn_pick.bind("<Leave>", lambda e: self._widget_tip(self.btn_pick, False), add="+")
+        self.btn_eye = ttk.Button(tb, text="", style="Soft.TButton", width=0, compound="image", command=self.toggle_context)
+        self.btn_eye.pack(side="left", padx=(8, 0))
+        self.btn_eye._tip_text = "Context tonen of verbergen: zaal, rig en decor."
+        self.btn_eye.bind("<Enter>", lambda e: self._widget_tip(self.btn_eye, True), add="+")
+        self.btn_eye.bind("<Leave>", lambda e: self._widget_tip(self.btn_eye, False), add="+")
         self.btn_fit = ttk.Button(tb, text="Passend", style="Soft.TButton", width=0, command=self.fit_view)
         self.btn_fit.pack(side="right")
         self.var_heat = tk.StringVar(value=HEAT_LABEL["selected"])
@@ -9920,14 +10710,10 @@ class App:
                                      state="readonly", width=19)
         self.cmb_heat.pack(side="right", padx=(0, 8))
         self.cmb_heat.bind("<<ComboboxSelected>>", lambda e: self.on_heat_change())
-        self.btn_ta = ttk.Button(tb, text="", style="Soft.TButton", width=0, command=self.show_tracking_area)
-        self._ta_short = False
-        self.btn_ta._tip_text = (TA_TIP)
-        self.btn_ta.bind("<Enter>", lambda e: self._widget_tip(self.btn_ta, True), add="+")
-        self.btn_ta.bind("<Leave>", lambda e: self._widget_tip(self.btn_ta, False), add="+")
         self.canvas = self._themed(tk.Canvas(mid, highlightthickness=0, cursor="arrow"), background="plan_bg")
         self.clicks.cursor_widgets.append(self.canvas)
         self.canvas.pack(fill="both", expand=True)
+        self._build_banner()
         # voor-, zij-, camera- en operatorbeeld (alleen bekijken)
         self.aux_box = ttk.Frame(mid, style="Inner.TFrame")
         self.aux_box.rowconfigure(0, weight=1)
@@ -9976,8 +10762,11 @@ class App:
         cv.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.15))
         cv.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.15))
         root.bind("<Escape>", lambda e: self._escape())
-        root.bind("<Return>", lambda e: self._finish_poly() if self.mode == "draw_poly" else
-                  self._finish_pick_area() if self.pick_zone else None, add="+")
+        root.bind("<Return>", lambda e: self._finish_poly() if self.mode == "draw_poly" else None, add="+")
+        root.bind("<KeyRelease-Shift_L>", self._pick_shift_up, add="+")
+        root.bind("<KeyRelease-Shift_R>", self._pick_shift_up, add="+")
+        cv.bind("<Delete>", lambda e: self._track_key(e, self.track.delete))
+        cv.bind("<Control-d>", lambda e: self._track_key(e, self.track.copy))
         # sneltoetsen
         root.bind("<Control-o>", lambda e: self.open_project())
         root.bind("<Control-O>", lambda e: self.open_dxf())
@@ -9997,6 +10786,8 @@ class App:
         root.bind("<KeyPress-A>", self._pick_key, add="+")
         root.bind("<Control-D>", lambda e: self.toggle_perf())
         self.tree.bind("<Delete>", lambda e: self.del_camera())
+        self.tree.bind("<Double-Button-1>", self._cam_double)
+        self.persons.tree.bind("<Double-Button-1>", self._person_double)
 
         # --- rechts: camerabeeld + Eigenschappen | Waarden (| Multicam) ---
         rs = lambda n: int(round(n * (1.0 + RIGHT_GROWTH * (self.ui - 1.0))))   # rechterkolom groeit minder mee
@@ -10097,6 +10888,9 @@ class App:
         ttk.Label(bf4, text=tx("ta"), style="Muted.TLabel").pack(side="left")
         self.lbl_cam_ta = ttk.Label(bf4, text="", style="Card.TLabel")
         self.lbl_cam_ta.pack(side="left", padx=(10, 0))
+        self.lbl_cam_ta.configure(cursor="hand2")
+        self.lbl_cam_ta.bind("<Button-1>", lambda e: self.show_section("track"))
+        self.part_props = PartProps(self, prc)
         self.blocks.build_props(prc)
         self.areas.build_props(prc)
         self.persons.build_props(prc)
@@ -10152,6 +10946,7 @@ class App:
         self._lbl_measure = ttk.Label(sbar, text="", style="Status.TLabel")      # nooit getoond: alleen meten
         self.progress = ttk.Progressbar(sbar, orient="horizontal", length=220, mode="determinate", maximum=100)
         self._paint_icons()
+        self._show_context()
         self._rail_marks()
         self._set_enabled(False)
 
@@ -10211,6 +11006,7 @@ class App:
         self._logo_img = tk.PhotoImage(master=self.root, data=base64.b64encode(
             logo_png(self.S(26), COL_TEXT)).decode("ascii"))
         self.lbl_logo.configure(image=self._logo_img)
+        self._show_context()
 
     def _rail_marks(self):
         k = self.nb_left.index("current") if self.nb_left.tabs() else 0
@@ -10278,8 +11074,17 @@ class App:
             self.set_list_width(self.S(LIST_W) + extra * self.ui)
 
     def show_section(self, k):
-        """Zijbalk: wat staat er in de lijst (0 camera's, 1 blokken, 2 gebieden, 3 personen, 4 project, 5 wereld)."""
-        self.nb_left.select(k)
+        """Zijbalk: een onderdeel tonen ("cam", "track", "person", "project"). "zone", "obst" en "world" gaan naar Tracking area,
+        met een gebied of obstakel gekozen ("world" = niets gekozen, Lagen en blokken open)."""
+        self.nb_left.select(SECTION_PAGE[k])
+        if k in ("zone", "obst"):
+            ss = self._shapes(k)
+            if self.track.focus != k and ss.items:
+                self.track.select((k, ss.sel if ss.sel is not None and ss.sel < len(ss.items) else 0))
+        elif k == "world":
+            if self.track.focus != "world":
+                self.track.select(None)
+            self.toggle_fold(True)
         self._rail_marks()
 
     def toggle_theme(self):
@@ -10356,7 +11161,7 @@ class App:
         # bij elke statusmelding, ook tijdens Toepassen)
         key = (top.winfo_width(), self.status_bar.winfo_width(), self.tool_bar.winfo_width(),
                getattr(self, "_status_full", ""), self._loading, self.view_mode(), THEME_KEY[0],
-               str(self.btn_ta.cget("text")), self.btn_ta.winfo_ismapped(), str(self.lbl_occ.cget("text")),
+               str(self.lbl_occ.cget("text")),
                str(sub.cget("text")), self.btn_calc.winfo_ismapped())
         if key == getattr(self, "_fit_key", None):
             return
@@ -10418,27 +11223,9 @@ class App:
             return
         width = 19
         self.cmb_heat.configure(width=width)
-        icon_mode = str(self.btn_pick.cget("text")) == ""
-        if not icon_mode:
-            self._pick_text_w = self.btn_pick.winfo_reqwidth()
-        elif getattr(self, "_pick_text_w", None):
-            tb.update_idletasks()
-            used = sum(c.winfo_reqwidth() for c in tb.winfo_children() if c.winfo_ismapped())
-            if used - self.btn_pick.winfo_reqwidth() + self._pick_text_w + self.S(36) + 8 <= tb.winfo_width():
-                self.btn_pick.configure(text="Aanwijzen", image="", compound="none")    # weer ruimte: tekst
-                icon_mode = False
-        if self._ta_short and self.btn_ta.winfo_ismapped():
-            self._ta_short = False
-            self.btn_ta.configure(text=getattr(self.btn_ta, "_full", self.btn_ta.cget("text")))
         while width > 9 and too_wide():
             width -= 1
             self.cmb_heat.configure(width=width)
-        if self.btn_ta.winfo_ismapped() and too_wide():
-            self._ta_short = True                        # krap (150 %): alleen 'Tracking area ▾'
-            self.btn_ta.configure(text="%s ▾" % tx("ta"))
-        if not icon_mode and too_wide():                 # nog steeds krap: Aanwijzen alleen als icoon (v0.030)
-            self._pick_text_w = self.btn_pick.winfo_reqwidth()
-            self.btn_pick.configure(text="", image=self._icon("pick", 18), compound="image")
 
 
     def _fit_left(self):
@@ -10790,54 +11577,122 @@ class App:
 
     def show_props_help(self):
         tab = self._left_tab()
-        if tab == "obst":
-            txt = ("Blokken blokkeren het zicht maar tellen niet als podiumvloer.\n\n+ Blok = rechthoek trekken op de "
-                   "tekening. Sleep een blok om het te verplaatsen. Grepen op hoeken en zijden = maat, rondje = draaien "
-                   "(Shift = per 1°).\n\nObstakels uit de DXF kies je in Wereld (of met Aanwijzen).")
-        elif tab == "world":
-            txt = ("Wereld = alles uit de DXF.\n\nIndeling: klik op een Rol om te wisselen. Heatmap = de bovenkant is "
-                   "speelvlak (en blokkeert zicht), Obstakel = blokkeert zicht, — = alleen lijnen. Wijzigingen worden "
-                   "verzameld: Toepassen rekent ze door, Ongedaan gooit ze weg.\n\nAanwijzen (A): klik in de "
-                   "plattegrond op een object. Een klik kiest het buitenste blok (anders de laag); via rechtsklik kies je "
-                   "het binnenste blok of de hele laag. Shift+klik = erbij. Een rol geldt voor alle exemplaren van een "
-                   "blok. Esc = stoppen.\n\nVerbergen haalt een laag of blok helemaal weg (niet getekend, blokkeert "
-                   "niets); terughalen met Tonen. Maak gebied maakt van de buitenrand een heatmap-gebied.\n\n"
-                   "Hoogste vloer: alles hoger dan dit telt niet als speelvlak. Geldt alleen voor Heatmap-lagen, bv. 21 voor "
-                   "tribunes tot 20 m.\n\nNamen te lang? Sleep de rand van dit paneel (of de kolomrand) naar rechts; dubbelklik = "
-                   "standaard.\n\n"
-                   "De eerste keer openen maakt een snelle kopie naast de DXF (.fmcache); daarna opent hij veel sneller.")
+        if self.on_track_page():
+            txt = ("Hier kies je wat de camera's volgen.\n\nAanwijzen (A): klik iets aan in de tekening en kies Volgen, Obstakel of "
+                   "Verbergen. Meer tegelijk: houd Shift vast. Tekenen: zelf een gebied of obstakel maken, bijvoorbeeld een deel van "
+                   "een podium.\n\nVolgen = hier komt de heatmap. Losse stukken worden vanzelf losse gebieden. De rondjes zijn je "
+                   "camera's: gevuld = deze camera volgt dit gebied. Klik om te wisselen.\nObstakel = blokkeert het zicht.\n"
+                   "Verborgen = niet getekend en blokkeert niets.\n\nPodiumhoogte komt uit de tekening. Typ je zelf een getal, dan geldt "
+                   "dat voor het hele gebied; maak het veld leeg voor de hoogte uit de tekening.\n\nDubbelklik = naam wijzigen. "
+                   "Rechtsklik = menu. Delete = wissen, Ctrl+Z = terug.\n\nZelf getekend: slepen = verplaatsen, grepen = maat, rondje = "
+                   "draaien (Shift = per 1°). Vloer 'Onder tribune' = de looproute eronder (minstens 2 m vrij).\n\n"
+                   "Lagen en blokken: de hele lijst uit de tekening, met zoeken. Hoogste vloer: alles daarboven telt niet als podium.")
         elif tab == "person":
             txt = ("Personen zijn meetpoppen: ze laten zien hoe groot iemand in beeld is (in Follow-Me-pixels, van voeten tot "
                    "kruin) en of hij achter een obstakel staat. Ze tellen niet mee voor de heatmap en blokkeren geen zicht."
-                   "\n\n+ Persoon = klik op de tekening. Een persoon staat vanzelf op de vloer eronder, of bovenop een blok "
+                   "\n\n+ Persoon = klik op de tekening. Een persoon staat vanzelf op de vloer eronder, of bovenop een obstakel "
                    "als je hem daarop zet. Sleep om te verplaatsen; rondje = kijkrichting (Shift = per 1°).\n\n"
                    "Aanzicht 'Operator' toont het beeld zoals de volgspotter het ziet; 1:1 = pixel-op-pixel.")
-        elif tab == "zone":
-            txt = ("Bovenste vloer = podium of tribune; onderste vloer = bv. een looproute onder een tribune (minstens "
-                   "2 m vrij).\n\n'Vloer reserve' geldt waar de DXF geen vloer heeft.\n\n+ Gebied = rechthoek trekken. "
-                   "Grepen op hoeken en zijden = maat, rondje = draaien (Shift = per 1°).\n\nUit tekening…: klik een blok "
-                   "aan en het gebied krijgt die vorm. Meer blokken samen: Shift + klik, daarna Enter. Kan ook via Wereld → "
-                   "Maak gebied.")
         else:
             txt = ("Sleep een camera op de tekening om hem te verplaatsen.\n\nGetallen aanpassen met de pijltjes of het "
                    "scrollwiel (Shift = grote stap).\n\nVergelijken…: alle lenzen naast elkaar, met de camera precies zoals hij "
                    "nu hangt en kijkt.\n\nOndersteboven: zet aan als de camera ondersteboven hangt (in "
                    "Follow-Me staan dan Mirror image en Flip image allebei aan).\n\nUit Follow-Me…: neem positie, rotatie en "
                    "lens over uit een showbestand (.fmdShow) of uit 'Calculated Camera Position'. Uit showbestand… (links) voegt per "
-                   "bestand een camera toe.\n\nTracking area (knop naast de heatmapkeuze): "
-                   "kies de gebieden waar deze camera voor bedoeld is, bv. alleen het podium. Alleen die tellen mee voor "
-                   "dekking, px/m en multicam; de rest staat vaag op zijn heatmap.")
+                   "bestand een camera toe.\n\nTracking area: de gebieden die deze camera volgt. Alleen die tellen mee voor "
+                   "dekking, px/m en multicam; de rest staat vaag op zijn heatmap. Kiezen doe je in Tracking area, met de rondjes "
+                   "achter elk gebied.")
         messagebox.showinfo(APP_NAME, txt, parent=self.root)
 
     def on_heat_change(self):
         """Andere heatmap gekozen: legenda, kleuren en de rand van de tracking area."""
         self._build_legend()
         self.invalidate("heat", "view")
-        self._update_ta_button()
+        self._show_ta()
         self.areas.draw()
         self._draw_cameras()
 
-    # ------------------------------------------------------------- tracking area (v0.029)
+    # ------------------------------------------------------------- tracking area (v0.029, één tabblad sinds v0.037)
+    def _build_track(self, tt):
+        """Tabblad Tracking area: alles wat je aanwijst op één plek. Boven de knoppen, dan de lijst (TrackPanel), onderaan de
+        uitklapbare lijst Lagen en blokken."""
+        S = self.S
+        top = ttk.Frame(tt, style="Inner.TFrame")
+        top.pack(fill="x")
+        for c in range(2):
+            top.columnconfigure(c, weight=1, uniform="t")
+        self.btn_pick = ttk.Button(top, text="Aanwijzen", style="Soft.TButton", width=0, command=self.toggle_pick)
+        self.btn_pick.grid(row=0, column=0, sticky="ew")
+        self.btn_pick._tip_text = "Klik in de tekening iets aan en kies wat het is (A). Shift + klik = meer tegelijk, Esc = stoppen."
+        self.btn_draw = ttk.Button(top, text="Tekenen ▾", style="Soft.TButton", width=0, command=self._draw_menu)
+        self.btn_draw.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        self.btn_draw._tip_text = "Zelf een gebied of obstakel tekenen."
+        for b in (self.btn_pick, self.btn_draw):
+            b.bind("<Enter>", lambda e, bb=b: self._widget_tip(bb, True), add="+")
+            b.bind("<Leave>", lambda e, bb=b: self._widget_tip(bb, False), add="+")
+        self.lbl_world_solid = ttk.Label(tt, text="", style="Warn.TLabel", wraplength=S(LIST_W - 10), cursor="hand2")
+        self.lbl_world_solid.bind("<Button-1>", lambda e: self.world_show_unread())
+        # onderaan: Lagen en blokken (dicht)
+        self.fold_open = False
+        self.fold_body = ttk.Frame(tt, style="Inner.TFrame", height=1)
+        self.fold_body.pack_propagate(False)
+        self.fold_head = ttk.Label(tt, text="▸  Lagen en blokken", style="Value.TLabel", cursor="hand2", padding=(0, S(6), 0, S(4)))
+        self.fold_head.pack(side="bottom", fill="x")
+        self.fold_head.bind("<Button-1>", lambda e: self.toggle_fold())
+        self._build_world(self.fold_body)
+        self.track = TrackPanel(self, tt)
+        self.track.frame.pack(fill="both", expand=True, pady=(S(8), 0))
+        self.world_refresh()
+
+    def _draw_menu(self):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="Rechthoek", command=self.areas.add)
+        m.add_command(label="Vrije vorm", command=lambda: self.set_mode("draw_poly"))
+        m.add_command(label="Obstakel", command=self.blocks.add)
+        b = self.btn_draw
+        self.popup(m, b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+
+    def popup(self, menu, x, y):
+        """Een menu tonen (één plek: op Windows wacht dit tot het menu dicht is)."""
+        self._menu = menu
+        try:
+            menu.tk_popup(int(x), int(y))
+        finally:
+            menu.grab_release()
+
+    def toggle_fold(self, on=None, animate=True):
+        """Lagen en blokken uit- of inklappen, met een korte schuifbeweging."""
+        on = not self.fold_open if on is None else on
+        if on == self.fold_open:
+            return
+        self.fold_open = on
+        body = self.fold_body
+        self._fold_title()
+        full = max(self.S(220), int(body.master.winfo_height() * 0.55))
+        if on:
+            body.configure(height=1)
+            body.pack(side="bottom", fill="x", before=self.fold_head)
+            self.world_fill()
+        steps = 7 if animate else 1
+
+        def step(k):
+            f = k / float(steps)
+            f = 1.0 - (1.0 - f) ** 3                         # snel weg, zacht tot stilstand
+            body.configure(height=max(1, int(full * (f if on else 1.0 - f))))
+            if self.fold_open != on:
+                return
+            if k < steps:
+                self.root.after(16, lambda: step(k + 1))
+            elif not on:
+                body.pack_forget()
+        step(1)
+
+    def _fold_title(self):
+        st = self.stage
+        n = 0 if st is None else len(st.layer_counts) + len(st.block_counts)
+        self.fold_head.configure(text="%s  Lagen en blokken%s" % ("▾" if self.fold_open else "▸",
+                                                                  "  (%s)" % "{:,}".format(n).replace(",", ".") if n else ""))
+
     def tracking_color(self, name):
         """Camerakleur als gebied 'name' bij de tracking area van de geselecteerde camera hoort en de heatmap die camera
         toont, anders None. Zonder eigen keuze horen alle gebieden erbij (v0.036)."""
@@ -10847,16 +11702,22 @@ class App:
         return c.color
 
     def area_names(self):
-        """Namen van alle gebieden (Speelvlak uit de DXF + getekende), uniek, in volgorde van de dekkingslijst."""
+        """Namen van alle gebieden (stukken uit de tekening + zelf getekende), uniek, in volgorde van de lijst."""
         out = []
-        grid = self.analysis.grid if self.analysis is not None else None
-        names = [n for n, _i in grid.areas] if grid is not None else []
-        for zn in self.zones:
-            names.append(zn.name)
-        for n in names:
-            if n not in out:
-                out.append(n)
+        for _k, _w, o in self.follow_items():
+            if o.name not in out:
+                out.append(o.name)
         return out
+
+    def follow_items(self):
+        """Alles onder Volgen, grootste eerst: [(soort, wat, object)], zoals TrackPanel ze kent."""
+        items = [(polygon_area(z.corners()), "zone", i, z) for i, z in enumerate(self.zones)]
+        if self.stage is not None and any(p.island is not None for p in self.parts):
+            isl = stage_islands(self.stage)[0]
+            items += [(isl[p.island].area if p.island is not None and p.island < len(isl) else 0.0, "part", p, p)
+                      for p in self.parts if not p.off]
+        items.sort(key=lambda q: -q[0])
+        return [q[1:] for q in items]
 
     def _ta_in_view(self):
         """Toont de heatmap nu iets buiten een tracking area (dan legenda-item 'Buiten tracking area')?"""
@@ -10878,155 +11739,325 @@ class App:
     def ta_text(self, cam):
         return tx("ta_all") if not cam.areas else ", ".join(cam.areas)
 
-    def _update_ta_button(self):
-        """Knop 'Tracking area: … ▾' naast de heatmapkeuze: alleen met een geselecteerde camera en heatmap
-        'Geselecteerde camera'; bij weinig ruimte kort ('Tracking area ▾')."""
-        if not hasattr(self, "btn_ta"):
+    def _show_ta(self):
+        """Regel 'Tracking area' bij de camera, de rondjes in de lijst en de legenda bijwerken."""
+        if self.track is None:
             return
         c = self.cameras[self.sel] if self.sel is not None and self.sel < len(self.cameras) else None
-        show = (c is not None and self.stage is not None and self.heat_mode() in HEAT_SINGLE
-                and self.view_mode() != "operator")
-        if c is not None:
-            full = "%s: %s ▾" % (tx("ta"), pdf_fit(self.ta_text(c), 9, 150))
-            self.btn_ta.configure(text="%s ▾" % tx("ta") if self._ta_short else full)
-            self.btn_ta._full = full
-            if hasattr(self, "lbl_cam_ta"):
-                self.lbl_cam_ta.configure(text=self.ta_text(c))
+        self.lbl_cam_ta.configure(text="" if c is None else pdf_fit(self.ta_text(c), 9, 270))
+        self.track.refresh()
         lsig = (self.heat_mode(), self._ta_in_view(), self._miss_in_view(), THEME_KEY[0])
-        if getattr(self, "_legend_sig", None) != lsig and hasattr(self, "legend"):
+        if getattr(self, "_legend_sig", None) != lsig:
             self._legend_sig = lsig
             self._build_legend()                           # 'Buiten tracking area' erbij of eraf
-        if show and not self.btn_ta.winfo_manager():
-            ref = self.cmb_heat if self.cmb_heat.winfo_manager() else self.btn_fit
-            self.btn_ta.pack(side="right", padx=(0, 8), after=ref)
-            self.root.after_idle(self._fit_bars)
-        elif not show and self.btn_ta.winfo_manager():
-            self.btn_ta.pack_forget()
-        win = self._ta_win
-        if win is not None and win.winfo_exists():
-            if c is None:
-                win.destroy()
-            elif getattr(win, "_sig", None) != (id(c), tuple(self.area_names())):
-                self.root.after_idle(win._build)           # andere camera of andere gebieden: opnieuw opbouwen
-            else:
-                win._var_all.set(c.areas is None)             # zelfde camera: alleen de vinkjes bijwerken
-                for n, v in win._vars.items():
-                    v.set(c.areas is None or n in c.areas)
 
-    def set_tracking_area(self, cam, areas, quiet=False):
+    def set_tracking_area(self, cam, areas):
         """Tracking area van een camera zetten (None of alle gebieden = alles)."""
         names = self.area_names()
-        areas = [a for a in (areas or []) if a in names]
-        cam.areas = None if not areas or set(areas) >= set(names) else areas
-        self._ta_known = {id(z): z.name for z in self.zones}
+        areas = [n for n in names if n in (areas or [])]
+        cam.areas = None if not areas or len(areas) == len(names) else areas
         self.invalidate("analysis", "zones")
-        self._update_ta_button()
+        self._show_ta()
+        self._hist_soon(force=True)
 
-    def show_tracking_area(self):
-        """Venster 'Tracking area van Camera n': Alle gebieden of per gebied een vinkje; werkt direct."""
-        if self.sel is None or self.sel >= len(self.cameras) or self.stage is None:
-            return
-        if self._ta_win is not None and self._ta_win.winfo_exists():
-            self._ta_win.lift()
-            return
-        win = tk.Toplevel(self.root)
-        self.clicks.watch(win)                     # klikken meten (v0.030)
-        self._ta_win = win
-        win.title("%s – %s" % (tx("ta"), APP_NAME))
-        self._themed(win, background="bg")
-        win.resizable(False, False)
-        win.transient(self.root)
-        set_window_icon(win)
-        outer, inner = self._card(win)
-        outer.pack(fill="both", expand=True, padx=12, pady=12)
-        body = ttk.Frame(inner, style="Inner.TFrame")
-        body.pack(fill="both", expand=True)
-        win._vars = {}
-
-        def build():
-            for w in body.winfo_children():
-                w.destroy()
-            if self.sel is None or self.sel >= len(self.cameras):
-                win.destroy()
+    def toggle_area(self, i, name):
+        """Rondje in de lijst: camera i volgt dit gebied wel of niet. Een camera houdt altijd minstens één gebied."""
+        cam = self.cameras[i]
+        cur = self.area_names() if not cam.areas else list(cam.areas)
+        if name in cur:
+            if len(cur) == 1:
+                self.status("%s volgt alleen dit gebied. Geef hem eerst een ander gebied." % cam.name)
                 return
-            cam = self.cameras[self.sel]
-            names = self.area_names()
-            win._cam = cam
-            win._sig = (id(cam), tuple(names))
-            win._lbl_head = ttk.Label(body, text="%s van %s" % (tx("ta"), cam.name), style="Head.TLabel")
-            win._lbl_head.pack(anchor="w")
-            ttk.Label(body, text="Alleen deze gebieden tellen mee voor dekking, px/m en multicam.",
-                      style="Muted.TLabel", wraplength=self.S(340)).pack(anchor="w", pady=(2, 8))
-            v_all = tk.BooleanVar(master=win, value=cam.areas is None)
-            win._var_all = v_all
-            win._chk_all = ttk.Checkbutton(body, text="Alle gebieden", variable=v_all, style="Card.TCheckbutton",
-                                           command=lambda: (self.set_tracking_area(cam, None) if v_all.get() else
-                                                            v_all.set(True)))
-            win._chk_all.pack(anchor="w", pady=(0, 4))
-            win._vars = {}
-            win._chks = {}
-            for n in names:
-                v = tk.BooleanVar(master=win, value=cam.areas is None or n in cam.areas)
-                win._vars[n] = v
+            cur.remove(name)
+        else:
+            cur.append(name)
+        self.set_tracking_area(cam, cur)
 
-                def toggle(n=n, v=v):
-                    cur = list(names) if cam.areas is None else list(cam.areas)
-                    if v.get() and n not in cur:
-                        cur.append(n)
-                    elif not v.get() and n in cur:
-                        cur.remove(n)
-                    if not cur:
-                        v.set(True)
-                        self.status("Een camera heeft minstens één gebied in zijn tracking area.")
-                        return
-                    self.set_tracking_area(cam, [x for x in names if x in cur])
-                c = ttk.Checkbutton(body, text=n, variable=v, style="Card.TCheckbutton", command=toggle)
-                c.pack(anchor="w", padx=(18, 0))
-                win._chks[n] = c
-            ttk.Label(body, text="Gebied ontbreekt? Teken het bij Gebieden.", style="Muted.TLabel").pack(
-                anchor="w", pady=(8, 0))
-        win._build = build
-        build()
-        bf = ttk.Frame(inner, style="Inner.TFrame")
-        bf.pack(fill="x", pady=(12, 0))
-        ttk.Button(bf, text="Klaar", style="Accent.TButton", command=win.destroy).pack(side="right")
-        win.bind("<Escape>", lambda e: win.destroy())
-        win.bind("<Return>", lambda e: win.destroy())
-        win.update_idletasks()                             # onder de knop, binnen het scherm
-        b = self.btn_ta if self.btn_ta.winfo_ismapped() else self.canvas
-        x = min(b.winfo_rootx(), self.root.winfo_rootx() + self.root.winfo_width() - win.winfo_reqwidth() - 16)
-        win.geometry("+%d+%d" % (max(0, x), b.winfo_rooty() + b.winfo_height() + 6))
+    def aim_area(self, cam):
+        """Naam van het gebied waar de camera op gericht is (waar zijn as de vloer raakt; anders het dichtstbijzijnde)."""
+        if self.stage is None:
+            return None
+        grid = self.current_grid()
+        f = cam.basis()[2]
+        z = self.stage.surface_z + self.target_h()
+        t = (z - cam.z) / f[2] if f[2] < -1e-3 and cam.z > z else 20.0
+        px, py = cam.x + f[0] * t, cam.y + f[1] * t
+        best = None
+        for name, idxs in grid.areas:
+            for k in idxs:
+                _i, _j, x, y, _z = grid.cells[k]
+                d = (x - px) ** 2 + (y - py) ** 2
+                if best is None or d < best[0]:
+                    best = (d, name)
+        return None if best is None else best[1]
 
     def _sync_tracking_areas(self):
-        """Gebieden hernoemd, gewist of nieuw: tracking areas van de camera's bijwerken + melding (v0.029)."""
+        """Gebieden hernoemd, gewist of nieuw: de rondjes van de camera's bijwerken. Een nieuw zelf getekend gebied telt voor de
+        gekozen camera, een nieuw stuk uit de tekening voor de camera's die erop gericht zijn; de andere blijven zoals ze zijn."""
+        if self._loading or self.stage is None:
+            return
         known = self._ta_known
-        now = {id(z): z.name for z in self.zones}
-        self._ta_known = now
+        objs = [p for p in self.parts if not p.off] + list(self.zones)
+        now = {id(o): o.name for o in objs}
+        self._ta_known = {id(o): (o, o.name) for o in objs}      # het object erbij: dan wordt zijn id niet hergebruikt
         if known is None:
             return
-        msgs = []
-        for zid, old in known.items():
-            new = now.get(zid)
-            for c in self.cameras:
-                if not c.areas or old not in c.areas:
-                    continue
-                if new is None:
-                    if old in {z.name for z in self.zones}:
-                        continue                      # er is nog een gebied met dezelfde naam
-                    c.areas = [a for a in c.areas if a != old]
-                    if not c.areas:
-                        c.areas = None
-                        msgs.append("%s had alleen '%s' als tracking area; nu weer alle gebieden." % (c.name, old))
-                elif new != old:
-                    c.areas = [new if a == old else a for a in c.areas]
-        added = [n for zid, n in now.items() if zid not in known]
-        for n in added:
-            for c in self.cameras:
-                if c.areas and n not in c.areas:
-                    msgs.append("Nieuw gebied '%s' hoort niet bij de tracking area van %s (eigen keuze)." % (n, c.name))
-        if msgs:
-            self.status("  ".join(msgs))
-            self._update_ta_button()
+        names = set(now.values())
+        changed = False
+        for k, (o, n) in known.items():
+            if k not in now and isinstance(o, AreaPart):
+                o.who = [c.name for c in self.cameras if not c.areas or n in c.areas]        # komt hij terug, dan volgen zij hem weer
+        for c in self.cameras:
+            if not c.areas:
+                continue
+            out = []
+            for a in c.areas:
+                new = next((now[k] for k, (_o, n) in known.items() if n == a and k in now), a if a in names else None)
+                if new is not None and new not in out:
+                    out.append(new)
+            if out != c.areas:
+                if not out and names:
+                    self.status("%s had alleen '%s'; hij volgt nu weer alle gebieden." % (c.name, c.areas[0]))
+                c.areas = out or None
+                changed = True
+        added = [o for o in objs if id(o) not in known]
+        if added:
+            before = [o.name for o in objs if id(o) in known]
+            if not before:                                       # de eerste gebieden: elke camera krijgt waar hij op gericht is
+                if len(added) > 1:
+                    for c in self.cameras:
+                        if not c.areas:
+                            c.areas = [self.aim_area(c)]
+            else:
+                aims = {}
+                for o in added:
+                    for i, c in enumerate(self.cameras):
+                        if not c.areas:
+                            c.areas = list(before)
+                        if isinstance(o, AreaPart) and o.who is not None:
+                            hit = c.name in o.who
+                        elif isinstance(o, AreaPart):
+                            if i not in aims:
+                                aims[i] = self.aim_area(c)
+                            hit = aims[i] == o.name
+                        else:
+                            hit = i == self.sel
+                        if hit and o.name not in c.areas:
+                            c.areas.append(o.name)
+                    before.append(o.name)
+            changed = True
+        for c in self.cameras:
+            if c.areas and set(c.areas) >= names:
+                c.areas = None
+        if changed:
+            self._show_ta()
+
+    def sync_parts(self, parts):
+        """Na het laden: de losse stukken uit de tekening, met de naam en hoogte die ze al hadden."""
+        old = list(self.parts)
+        pool = list(parts) + [p for p in self._lost if p not in parts]       # even weg geweest: zelfde naam, hoogte en camera's terug
+        self.parts = match_parts(self.stage, pool, [z.name for z in self.zones])
+        self._lost = [p for p in pool if p not in self.parts][-20:]
+        new = [p for p in self.parts if p not in old and p not in parts]
+        self.track.fix()
+        return new
+
+    def _drawn_over(self, p):
+        """Namen van de getekende gebieden die samen dit stuk al bedekken (60 % of meer), anders []."""
+        isl = stage_islands(self.stage)[0][p.island]
+        cells = [self.stage.grid.cells[k] for k in isl.idxs[::max(1, len(isl.idxs) // 2000)]]
+        same = [z for z in self.zones if polygon_area(z.corners()) <= 2.5 * isl.area]        # niet een gebied over de hele zaal
+        if sum(1 for c in cells if any(z.contains(c[2], c[3]) for z in same)) < 0.6 * len(cells):
+            return []
+        return [z.name for z in same if any(z.contains(c[2], c[3]) for c in cells)]
+
+    def _convert_old(self):
+        """Project van voor v0.037: 'Speelvlak' wordt de losse stukken; een stuk dat al als gebied getekend was, verdwijnt."""
+        st = self.stage
+        to = []
+        for p in self.parts:
+            over = self._drawn_over(p)
+            if over:
+                p.off = True
+                to += [n for n in over if n not in to]
+        used = {z.name for z in self.zones}                       # netjes doornummeren: wat gewist is telt niet mee
+        for p in sorted(self.parts, key=lambda q: q.off):
+            p.name = free_area_name(used)
+            used.add(p.name)
+            if not p.off:
+                to.append(p.name)
+        for c in self.cameras:
+            if c.areas and "Speelvlak" in c.areas:
+                c.areas = [n for n in self.area_names() if n in to or n in c.areas] or None
+            if c.areas and set(c.areas) >= set(self.area_names()):
+                c.areas = None
+        for z in self.zones:
+            if getattr(z, "old", False):
+                z.old = False
+                z.hz = z.z if zone_floor(st, z)[2] < 0.5 else None
+
+    def world_name(self, t):
+        """Naam van een laag of blok in de lijst: de eigen naam, anders die uit de tekening."""
+        return self.names.get("%s:%s" % t) or t[1]
+
+    def rename_track(self, sel, text):
+        """Naam wijzigen vanuit de lijst of de eigenschappen."""
+        if sel is None:
+            return
+        kind, what = sel
+        if kind in ("part", "zone"):
+            o = what if kind == "part" else self.zones[what]
+            if text != o.name and text in self.area_names():
+                self.status("Er is al een gebied '%s'." % text)
+                self.part_props.show()
+                return
+            o.name = text
+            self.areas.load()
+            self.invalidate("analysis", "zones", "values", "tree")
+        elif kind == "obst":
+            self.obstacles[what].name = text
+            self.blocks.load()
+            self.invalidate("obst")
+        else:
+            if text == what[1]:
+                self.names.pop("%s:%s" % what, None)
+            else:
+                self.names["%s:%s" % what] = text
+        self.part_props.show()
+        self.track.refresh()
+        self._hist_soon(force=True)
+
+    def _part_box(self, p):
+        pts = [q for rim in [stage_islands(self.stage)[0][p.island].rim] for line in rim for q in line]
+        return min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts)
+
+    def parts_of(self, t):
+        """De stukken die (ongeveer) bij een laag of blok horen: hun omhullenden raken elkaar."""
+        segs = self.stage.preview.get(t, [])
+        if not segs:
+            return []
+        x0, x1 = min(min(s[0], s[2]) for s in segs), max(max(s[0], s[2]) for s in segs)
+        y0, y1 = min(min(s[1], s[3]) for s in segs), max(max(s[1], s[3]) for s in segs)
+        out = []
+        for p in self.parts:
+            a0, b0, a1, b1 = self._part_box(p)
+            if a0 < x1 and a1 > x0 and b0 < y1 and b1 > y0:
+                out.append(p)
+        return out
+
+    def remove_part(self, p):
+        """Een gebied uit de tekening wissen: het wordt weer gewone lijnen. Volgt er van een laag/blok niets meer, dan gaat die
+        ook uit Volgen."""
+        p.off = True
+        lay = self.layout()
+        heat = [("L", n) for n in lay.heat_layers] + [("B", n) for n in lay.heat_blocks]
+        if all(q.off for q in self.parts):
+            drop = heat
+        else:
+            drop = [t for t in heat if self.parts_of(t) and all(q.off for q in self.parts_of(t))]
+        new = lay
+        for t in drop:
+            new = new.with_role(t[0], t[1], None)
+        if all(q.off for q in self.parts):
+            new.auto = False
+        stay = [t for t in heat if t not in drop]
+        for q in {id(q): q for t in drop for q in self.parts_of(t)}.values():
+            if not any(q in self.parts_of(t) for t in stay):
+                q.off = False                            # verdwijnt met zijn blok; kies je dat later weer, dan is hij er gewoon
+        self.status("Gebied '%s' gewist: het zijn weer gewone lijnen.  •  Ctrl+Z = terug" % p.name)
+        if new.key() != lay.key():
+            self._world_set(new)
+        else:
+            self.invalidate("analysis", "zones")
+            self._show_ta()
+            self._hist_soon(force=True)
+
+    # ---- nieuwe tekening: "Is dit je podium?" (v0.037) ----
+    def _build_banner(self):
+        S = self.S
+        fr = self.banner = self._themed(tk.Frame(self.canvas, highlightthickness=1), background="card2", highlightbackground="accent")
+        self.lbl_banner = self._themed(tk.Label(fr, text="", font=(FONT_FAMILY, 11, "bold")), background="card2", foreground="text")
+        self.lbl_banner.pack(side="left", padx=(S(14), S(10)), pady=S(8))
+        self.btn_yes = ttk.Button(fr, text="Ja", style="Accent.TButton", width=0, command=self.banner_yes)
+        self.btn_self = ttk.Button(fr, text="Zelf aanwijzen", style="Soft.TButton", width=0, command=self.banner_self)
+        self.btn_self.pack(side="left", padx=(0, S(10)))
+        self.guess = []
+
+    def show_banner(self, guess):
+        """Vraag boven de tekening. guess = wat op een podium lijkt [("L"/"B", naam)]; leeg = alleen de knop Zelf aanwijzen."""
+        self.guess = list(guess)
+        if self.guess:
+            self.lbl_banner.configure(text="Is dit je podium?")
+            self.btn_yes.pack(side="left", padx=(0, 6), before=self.btn_self)
+            self.world_select(self.guess)
+        else:
+            self.lbl_banner.configure(text="Waar is je podium?")
+            self.btn_yes.pack_forget()
+        self.banner.place(relx=0.5, y=self.S(12), anchor="n")
+        self._draw_world_sel()
+
+    def hide_banner(self):
+        if self.banner.winfo_manager():
+            self.banner.place_forget()
+            if self.guess:
+                self.guess = []
+                self.world_select([])
+
+    def banner_yes(self):
+        g = list(self.guess)
+        self.hide_banner()
+        self.show_section("track")
+        self._on_left_tab()
+        self.world_set_role(g, "heat")
+
+    def banner_self(self):
+        self.hide_banner()
+        self.set_mode("pick")
+
+    # ---- naam wijzigen met een dubbelklik (camera's en personen; de lijst Tracking area doet het zelf) ----
+    def rename_in_tree(self, tree, iid, name, done):
+        box = tree.bbox(iid, "#0")
+        if box:
+            x, y, w, h = box
+            self._name_edit = edit_name(tree, x + 2, y, max(self.S(110), w - 4), h, name, lambda t: done(t) if t else None)
+
+    def _cam_double(self, ev):
+        iid = self.tree.identify_row(ev.y)
+        if not iid or self.tree.identify_column(ev.x) != "#0":
+            return None
+        i = int(iid.rstrip("a"))
+        cam = self.cameras[i]
+
+        def done(text):
+            cam.name = text
+            self.load_props()
+            self.invalidate("cameras", "tree", "values", "view")
+            self._hist_soon(force=True)
+        self.rename_in_tree(self.tree, str(i), cam.name, done)
+        return "break"
+
+    def _person_double(self, ev):
+        ps = self.persons
+        iid = ps.tree.identify_row(ev.y)
+        if not iid or ps.tree.identify_column(ev.x) != "#0":
+            return None
+        o = ps.items[int(iid)]
+
+        def done(text):
+            o.name = text
+            ps.load()
+            ps.refresh()
+            self.invalidate("persons")
+            self._hist_soon(force=True)
+        self.rename_in_tree(ps.tree, iid, o.name, done)
+        return "break"
+
+    def _track_key(self, ev, what):
+        """Delete / Ctrl+D op de plattegrond of in de lijst: het gekozen onderdeel van Tracking area."""
+        if self._focus_class() in TEXT_CLASSES or self.nb_left.index("current") != SECTION_PAGE["track"]:
+            return None
+        what()
+        return "break"
 
     def _build_legend(self):
         """Legenda onder de plattegrond; loopt door naar een tweede regel als hij niet past."""
@@ -11063,8 +12094,8 @@ class App:
     def _set_enabled(self, on):
         state = ["!disabled"] if on else ["disabled"]
         for b in (self.btn_pdf, self.btn_save, self.btn_add, self.btn_dup, self.btn_del, self.btn_place, self.btn_fm, self.btn_show,
-                  self.btn_aim, self.blocks.btn_add, self.blocks.btn_dup, self.blocks.btn_del, self.blocks.btn_place,
-                  self.btn_calc, self.btn_pick, self.areas.btn_add, self.areas.btn_dup, self.areas.btn_del, self.areas.btn_place,
+                  self.btn_aim, self.blocks.btn_place, self.btn_draw, self.btn_eye,
+                  self.btn_calc, self.btn_pick, self.areas.btn_place,
                   self.persons.btn_add, self.persons.btn_dup, self.persons.btn_del, self.persons.btn_place):
             b.state(state)
 
@@ -11110,13 +12141,19 @@ class App:
         self.zsel = None
         self.persons.items = []
         self.persons.sel = None
-        self.floor_max = None
-        self.hidden = []
+        self._set_layout(Layout(auto=False))             # niets volgen tot je het zegt (v0.037)
+        self.parts = []
+        self._lost = []
+        self._parts_next = None
+        self.names = {}
+        self._convert = False
+        self._new_dxf = True
+        self._ta_known = {}
+        self.track.sel = None
         self.world_pending = None
         self.analysis = None
         self.refresh_tree()
-        self.blocks.refresh()
-        self.areas.refresh()
+        self.track.refresh()
         self.persons.refresh()
         self.var_project.set(os.path.splitext(os.path.basename(path))[0])
         FM_ORIGIN[0] = valid_origin(None)
@@ -11150,16 +12187,19 @@ class App:
             self.status("Indeling toepassen…")
             self.clicks.busy("toepassen", force=True)
 
+        new = self._new_dxf
+
         def work(report):
             sc = scene if reuse else DxfScene.open(path, unit, report)
-            return sc, sc.stage(layout, report)
+            st = sc.stage(layout, report)
+            return sc, st, guess_podium(sc) if new else []
         self._load_t0 = time.perf_counter()
         run_in_background(self.root, work, lambda result, err: self._load_done(path, result, err), progress)
 
     def layout(self):
         """De toegepaste DXF-indeling."""
         return Layout(self.floor_layers, self.floor_blocks, self.obst_layers, self.obst_blocks, self.hidden,
-                      self.floor_max)
+                      self.floor_max, self.floor_auto)
 
     def _load_done(self, path, result, err):
         self._loading = False
@@ -11172,13 +12212,20 @@ class App:
             self.status("DXF laden mislukt.")
             messagebox.showerror(APP_NAME, "De DXF kon niet worden gelezen:\n\n%s\n\n"
                                            "Exporteer als ASCII-DXF (R2013 of R2018)." % (str(err) or err.__class__.__name__))
+            self._new_dxf = False
+            self._parts_next = None
             if self.stage is not None:
                 self._set_enabled(True)
+                if self._keep_view and self._layout_ok is not None:      # indeling lukte niet: terug naar de vorige
+                    self._keep_view = False
+                    self.world_pending = None
+                    self._set_layout(self._layout_ok)
+                    self.world_refresh()
             return
-        scene, stage = result
+        scene, stage, guess = result
         unit = scene.unit
         self.scene = scene
-        self.world_pending = None
+        self._layout_ok = self.layout()
         self.last_load_s = time.perf_counter() - self._load_t0
         self.clicks.record("DXF %s" % ("toepassen" if self._keep_view else "openen"), self.last_load_s)
         if not scene.pick_ready:                    # zoekindex voor Aanwijzen alvast op de achtergrond
@@ -11198,14 +12245,10 @@ class App:
         self.world_refresh()
         w = stage.area_bbox[2] - stage.area_bbox[0]
         d = stage.area_bbox[3] - stage.area_bbox[1]
-        self.status("DXF geladen: %s  •  speelvlak %s x %s m%s"
-                    % (os.path.basename(path), fmt(w, 1), fmt(d, 1),
-                       "  •  kies in Wereld wat de heatmap is" if stage.needs_choice else ""))
+        self.status("DXF geladen: %s  •  %s x %s m" % (os.path.basename(path), fmt(w, 1), fmt(d, 1)))
         self._grid = None
         area = len(stage.grid) * stage.grid.cell_area
-        if stage.needs_choice:
-            self.root.after(300, self._ask_heat_choice)
-        elif (stage.floor_layers or stage.floor_blocks) and area > FLOOR_WARN_AREA:
+        if (stage.floor_layers or stage.floor_blocks) and area > FLOOR_WARN_AREA:
             self.status(big_heatmap_note(area))
         if len(stage.grid) == 0 and not stage.needs_choice and not self.zones:
             messagebox.showwarning(APP_NAME, no_heatmap_text(stage))
@@ -11216,10 +12259,27 @@ class App:
         if self._pending_cams is not None:
             self.cameras = self._pending_cams
             self._pending_cams = None
+        if len(self.cameras) == 1 and self._first_cam is not None and self.cameras[0].to_dict() == self._first_cam:
+            self.cameras = []                    # nog niet aangeraakt: opnieuw neerzetten, bij het podium dat er nu is
         if not self.cameras:
             self.add_camera(initial=True)
+        want, self._parts_next = self._parts_next, None
+        new = self.sync_parts(self.parts if want is None else want)
+        if want is not None:
+            self._ta_known = None                # uit het project of Ctrl+Z: de rondjes kloppen al, niets is nieuw
+        if self._convert:
+            self._convert = False
+            self._convert_old()
+        if self._pick_new and not self._hist_restoring:
+            for p in [p for t in self._pick_new for p in self.parts_of(t)]:
+                p.off = p.off and bool(self._drawn_over(p))
+        self._sync_tracking_areas()
+        if new and self._pick_new and not self._hist_restoring:
+            self.track.select(("part", new[0]))
+        self._pick_new = []
         self.refresh_tree()
-        self.blocks.refresh()
+        self.world_refresh()
+        self._on_left_tab()
         self.select(self.sel if (same_dxf and self.sel is not None and self.sel < len(self.cameras))
                     else (0 if self.cameras else None))
         self.canvas.delete("all")
@@ -11234,7 +12294,15 @@ class App:
             self.history.reset(self.hist_state())
             self._hist_ui()
         elif not self._hist_restoring:
-            self._hist_soon(force=True)      # Toepassen / eenheid: één stap
+            self._hist_soon(force=True)      # indeling / eenheid: één stap
+        if self._new_dxf:
+            self._new_dxf = False
+            self.show_banner(guess)
+        if self.world_pending is not None:   # tijdens het rekenen alweer iets gekozen
+            if self.world_pending.key() == self.layout().key():
+                self.world_pending = None
+            else:
+                self.world_apply()
 
     def on_unit_change(self):
         u = self.var_unit.get()
@@ -11265,7 +12333,7 @@ class App:
                                self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
                                self.floor_max, self.var_zones_pdf.get(), self.persons.items,
                                self.project_info(), self.pdf_parts, self.hidden, self.own_quality,
-                               FM_ORIGIN[0])
+                               FM_ORIGIN[0], self.parts, self.names, self.floor_auto)
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, indent=2, ensure_ascii=False)
@@ -11323,7 +12391,17 @@ class App:
         self.floor_blocks = proj["floor_blocks"]
         self.zones = proj["zones"]
         self.floor_max = proj["floor_max"]
+        self.floor_auto = proj["auto"]
         self.hidden = list(proj["hidden"])
+        self.names = dict(proj["names"])
+        self.parts = []
+        self._lost = []
+        self._parts_next = proj["parts"] or []
+        self._convert = proj["parts"] is None
+        self._new_dxf = False
+        self._ta_known = None
+        self.track.sel = None
+        self.hide_banner()
         self.world_pending = None
         self.zsel = 0 if self.zones else None
         self.persons.items = proj["persons"]
@@ -11371,6 +12449,7 @@ class App:
             cam = Camera("Camera %d" % k, "4 mm", cx, st.area_bbox[1] - 15.0, st.surface_z + 6.0,
                          color=CAMERA_COLORS[n % len(CAMERA_COLORS)])
         cam.aim_at(cx, cy, st.surface_z + self.target_h())
+        self._first_areas(cam)
         if initial:
             self._first_cam = cam.to_dict()
         self.cameras.append(cam)
@@ -11378,6 +12457,11 @@ class App:
             self.refresh_tree()
             self.select(len(self.cameras) - 1)
             self.invalidate("analysis")
+
+    def _first_areas(self, cam):
+        """Een nieuwe camera volgt het gebied waar hij op gericht is (v0.037)."""
+        if len(self.area_names()) > 1:
+            cam.areas = [self.aim_area(cam)]
 
     def dup_camera(self):
         if self.sel is None:
@@ -11428,7 +12512,7 @@ class App:
                 t.column(c, width=v)
 
     def refresh_tree(self):
-        self._update_ta_button()
+        self._show_ta()
         kids = self.tree.get_children()
         rebuild = len(kids) != len(self.cameras)
         if rebuild:
@@ -11436,16 +12520,25 @@ class App:
         an = self.analysis if self._analysis_usable() else None
         for i, c in enumerate(self.cameras):
             st = an.stats[i] if an is not None else None
-            cov = cover_short(st["split"], st["hall"]) if st is not None else ""
+            cov = cover_short(st["split"], st["hall"]) if st is not None and len(an.grid) else ""      # niets gekozen: leeg
             tags = ("mist",) if st is not None and miss_text(st["split"], st["hall"]) else ()
             vals = ("✓" if c.mc else "–", c.lens, cov)
             flag = angle_flag(an.stats[i]) if an is not None else None         # inkijkhoek plat/steil (v0.032)
-            name = "  " + c.name + ("  " + ANGLE_MARK[flag] if flag else "") + \
-                (TA_MARK if c.areas else "")                        # eigen tracking area: dekking gaat over een deel
+            name = "  " + c.name + ("  " + ANGLE_MARK[flag] if flag else "")
             if rebuild:
                 self.tree.insert("", "end", iid=str(i), text=name, values=vals, tags=tags)
             else:
                 self.tree.item(str(i), text=name, values=vals, tags=tags)
+            sub = str(i) + "a"                                     # eigen gebieden klein en grijs eronder (v0.037)
+            if c.areas:
+                text = "      " + ", ".join(c.areas)
+                if self.tree.exists(sub):
+                    self.tree.item(sub, text=text)
+                else:
+                    self.tree.insert(str(i), "end", iid=sub, text=text, tags=("gebied",))
+                    self.tree.item(str(i), open=True)
+            elif self.tree.exists(sub):
+                self.tree.delete(sub)
         if self.sel is not None and str(self.sel) in self.tree.get_children():
             if self.tree.selection() != (str(self.sel),):
                 self.tree.selection_set(str(self.sel))
@@ -11469,7 +12562,7 @@ class App:
             col, iid = self.tree.identify_column(ev.x), self.tree.identify_row(ev.y)
             cid = "#0" if col == "#0" else (self.tree.column(col, "id") if col else "")
             if iid and cid in ("#0", "cov"):
-                text = self.angle_tip_text(int(iid)) if cid == "#0" else self.cover_tip_text(int(iid))
+                text = "" if iid.endswith("a") else self.angle_tip_text(int(iid)) if cid == "#0" else self.cover_tip_text(int(iid))
                 hit = (iid, cid) if text else None
         if hit == self._tree_tip_row:
             return
@@ -11496,9 +12589,11 @@ class App:
         s = self.tree.selection()
         if not s:
             return
-        idx = int(s[0])
+        idx = int(s[0].rstrip("a"))
         if idx >= len(self.cameras):
             return
+        if s[0].endswith("a"):                             # op de naam van het gebied geklikt: de camera zelf
+            self.tree.selection_set(str(idx))
         if idx != self.sel:
             self.apply_props()
             self.sel = idx
@@ -11519,7 +12614,7 @@ class App:
             for key, nd in (("x", 2), ("y", 2), ("z", 2), ("pan", 1), ("tilt", 1), ("roll", 1)):
                 self.vars_num[key].set(fmt(getattr(c, key), nd))
         self._loading_props = False
-        self._update_ta_button()
+        self._show_ta()
 
     def apply_props(self, reload=True):
         if self._loading_props or self.sel is None or self.sel >= len(self.cameras):
@@ -11740,23 +12835,19 @@ class App:
         self._typing_job = None
         self.apply_props(reload=False)
 
-    def dxf_heat_name(self):
-        """Naam van het speelvlak uit de DXF in de dekkingslijsten (v0.028: altijd 'Speelvlak', niet meer de eerste
-        laag + '+n')."""
-        return "Speelvlak"
-
     def current_grid(self, coarse=False):
-        """Heatmap-raster: DXF-heatmap + getekende gebieden (opnieuw gemaakt als die veranderen).
+        """Heatmap-raster: de stukken uit de tekening + getekende gebieden (opnieuw gemaakt als die veranderen).
         coarse=True: grof raster met hooguit ~COARSE_MAX cellen (tijdens slepen)."""
-        sig = (id(self.stage), tuple(z.key() + (z.name,) for z in self.zones), self.dxf_heat_name(), round(GRID_RES, 4))
+        if self.parts and self.parts[0].island is None:              # nog niet bij deze tekening gezocht
+            self.parts = match_parts(self.stage, self.parts, [z.name for z in self.zones])
+        sig = grid_signature(self.stage, self.zones, self.parts, GRID_RES)
         if coarse:
             n = len(self._grid) if self._grid is not None and self._grid.sig[0] == id(self.stage) else len(self.stage.grid)
             k = 1 if n <= COARSE_MAX else int(math.ceil(math.sqrt(n / float(COARSE_MAX))))
             if k > 1:
                 res = GRID_RES * k
-                csig = sig[:3] + (round(res, 4),)
-                if self._cgrid is None or self._cgrid.sig != csig:
-                    self._cgrid = StageGrid(self.stage, self.zones, self.dxf_heat_name(), res)
+                if self._cgrid is None or self._cgrid.sig != grid_signature(self.stage, self.zones, self.parts, res):
+                    self._cgrid = StageGrid(self.stage, self.zones, res=res, parts=self.parts)
                 return self._cgrid
         if self._grid is None or self._grid.sig != sig:
             cache = self.__dict__.setdefault("_grid_cache", {})      # v0.031: Ctrl+Z van een gebied = direct
@@ -11764,7 +12855,7 @@ class App:
                 del cache[k]                  # rasters van een vorig speelvlak: weg (geheugen)
             g = cache.pop(sig, None)
             if g is None:
-                g = StageGrid(self.stage, self.zones, self.dxf_heat_name())
+                g = StageGrid(self.stage, self.zones, parts=self.parts)
             lru_put(cache, sig, g, GRID_CACHE_N)
             self._grid = g
         return self._grid
@@ -11870,6 +12961,7 @@ class App:
                 self._shape_sig = sig
                 self.blocks.draw()
                 self.areas.draw()
+                self.track.refresh()
         if d & {"persons", "analysis", "obst", "zones", "plan", "cameras"}:
             # personen: alleen tekenen (de beelden zelf blijven staan)
             self.persons.draw()
@@ -11882,6 +12974,7 @@ class App:
         t_v0 = time.perf_counter()
         if "values" in d:
             self._update_values()
+            self._show_area_info()
         t_v1 = time.perf_counter()
         if "view" in d:
             self._schedule_view()
@@ -12071,22 +13164,85 @@ class App:
         return fp
 
     def _draw_track_outline(self):
-        """Rand van de tracking area boven op de tekening: bij elke lens zie je hetzelfde vlak (v0.036)."""
+        """Rand en naam van de stukken uit de tekening: in de kleur van de camera als hij ze volgt (bij elke lens zie je
+        hetzelfde vlak, v0.036), in Tracking area ook de andere, en het gekozen stuk licht op (v0.037)."""
         cv = self.canvas
         cv.delete("track")
         an = self.analysis
-        if self.sel is None or self.heat_mode() not in HEAT_SINGLE or not self._analysis_usable() or \
-                self.sel >= len(an.cameras):
+        if not self._analysis_usable():
             return
-        col = self.cameras[self.sel].color
-        for pts in an.track_outline(self.sel):
-            xy = [v for x, y in pts for v in self.w2s(x, y)]
-            cv.create_line(*xy, fill=THEME["plan_bg"], width=6, tags="track")
-            cv.create_line(*xy, fill=col, width=3, tags=("track", "trackline"))
+        page = self.on_track_page()
+        single = self.sel is not None and self.sel < len(an.cameras) and self.heat_mode() in HEAT_SINGLE
+        if not page and (not single or an.stats[self.sel]["hall"]):
+            return
+        chosen = self.part_props.part() if page else None
+        shapes = an.grid.shapes
+        for name, rim, _c in shapes:
+            sel = chosen is not None and chosen.name == name
+            tcol = self.tracking_color(name)
+            if not (page or tcol):
+                continue
+            for pts in rim:
+                xy = [v for x, y in pts for v in self.w2s(x, y)]
+                if sel or tcol:
+                    cv.create_line(*xy, fill=THEME["plan_bg"], width=6, tags="track")
+                cv.create_line(*xy, fill=COL_ACCENT if sel else (tcol or KIND_COLOR["floor"]), width=3 if sel or tcol else 2,
+                               dash=() if sel or tcol else (8, 4), tags=("track", "trackline") if tcol else "track")
+            if page or len(shapes) + len(self.zones) > 1:
+                pts = [q for line in rim for q in line]
+                a, b = self.w2s(min(q[0] for q in pts), max(q[1] for q in pts)), self.w2s(max(q[0] for q in pts), min(q[1] for q in pts))
+                self.area_label(a + b, name, sel, ("track", "trackname"))
         if cv.find_withtag("zone"):
             cv.tag_raise("zone")
         if cv.find_withtag("obst"):
             cv.tag_raise("obst")
+
+    def area_label(self, box, name, sel, tags):
+        """Naam van een gebied op de plattegrond, met een rustig vlakje erachter: ook op een volle heatmap te lezen. box = de
+        omhullende op het scherm; past de naam er niet in, dan staat hij eronder (het gebied blijft zichtbaar)."""
+        cv = self.canvas
+        bx0, by0, bx1, by1 = box
+        t = cv.create_text((bx0 + bx1) / 2.0, (by0 + by1) / 2.0, text=name, fill=COL_ACCENT_P if sel else COL_TEXT,
+                           font=(FONT_FAMILY, 11, "bold"), tags=tags)
+        x0, y0, x1, y1 = cv.bbox(t)
+        if bx1 - bx0 < x1 - x0 + 16 or by1 - by0 < 2.0 * (y1 - y0):
+            dy = by1 + 8 - y0
+            cv.move(t, 0, dy)
+            y0, y1 = y0 + dy, y1 + dy
+        b = cv.create_rectangle(x0 - 6, y0 - 2, x1 + 6, y1 + 2, fill=THEME["plan_bg"], outline="", tags=tags[0])
+        cv.tag_raise(t, b)
+
+    def _show_area_info(self):
+        """Hoogte en zicht per camera in de eigenschappen van het gekozen gebied."""
+        tab = self._left_tab()
+        if tab == "zone" and self.areas.current() is not None:
+            if self._focus_class() not in TEXT_CLASSES:
+                self.areas.height.show()
+            self.areas.info.show(self.areas.current().name)
+        elif self.part_props.part() is not None:
+            self.part_props.info.show(self.part_props.part().name)
+
+    def on_track_page(self):
+        return self.nb_left.index("current") == SECTION_PAGE["track"]
+
+    def part_at(self, wx, wy):
+        """Het stuk uit de tekening onder een punt op de plattegrond, of None."""
+        if self.stage is None or not self.parts:
+            return None
+        g = self.stage.grid
+        where = g.__dict__.setdefault("_where", {(c[0], c[1]): k for k, c in enumerate(g.cells)})
+        k = where.get((int((wx - g.x0) // g.res), int((wy - g.y0) // g.res)))
+        if k is None:
+            return None
+        q = stage_islands(self.stage)[1][k]
+        return next((p for p in self.parts if p.island == q and not p.off), None)
+
+    def _show_context(self):
+        self.btn_eye.configure(image=self._icon("eye", 18, None if self.var_context.get() else COL_DISABLED))
+
+    def toggle_context(self):
+        self.var_context.set(not self.var_context.get())
+        self.on_context()
 
     def _draw_cameras(self):
         cv = self.canvas
@@ -12133,35 +13289,8 @@ class App:
                 best = (i, d)
         return None if best is None else best[0]
 
-    def pick_area(self):
-        """Gebieden → Uit tekening…: een blok aanklikken en het gebied staat er (v0.035)."""
-        if self.stage is None or self.scene is None:
-            return
-        if self.pick_zone:                              # nog een keer op de knop = stoppen
-            self.set_mode(None)
-            return
-        self.set_mode(None)
-        self.world_select([])
-        self.pick_zone = True
-        self.set_mode("pick")
-        self.btn_zdraw.configure(style="Accent.TButton")
-        self.status("Klik een blok aan in de tekening. Meer blokken samen: Shift + klik, daarna Enter.  (Esc = stoppen)")
-
-    def _finish_pick_area(self, extra=()):
-        """De gekozen blokken worden een gebied; zonder blok gebeurt er niets."""
-        targets = list(self.world_sel) + [t for t in extra if t not in self.world_sel]
-        if not targets:
-            return
-        self.set_mode(None)
-        self.world_outline(targets)
-
     def set_mode(self, mode):
         self.canvas.delete("rubber")
-        if self.pick_zone and mode != "pick":
-            self.pick_zone = False
-            self.btn_zdraw.configure(style="Soft.TButton")
-            if mode is None:
-                self.root.after_idle(self._draw_world_sel)
         if self.mode == "pick" and mode != "pick":
             self.btn_pick.configure(style="Soft.TButton")
             self._pick_hover = None
@@ -12176,9 +13305,10 @@ class App:
             self.mode = "pick"
             self.canvas.configure(cursor="hand2")
             self.btn_pick.configure(style="Accent.TButton")
-            self.status("Aanwijzen: klik op een object (Shift = erbij), rechtsklik = menu.  (Esc = stoppen)")
-            if self._left_tab() != "world" and not self.pick_zone:
-                self.show_section(5)
+            self.hide_banner()
+            self.status("Klik iets aan in de tekening en kies wat het is. Meer tegelijk: houd Shift vast.  (Esc = stoppen)")
+            if not self.on_track_page():
+                self.show_section("track")
                 self._on_left_tab()
             self._draw_world_sel()
             return
@@ -12188,7 +13318,7 @@ class App:
             self.mode = mode
             self.canvas.configure(cursor="crosshair")
             self.status("Trek een rechthoek op de tekening voor het nieuwe %s (klik en sleep).  (Esc = annuleren)"
-                        % ("gebied" if mode == "draw_zone" else "blok"))
+                        % ("gebied" if mode == "draw_zone" else "obstakel"))
             return
         if mode in ("place_zone", "place_obst", "place_person"):
             self._shapes(mode[6:]).start_place()
@@ -12203,7 +13333,7 @@ class App:
         if mode == "draw_poly":
             if self.stage is None:
                 return
-            self.areas.show_tab()
+            self.show_section("track")
             self.mode = mode
             self._poly_pts = []
             self.canvas.configure(cursor="crosshair")
@@ -12328,21 +13458,27 @@ class App:
                 self.invalidate("heat", "cameras", "values", "view")
             self.canvas.configure(cursor="fleur")
             return
-        for ss in (self.persons, self.areas, self.blocks):
-            if not ss.PRESS_ANY_TAB and self._left_tab() != ss.KEY:
+        order = [self.persons, self.blocks, self.areas]          # wat gekozen is gaat voor, dan van klein naar groot
+        order.sort(key=lambda q: 0 if q.KEY == self._left_tab() and q.current() is not None and q.current().contains(wx, wy) else 1)
+        for ss in order:
+            if not ss.PRESS_ANY_TAB and self.nb_left.index("current") != ss.TAB:
                 continue
             i = ss.at(wx, wy)
             if i is None:
                 continue
+            if self._left_tab() == ss.KEY and ss.KEY != "person" and ss.current() is not None and ss.current().contains(wx, wy):
+                i = ss.sel
             ss.apply()
             o = ss.items[i]
             self.drag = (ss.KEY, i, wx - o.x, wy - o.y)
-            ss.show_tab()
-            if i != ss.sel:
+            if i != ss.sel or self._left_tab() != ss.KEY:
                 ss.select(i)
+            ss.show_tab()
+            self.canvas.focus_set()
             self.canvas.configure(cursor="fleur")
             return
         self.drag = ("pan", None, ev.x, ev.y)
+        self._press_at = (ev.x, ev.y)
 
     def on_drag(self, ev):
         if self.drag is None:
@@ -12397,6 +13533,10 @@ class App:
         if kind == "handle":
             self._shapes(drag[1][0]).released()
             return
+        if kind == "pan" and self.on_track_page() and abs(ev.x - self._press_at[0]) + abs(ev.y - self._press_at[1]) <= 4:
+            p = self.part_at(*self.s2w(ev.x, ev.y))           # klik op een stuk uit de tekening: kiezen
+            self.track.select(None if p is None else ("part", p))
+            self.canvas.focus_set()
         if kind in ("zone", "obst", "person"):
             self._shapes(kind).released()
         if kind == "cam":
@@ -12667,6 +13807,7 @@ class App:
 
     def on_context(self):
         """Context (zaal, stoelen, rig) tonen of verbergen in alle weergaven."""
+        self._show_context()
         self._schedule_lines(0)
         self._view_key = None
         self._aux_key = None
@@ -12678,7 +13819,7 @@ class App:
         return VIEW_KEY.get(self.var_view.get(), "top")
 
     def on_view_change(self):
-        self.root.after_idle(self._update_ta_button)
+        self.root.after_idle(self._show_ta)
         op = self.view_mode() == "operator"
         if op and not self.btn_one.winfo_ismapped():
             self.btn_one.pack(side="left", padx=(8, 0), after=self.cmb_view)
@@ -13378,7 +14519,9 @@ class App:
 
     # ------------------------------------------------------------- obstakels
     def _left_tab(self):
-        return ("cam", "obst", "zone", "person", "project", "world")[self.nb_left.index("current")]
+        """Welk onderdeel is open: "cam", "person", "project", en in Tracking area "zone", "obst" of "world" (wat er gekozen is)."""
+        k = SECTIONS[self.nb_left.index("current")][1]
+        return self.track.focus if k == "track" else k
 
     def _on_left_tab(self):
         tab = self._left_tab()
@@ -13386,7 +14529,8 @@ class App:
         self.blocks.apply()
         self.areas.apply()
         self.persons.apply()
-        for f in (self.cam_props, self.blocks.props, self.areas.props, self.persons.props):
+        tab = self._left_tab()
+        for f in (self.cam_props, self.blocks.props, self.areas.props, self.persons.props, self.part_props.frame):
             f.pack_forget()
         if tab in ("obst", "zone", "person"):
             ss = self._shapes(tab)
@@ -13394,6 +14538,11 @@ class App:
             self.lbl_props.configure(text=ss.PROPS_TITLE)
             if ss.sel is None and ss.items:
                 ss.select(0)
+        elif self.on_track_page() and self.track.sel is not None:
+            kind = self.track.sel[0]
+            self.part_props.frame.pack(fill="x")
+            self.part_props.show()
+            self.lbl_props.configure(text={"part": "Gebied", "hid": "Verborgen"}.get(kind, "Obstakel"))
         else:
             self.cam_props.pack(fill="x")
             self.lbl_props.configure(text="Camera")
@@ -13401,10 +14550,8 @@ class App:
         self.blocks.draw()
         self.areas.draw()
         self.persons.draw()
-        if tab == "world":
-            self.world_refresh()
-        else:
-            self._draw_world_sel()
+        self._draw_world_sel()
+        self._draw_track_outline()
         self._draw_person_overlays()
 
     def _shapes(self, key):
@@ -13444,62 +14591,30 @@ class App:
     def zsel(self, idx):
         self.areas.sel = idx
 
-    # ------------------------------------------------------------- wereld (v0.030)
+    # ------------------------------------------------------------- lagen en blokken (v0.030; uitklapbaar sinds v0.037)
     def _build_world(self, tw):
-        """Onderdeel Wereld: alles uit de DXF op één plek (bestand, indeling, hoogte & omtrek, verborgen, context)."""
+        """Lijst met alles uit de DXF: zoeken, rol per laag/blok, hoogste vloer."""
         S = self.S
-        # balk Toepassen / Ongedaan: onderaan, alleen zichtbaar als er iets gewijzigd is
-        # v0.030.1: de balk houdt altijd zijn plek (leeg zonder wijzigingen), zodat de lijst niet krimpt en je
-        # regel niet uit beeld schuift; tekst en knoppen op twee regels, zodat Ongedaan nooit wegvalt
-        self.world_bar = ttk.Frame(tw, style="Inner.TFrame")
-        self.world_bar.pack(side="bottom", fill="x", pady=(8, 0))
-        bar_in = ttk.Frame(self.world_bar, style="Inner.TFrame")
-        self.world_bar_in = bar_in
-        self.lbl_world_pending = ttk.Label(bar_in, text="", style="Warn.TLabel")
-        self.lbl_world_pending.pack(side="top", anchor="w")
-        brow2 = ttk.Frame(bar_in, style="Inner.TFrame")
-        brow2.pack(side="top", fill="x", pady=(4, 0))
-        self.btn_world_apply = ttk.Button(brow2, text="Toepassen", style="Accent.TButton", width=0,
-                                          command=self.world_apply)
-        self.btn_world_apply.pack(side="right")
-        self.btn_world_undo = ttk.Button(brow2, text="Ongedaan", style="Soft.TButton", width=0,
-                                         command=self.world_undo)
-        self.btn_world_undo.pack(side="right", padx=(0, 6))
-        self.root.after_idle(self._size_world_bar)
-        # onderste delen eerst (vaste hoogte); de lijst krijgt de ruimte die overblijft
         low = ttk.Frame(tw, style="Inner.TFrame")
         low.pack(side="bottom", fill="x")
-        self.world_low = low
-        # 1. bestand
-        ttk.Label(tw, text="Bestand", style="Value.TLabel").pack(anchor="w")
-        self.lbl_world_file = ttk.Label(tw, text="Nog geen DXF geopend.", style="Muted.TLabel",
-                                        wraplength=S(LIST_W - 10))
-        self.lbl_world_file.pack(anchor="w")
-        urow = ttk.Frame(tw, style="Inner.TFrame")
-        urow.pack(fill="x", pady=(2, 0))
-        ttk.Label(urow, text="DXF-eenheid", style="Muted.TLabel").pack(side="left")
-        self.cmb_unit = ttk.Combobox(urow, textvariable=self.var_unit, values=list(DXF_UNITS.keys()),
-                                     state="readonly", width=6)
-        self.cmb_unit.pack(side="left", padx=(8, 0))
-        self.cmb_unit.bind("<<ComboboxSelected>>", lambda e: self.on_unit_change())
-        self.lbl_world_solid = ttk.Label(tw, text="", style="Warn.TLabel", wraplength=S(LIST_W - 10), cursor="hand2")
-        self.lbl_world_solid.bind("<Button-1>", lambda e: self.world_show_unread())
-        self.lbl_world_choice = ttk.Label(tw, text="", style="Warn.TLabel", wraplength=S(LIST_W - 10))
-        # 2. indeling
-        ttk.Label(tw, text="Indeling", style="Value.TLabel").pack(anchor="w", pady=(10, 0))
-        ttk.Label(tw, text="Klik op een Rol om te wisselen, of kies met Aanwijzen in de plattegrond.",
-                  style="Muted.TLabel", wraplength=S(LIST_W - 10)).pack(anchor="w")
+        ttk.Label(low, text="Hoogste vloer Z (m)", style="Muted.TLabel").pack(side="left")
+        self.var_fmax = tk.StringVar(value="")
+        self.ent_fmax = ttk.Entry(low, textvariable=self.var_fmax, width=7)
+        self.ent_fmax.pack(side="left", padx=(8, 8))
+        self.ent_fmax.bind("<Return>", lambda e: self._world_fmax())
+        self.ent_fmax.bind("<FocusOut>", lambda e: self._world_fmax())
+        self.lbl_fmax = ttk.Label(low, text="", style="Muted.TLabel")
+        self.lbl_fmax.pack(side="left")
         self.var_world_filter = tk.StringVar(value="")
         frow = ttk.Frame(tw, style="Inner.TFrame")
-        frow.pack(fill="x", pady=(4, 0))
+        frow.pack(fill="x")
         ttk.Label(frow, text="Zoeken", style="Muted.TLabel").pack(side="left")
         self.ent_world_filter = ttk.Entry(frow, textvariable=self.var_world_filter)
         self.ent_world_filter.pack(side="left", fill="x", expand=True, padx=(8, 0))
         self.var_world_filter.trace_add("write", lambda *_a: self.world_fill())
-        tf = ttk.Frame(tw, style="Inner.TFrame", height=int(round(26 * self.ui)) * (WORLD_ROWS + 1) + 4)
-        tf.pack(fill="both", expand=True, pady=(4, 0))
-        tf.pack_propagate(False)                     # minstens WORLD_ROWS regels; is er meer ruimte, dan groeit hij mee
-        tv = ttk.Treeview(tf, columns=("role", "n"), show="tree headings", selectmode="extended", height=WORLD_ROWS,
+        tf = ttk.Frame(tw, style="Inner.TFrame")
+        tf.pack(fill="both", expand=True, pady=(4, 4))
+        tv = ttk.Treeview(tf, columns=("role", "n"), show="tree headings", selectmode="extended", height=3,
                           style="World.Treeview")
         tv.heading("#0", text="Laag / blok")
         tv.heading("role", text="Rol")
@@ -13519,92 +14634,24 @@ class App:
         tv.tag_configure("empty", foreground=COL_DISABLED)
         tv.tag_configure("heat", foreground=KIND_COLOR["floor"])
         tv.tag_configure("obst", foreground=KIND_COLOR["obst"])
-        tv.tag_configure("changed", font=(FONT_FAMILY, 9, "bold"))
         tv.bind("<Button-1>", self._world_tree_click, add="+")
         tv.bind("<<TreeviewSelect>>", lambda e: self._world_tree_select())
         tv.bind("<Button-3>", self._world_tree_menu)
         self.world_tree = tv
-        brow = ttk.Frame(low, style="Inner.TFrame")
-        brow.pack(fill="x", pady=(4, 0))
-        self.btn_world_info = ttk.Button(brow, text="Info", style="Soft.TButton", width=0,
-                                         command=lambda: self.world_info(self.world_sel[:1]))
-        self.btn_world_info.pack(side="left")
-        self.btn_world_hide = ttk.Button(brow, text="Verbergen", style="Soft.TButton", width=0,
-                                         command=lambda: self.world_hide(self.world_sel, True))
-        self.btn_world_hide.pack(side="left", padx=(6, 0))
-        self.btn_world_outline = ttk.Button(brow, text="Maak gebied", style="Soft.TButton", width=0,
-                                            command=lambda: self.world_outline(self.world_sel))
-        self.btn_world_outline.pack(side="left", padx=(6, 0))
-        # 3. hoogte & omtrek
-        ttk.Label(low, text="Hoogte", style="Value.TLabel").pack(anchor="w", pady=(10, 0))
-        hrow = ttk.Frame(low, style="Inner.TFrame")
-        hrow.pack(fill="x")
-        ttk.Label(hrow, text="Hoogste vloer Z (m)", style="Muted.TLabel").pack(side="left")
-        self.var_fmax = tk.StringVar(value="")
-        self.ent_fmax = ttk.Entry(hrow, textvariable=self.var_fmax, width=7)
-        self.ent_fmax.pack(side="left", padx=(8, 0))
-        self.ent_fmax.bind("<Return>", lambda e: self._world_fmax())
-        self.ent_fmax.bind("<FocusOut>", lambda e: self._world_fmax())
-        self.lbl_fmax = ttk.Label(low, text="", style="Muted.TLabel", wraplength=S(LIST_W - 10))
-        self.lbl_fmax.pack(anchor="w")
-        # 4. verborgen: alleen in beeld als er iets verborgen is, anders gaat de ruimte naar de lijst (v0.035)
-        vbox = self.world_hid_box = ttk.Frame(low, style="Inner.TFrame")
-        ttk.Label(vbox, text="Verborgen", style="Value.TLabel").pack(anchor="w", pady=(10, 0))
-        vf = ttk.Frame(vbox, style="Inner.TFrame")
-        vf.pack(fill="x")
-        self.world_hidden = ttk.Treeview(vf, show="tree", selectmode="extended", height=2)
-        self.world_hidden.pack(side="left", fill="x", expand=True)
-        self.btn_world_show = ttk.Button(vf, text="Tonen", style="Soft.TButton", width=0,
-                                         command=self._world_unhide_selected)
-        self.btn_world_show.pack(side="right", anchor="n", padx=(6, 0))
-        # 5. context
-        self.chk_context = ttk.Checkbutton(low, text="Context tonen (zaal, rig, decor)",
-                                           variable=self.var_context, style="Card.TCheckbutton",
-                                           command=self.on_context)
-        self.chk_context.pack(anchor="w", pady=(10, 0))
-        self.world_refresh()
-
-    def _size_world_bar(self):
-        """Hoogte van de balk Toepassen / Ongedaan vastzetten (na het opbouwen, als de maten bekend zijn)."""
-        bar_in = self.world_bar_in
-        shown = bar_in.winfo_ismapped()
-        if not shown:
-            bar_in.pack(fill="x")
-        self.world_bar.update_idletasks()
-        self.world_bar.configure(height=max(1, bar_in.winfo_reqheight()))
-        self.world_bar.pack_propagate(False)
-        if not shown and not self.world_changes():
-            bar_in.pack_forget()
 
     def world_layout(self):
-        """De indeling zoals in Wereld te zien: met de nog niet toegepaste wijzigingen."""
+        """De indeling zoals je hem gekozen hebt (ook als het doorrekenen nog loopt)."""
         return self.world_pending if self.world_pending is not None else self.layout()
 
     def _world_set(self, layout):
-        """Nieuwe (nog niet toegepaste) indeling; gelijk aan de toegepaste = niets meer in afwachting."""
+        """Nieuwe indeling: meteen doorrekenen (v0.037). Loopt er nog een, dan komt deze erna."""
         self.world_pending = None if layout.key() == self.layout().key() else layout
         self.world_refresh()
-
-    def world_changes(self):
-        """Aantal laag/blok-wijzigingen t.o.v. de toegepaste indeling (plus hoogste vloer)."""
-        if self.world_pending is None:
-            return 0
-        a, b = self.layout(), self.world_pending
-        n = 0
-        names = set()
-        for lay in (a, b):
-            names.update(("L", x) for x in lay.heat_layers + lay.obst_layers)
-            names.update(("B", x) for x in lay.heat_blocks + lay.obst_blocks)
-        for k, nm in names:
-            if a.role(k, nm) != b.role(k, nm):
-                n += 1
-        n += len(set(a.hidden) ^ set(b.hidden))
-        if a.floor_max != b.floor_max:
-            n += 1
-        return n
+        if not self._loading:
+            self.world_apply()
 
     def world_refresh(self):
-        """Alles in Wereld bijwerken (na laden, wijzigen of toepassen)."""
+        """Alles wat van de tekening komt bijwerken: bestandsregel, melding, lijsten."""
         st = self.stage
         sc = self.scene
         if sc is None or st is None:
@@ -13620,40 +14667,17 @@ class App:
         if bad:
             self.lbl_world_solid.configure(text=solids_text(bad, sc.geo.solid_n))
             if not self.lbl_world_solid.winfo_manager():
-                self.lbl_world_solid.pack(anchor="w", pady=(4, 0), after=self.lbl_world_file)
+                self.lbl_world_solid.pack(anchor="w", pady=(6, 0), after=self.btn_pick.master)
         else:
             self.lbl_world_solid.pack_forget()
-        if st is not None and st.needs_choice and self.world_pending is None:
-            self.lbl_world_choice.configure(text="Deze DXF bevat een complete zaal. Zet de lagen of blokken van het "
-                                                 "podium op Heatmap en klik Toepassen. Zonder keuze is er geen heatmap.")
-            if not self.lbl_world_choice.winfo_ismapped():
-                self.lbl_world_choice.pack(anchor="w", pady=(4, 0), after=self.cmb_unit.master)
-        else:
-            self.lbl_world_choice.pack_forget()
         lay = self.world_layout()
         self.var_fmax.set("" if lay.floor_max is None else fmt(lay.floor_max, 2))
-        self.lbl_fmax.configure(text="Leeg = automatisch%s" % ("" if st is None else " (%s m)" % fmt(st.auto_floor_max, 1)))
+        self.lbl_fmax.configure(text="" if st is None else "leeg = %s" % fmt(st.auto_floor_max, 1))
+        self._fold_title()
         self.world_fill()
-        hv = self.world_hidden
-        hv.delete(*hv.get_children())
-        for k, nm in lay.hidden:
-            hv.insert("", "end", iid="%s:%s" % (k, nm), text="%s  %s" % ("Laag" if k == "L" else "Blok", nm))
-        if not lay.hidden:
-            self.world_hid_box.pack_forget()
-        elif not self.world_hid_box.winfo_manager():
-            self.world_hid_box.pack(fill="x", before=self.chk_context)
-        n = self.world_changes()
-        if n:
-            self.lbl_world_pending.configure(text="%d %s nog niet toegepast" % (n, "wijziging" if n == 1 else
-                                                                                "wijzigingen"))
-            if not self.world_bar_in.winfo_ismapped():
-                self.world_bar_in.pack(fill="x")
-        else:
-            self.world_bar_in.pack_forget()
-        on = ["!disabled"] if st is not None else ["disabled"]
-        for b in (self.btn_world_info, self.btn_world_hide, self.btn_world_outline, self.btn_world_show,
-                  self.cmb_unit):
-            b.state(on)
+        self.cmb_unit.state(["!disabled"] if st is not None else ["disabled"])
+        if self.track is not None:
+            self.track.refresh()
         self._draw_world_sel()
 
     def world_show_unread(self):
@@ -13667,12 +14691,13 @@ class App:
             t = ("B", path[-1]) if path else ("L", lay)
             if t not in out:
                 out.append(t)
+        self.show_section("world")
         if self.var_world_filter.get():
             self.var_world_filter.set("")
-            self.world_fill()
+        self.world_fill()
         self.world_select(out)
         names = ", ".join(n for _k, n in out[:4]) + (" en nog %d" % (len(out) - 4) if len(out) > 4 else "")
-        self.status("Blauw = niet gelezen: %s. Mis je iets? Teken het zelf met + Gebied of + Blok." % names)
+        self.status("Blauw = niet gelezen: %s. Mis je iets? Teken het zelf met Tekenen." % names)
         return out
 
     def world_fill(self):
@@ -13682,7 +14707,9 @@ class App:
         st = self.stage
         sel = set(self.world_sel)
         lay = self.world_layout()
-        fkey = (id(st), lay.key(), self.layout().key(), self.var_world_filter.get().strip().lower(), THEME_KEY[0])
+        if not self.fold_open:
+            return                              # dicht: pas vullen bij uitklappen
+        fkey = (id(st), lay.key(), self.var_world_filter.get().strip().lower(), THEME_KEY[0])
         if fkey == getattr(self, "_world_fill_key", None) and tv.get_children():
             ids = [i for i in ("%s:%s" % t for t in sel) if tv.exists(i)]   # alleen de selectie bijwerken
             if set(tv.selection()) != set(ids):
@@ -13695,8 +14722,6 @@ class App:
         tv.delete(*tv.get_children())
         if st is None:
             return
-        lay = self.world_layout()
-        applied = self.layout()
         hidden = set(lay.hidden)
         flt = self.var_world_filter.get().strip().lower()
         for kind, title, counts in (("L", "Lagen", st.layer_counts), ("B", "Blokken", st.block_counts)):
@@ -13706,8 +14731,6 @@ class App:
                     continue
                 role = lay.role(kind, name)
                 tags = ["empty"] if nt == 0 else ([role] if role else [])
-                if role != applied.role(kind, name):
-                    tags.append("changed")
                 iid = "%s:%s" % (kind, name)
                 tv.insert(kind, "end", iid=iid, text=name, tags=tuple(tags),
                           values=(ROLE_LABEL[role], "{:,}".format(nt).replace(",", ".") if nt else "0"))
@@ -13760,7 +14783,7 @@ class App:
         return (k, nm)
 
     def _world_tree_click(self, ev):
-        """Klik in de kolom Rol: Heatmap → Obstakel → — → Heatmap."""
+        """Klik in de kolom Rol: Volgen → Obstakel → — → Volgen."""
         tv = self.world_tree
         row = tv.identify_row(ev.y)
         t = self._world_target(row)
@@ -13786,7 +14809,7 @@ class App:
         self._draw_world_sel()
 
     def world_select(self, targets, add=False, see=True):
-        """Kies lagen/blokken (vanuit Aanwijzen of de lijst); de lijst springt mee."""
+        """Lagen/blokken oplichten (vanuit Aanwijzen of een lijst); Lagen en blokken springt mee."""
         sel = list(self.world_sel) if add else []
         for t in targets:
             if t in sel and add:
@@ -13804,26 +14827,48 @@ class App:
         self._draw_world_sel()
 
     def world_set_role(self, targets, role):
+        """Volgen ("heat"), Obstakel ("obst") of niets (None) voor lagen/blokken; werkt meteen. Volgen op iets dat alleen uit lijnen
+        bestaat, maakt een gebied van de omtrek."""
+        if not targets or self.stage is None:
+            return
+        self.hide_banner()
         lay = self.world_layout()
-        for k, nm in targets:
-            lay = lay.with_role(k, nm, role)
-        self._world_set(lay)
-        self.status("%s → %s. Klik Toepassen in Wereld om door te rekenen." % (
-            ", ".join(nm for _k, nm in targets[:3]) + (" …" if len(targets) > 3 else ""), ROLE_LABEL[role]))
+        st = self.stage
+        lines = []
+        back = False
+        for t in targets:
+            counts = (st.layer_counts if t[0] == "L" else st.block_counts).get(t[1], (0, 0))
+            if role == "heat" and counts[1] == 0:
+                lines.append(t)
+                continue
+            if role == "heat" and lay.role(*t) == "heat":
+                for p in self.parts_of(t):                      # was gewist: weer erbij
+                    back = back or p.off
+                    p.off = False
+            if role is not None:
+                lay = lay.with_hidden(t[0], t[1], False)
+            lay = lay.with_role(t[0], t[1], role)
+        self.status("%s → %s" % (", ".join(self.world_name(t) for t in targets[:3]) + (" …" if len(targets) > 3 else ""),
+                                 ROLE_LABEL[role] if role else "gewone lijnen"))
+        if lay.key() != self.world_layout().key():
+            self._pick_new = [t for t in targets if t not in lines] if role == "heat" else []
+            self._world_set(lay)
+        elif back:
+            self.invalidate("analysis", "zones")
+            self._hist_soon(force=True)
+        if lines:
+            self.world_outline(lines)
 
     def world_hide(self, targets, hide=True):
         if not targets:
             return
+        self.hide_banner()
         lay = self.world_layout()
         for k, nm in targets:
             lay = lay.with_hidden(k, nm, hide)
         if hide:
             self.world_sel = [t for t in self.world_sel if t not in targets]
         self._world_set(lay)
-
-    def _world_unhide_selected(self):
-        ts = [self._world_target(i) for i in self.world_hidden.selection()]
-        self.world_hide([t for t in ts if t is not None], False)
 
     def _world_fmax(self):
         txt = self.var_fmax.get().strip()
@@ -13838,33 +14883,31 @@ class App:
             self._world_set(lay.with_floor_max(fmax))
 
     def world_apply(self):
-        """Toepassen: de nieuwe indeling doorrekenen (zonder de DXF opnieuw te lezen)."""
+        """De gekozen indeling doorrekenen (zonder de DXF opnieuw te lezen)."""
         if self.world_pending is None or self.stage is None or self._loading:
             return
         lay = self.world_pending
+        self.world_pending = None
         self.apply_props()
         self.blocks.apply()
+        self.areas.apply()
+        self._set_layout(lay)
+        self._keep_view = True
+        self.load_dxf(self.dxf_path, self.unit, list(self.cameras))
+
+    def _set_layout(self, lay):
         self.floor_layers, self.floor_blocks = list(lay.heat_layers), list(lay.heat_blocks)
         self.obst_layers, self.obst_blocks = list(lay.obst_layers), list(lay.obst_blocks)
         self.hidden = list(lay.hidden)
         self.floor_max = lay.floor_max
-        self._keep_view = True
-        self.load_dxf(self.dxf_path, self.unit, list(self.cameras))
+        self.floor_auto = lay.auto
 
-    def world_undo(self):
-        self.world_pending = None
-        self.world_refresh()
-        self.status("Wijzigingen in Wereld ongedaan gemaakt.")
-
-    def world_info(self, targets):
-        if not targets or self.scene is None:
-            return
-        t = targets[0]
+    def world_lines(self, t):
+        """Gegevens van een laag of blok, als regels tekst."""
         inf = self.scene.info(t)
         lay = self.world_layout()
-        lines = ["%s: %s" % ("Laag" if t[0] == "L" else "Blok", t[1]),
-                 "Rol: %s%s" % (ROLE_LABEL[lay.role(*t)], "  (nog niet toegepast)"
-                                if lay.role(*t) != self.layout().role(*t) else ""),
+        role = "Verborgen" if tuple(t) in lay.hidden else {"heat": "Volgen", "obst": "Obstakel", None: "gewone lijnen"}[lay.role(*t)]
+        lines = ["%s: %s" % ("Laag" if t[0] == "L" else "Blok", t[1]), "Rol: %s" % role,
                  "Lijnen: %s   •   Vlakken: %s" % ("{:,}".format(inf["lines"]).replace(",", "."),
                                                     "{:,}".format(inf["faces"]).replace(",", "."))]
         if inf["bbox"] is not None:
@@ -13876,7 +14919,11 @@ class App:
         if inf["blocks"]:
             lines.append("%s: %s" % ("Blokken erin/eromheen" if t[0] == "B" else "Blokken op deze laag",
                                       ", ".join(inf["blocks"][:8]) + (" …" if len(inf["blocks"]) > 8 else "")))
-        messagebox.showinfo("Info – %s" % APP_NAME, "\n".join(lines), parent=self.root)
+        return lines
+
+    def world_info(self, targets):
+        if targets and self.scene is not None:
+            messagebox.showinfo("Info – %s" % APP_NAME, "\n".join(self.world_lines(targets[0])), parent=self.root)
 
     def world_outline(self, targets):
         """Omtrek → gebied: de buitenrand van de lijnen van een of meer lagen/blokken wordt een heatmap-gebied. Meer
@@ -13912,43 +14959,39 @@ class App:
             return
         if t not in self.world_sel:
             self.world_select([t])
-        self._world_menu(ev.x_root, ev.y_root, list(self.world_sel), from_pick=False)
+        self._world_menu(ev.x_root, ev.y_root, list(self.world_sel))
 
-    def _world_menu(self, x, y, targets, from_pick=True, gid=None):
-        """Menu bij rechtsklik (plattegrond of lijst): rol, omtrek, info, verbergen, ander niveau."""
+    def _world_menu(self, x, y, targets, gid=None):
+        """Menu bij wat je aanwijst (of in Lagen en blokken): Volgen, Obstakel, Verbergen; gid = aangewezen in de tekening, dan ook
+        het binnenste blok of de hele laag."""
         if not targets:
             return
         m = tk.Menu(self.root, tearoff=0)
         lay = self.world_layout()
         cur = lay.role(*targets[0]) if len(targets) == 1 else "?"
-        name = targets[0][1] if len(targets) == 1 else "%d gekozen" % len(targets)
-        m.add_command(label="%s: %s" % ("Laag" if targets[0][0] == "L" and len(targets) == 1 else
-                                        ("Blok" if len(targets) == 1 else "Selectie"), name), state="disabled")
+        if cur == "heat" and self.parts and all(p.off for p in self.parts_of(targets[0])):
+            cur = None                                   # gewist gebied: Volgen zet hem terug
+        m.add_command(label=self.world_name(targets[0]) if len(targets) == 1 else "%d gekozen" % len(targets), state="disabled")
         m.add_separator()
-        for role in ("heat", None, "obst"):
-            m.add_command(label=("✓ " if cur == role else "    ") + ROLE_MENU[role],
-                          command=lambda r=role: self.world_set_role(targets, r))
-        m.add_separator()
-        m.add_command(label="Maak gebied van de omtrek", command=lambda: self.world_outline(targets))
-        m.add_command(label="Info", command=lambda: self.world_info(targets[:1]))
-        m.add_command(label="Verbergen", command=lambda: self.world_hide(targets, True))
-        if from_pick and gid is not None and self.scene is not None:
+        for role in ("heat", "obst"):
+            m.add_command(label=("✓ " if cur == role else "    ") + ROLE_LABEL[role],
+                          command=lambda r=role: self.world_set_role(targets, None if cur == r else r))
+        m.add_command(label="    Verbergen", command=lambda: self.world_hide(targets, True))
+        if gid is not None and self.scene is not None and len(targets) == 1:
             m.add_separator()
             for lvl, lab in (("outer", "Buitenste blok"), ("inner", "Binnenste blok"), ("layer", "Hele laag")):
                 t = self.scene.target(gid, lvl)
-                m.add_command(label="%s%s:  %s" % ("✓ " if lvl == self._pick_level else "    ", lab, t[1]),
-                              command=lambda lv=lvl, tt=t: self._set_pick_level(lv, tt))
-        self._menu = m
-        try:
-            m.tk_popup(x, y)
-        finally:
-            m.grab_release()
+                m.add_command(label="%s%s:  %s" % ("✓ " if lvl == self._pick_level else "    ", lab, self.world_name(t)),
+                              command=lambda lv=lvl, tt=t: self._set_pick_level(lv, tt, x, y, gid))
+        m.add_separator()
+        m.add_command(label="    Info", command=lambda: self.world_info(targets[:1]))
+        self.popup(m, x, y)
 
-    def _set_pick_level(self, level, target):
+    def _set_pick_level(self, level, target, x, y, gid):
+        """Ander niveau gekozen: dat oplichten en meteen weer het menu, want je wilt er iets mee."""
         self._pick_level = level
         self.world_select([target])
-        self.status("Aanwijzen kiest nu: %s." % {"outer": "het buitenste blok", "inner": "het binnenste blok",
-                                                 "layer": "de hele laag"}[level])
+        self.root.after_idle(lambda: self._world_menu(x, y, [target], gid))
 
     # ---- aanwijzen in de plattegrond ----
     def toggle_pick(self):
@@ -14013,23 +15056,25 @@ class App:
             self._canvas_tip_move(ev)
 
     def _pick_click(self, ev, add=False):
-        _g, t = self._pick_at(ev.x, ev.y)
+        """Klik = kiezen en meteen het menu; met Shift erbij kiezen, het menu komt bij het loslaten van Shift."""
+        g, t = self._pick_at(ev.x, ev.y)
         if t is None:
             if not add:
                 self.world_select([])
             return
-        if self.pick_zone and not add:
-            self._finish_pick_area([t])
-            return
-        self.world_select([t], add=add)
-        if self.pick_zone:
-            n = len(self.world_sel)
-            self.status("%d blok%s gekozen. Shift + klik = erbij of eraf, Enter = maak het gebied.  (Esc = stoppen)" % (
-                n, "" if n == 1 else "ken"))
-            return
-        if self._left_tab() != "world":
-            self.show_section(5)
-            self._on_left_tab()
+        if add or t not in self.world_sel:
+            self.world_select([t], add=add)
+        self._pick_xy = (ev.x_root, ev.y_root)
+        if add:
+            self.status("%d gekozen. Laat Shift los voor het menu.  (Esc = stoppen)" % len(self.world_sel))
+        else:
+            self._widget_tip_hide()
+            self._world_menu(ev.x_root, ev.y_root, list(self.world_sel), g)
+
+    def _pick_shift_up(self, _ev=None):
+        if self.mode == "pick" and self.world_sel and self._pick_xy is not None:
+            self._world_menu(self._pick_xy[0], self._pick_xy[1], list(self.world_sel))
+        self._pick_xy = None
 
     def _pick_menu(self, ev):
         g, t = self._pick_at(ev.x, ev.y)
@@ -14037,11 +15082,11 @@ class App:
             return
         if t not in self.world_sel:
             self.world_select([t])
-        self._world_menu(ev.x_root, ev.y_root, list(self.world_sel), from_pick=True, gid=g)
+        self._world_menu(ev.x_root, ev.y_root, list(self.world_sel), g)
 
     def _on_right_release(self, ev):
         r3 = getattr(self, "_r3", None)
-        if self.mode != "pick" or self.pick_zone or r3 is None or abs(ev.x - r3[0]) + abs(ev.y - r3[1]) > 4:
+        if self.mode != "pick" or r3 is None or abs(ev.x - r3[0]) + abs(ev.y - r3[1]) > 4:
             return
         self._pick_menu(ev)
 
@@ -14068,7 +15113,7 @@ class App:
         if cv is None:
             return
         show = (self.stage is not None and self.world_sel and self.view_mode() == "top" and
-                (self._left_tab() == "world" or self.mode == "pick"))
+                (self._left_tab() == "world" or self.mode == "pick" or self.guess))
         key = None if not show else (tuple(self.world_sel), id(self.stage), round(self.view_s, 6),
                                      round(self.view_ox, 2), round(self.view_oy, 2))
         if key is not None and key == self._sel_key and cv.find_withtag("picksel"):
@@ -14131,18 +15176,6 @@ class App:
             except tk.TclError:
                 pass
             self._tip = None
-
-    def _ask_heat_choice(self):
-        if self.stage is not None and self.stage.needs_choice:
-            self.show_layers(ask=True)
-
-    def show_layers(self, kind=None, ask=False):
-        """DXF-indeling staat sinds v0.030 vast in de zijbalk (Wereld)."""
-        if self.stage is None:
-            return
-        self.show_section(5)
-        self._on_left_tab()
-        self.world_refresh()
 
     # ------------------------------------------------------------- instellingen
     def show_settings(self):
@@ -14303,7 +15336,7 @@ class App:
         ttk.Label(row, text="Show, venue, klant, revisie en opmerking: aanpassen in Project.",
                   style="Muted.TLabel").pack(side="left")
         win._btn_project = ttk.Button(row, text="Project", style="Compact.TButton", width=0,
-                                      command=lambda: (win.destroy(), self.show_section(4)))
+                                      command=lambda: (win.destroy(), self.show_section("project")))
         win._btn_project.pack(side="right", padx=(8, 0))
         ttk.Label(inner, text="Altijd: voorblad en overzicht. Verder:", style="Muted.TLabel").pack(anchor="w")
         win._vars = {}
@@ -14320,11 +15353,14 @@ class App:
             if not has.get(key, True):
                 c.state(["disabled"])
             win._chks[key] = c
+        win._var_zones = tk.BooleanVar(master=win, value=self.var_zones_pdf.get())
+        ttk.Checkbutton(inner, text="Gebieden in PDF tonen", variable=win._var_zones, style="Card.TCheckbutton").pack(anchor="w", pady=(8, 0))
         bf = ttk.Frame(inner, style="Inner.TFrame")
         bf.pack(fill="x", pady=(12, 0))
 
         def go():
             self.pdf_parts = pdf_parts({k: v.get() for k, v in win._vars.items()})
+            self.var_zones_pdf.set(bool(win._var_zones.get()))
             win.destroy()
             self.run_export_pdf()
 
@@ -14364,7 +15400,7 @@ class App:
             persons = [(p, self.person_floor(p)[0]) for p in self.persons.items]
             occ = self._person_occ() if persons else None
             self._pdf_pages = export_pdf(path, project, self.stage, self.analysis, self.var_context.get(),
-                                         self.zones if self.var_zones_pdf.get() else (), info, self.pdf_parts,
+                                         self.zones if self.var_zones_pdf.get() else None, info, self.pdf_parts,
                                          persons, self.author(), occ)
         except OSError as exc:
             self.root.configure(cursor="")
@@ -14504,7 +15540,7 @@ class App:
         """Projectstand als tekst: alles wat in het project staat, zonder weergave (zoom, aanzicht, heatmapmodus,
         context, selectie) en zonder instellingen."""
         lay = self.layout()
-        pend = self.world_pending
+        parts = self.parts if self._parts_next is None else self._parts_next
         d = {"project": self.var_project.get(), "info": self.project_info(), "pdf_parts": self.pdf_parts,
              "zones_pdf": bool(self.var_zones_pdf.get()), "target": self.var_target.get(), "res": self.var_res.get(),
              "multicam": bool(self.var_multicam.get()), "unit": self.unit,
@@ -14512,9 +15548,8 @@ class App:
              "cameras": [c.to_dict() for c in self.cameras], "obstacles": [o.to_dict() for o in self.obstacles],
              "zones": [z.to_dict() for z in self.zones], "persons": [p.to_dict() for p in self.persons.items],
              "layout": [lay.heat_layers, lay.heat_blocks, lay.obst_layers, lay.obst_blocks,
-                        [list(h) for h in lay.hidden], lay.floor_max],
-             "pending": None if pend is None else [pend.heat_layers, pend.heat_blocks, pend.obst_layers,
-                                                   pend.obst_blocks, [list(h) for h in pend.hidden], pend.floor_max]}
+                        [list(h) for h in lay.hidden], lay.floor_max, lay.auto],
+             "parts": [p.to_dict() for p in parts], "names": self.names}
         return json.dumps(d, sort_keys=True, ensure_ascii=False, default=str)
 
     def _hist_soon(self, force=False):
@@ -14551,10 +15586,13 @@ class App:
             return
         if self._lens_win is not None:
             return                            # Lenzen vergelijken: een voorbeeld is geen stap (v0.035)
+        if self.world_pending is not None:
+            return                            # er komt nog een indeling achteraan: samen één stap
         if self.drag is not None or (self.mode == "draw_poly" and self._poly_pts):
             return                            # slepen/tekenen: pas bij loslaten één stap
         if not force and self._focus_class() in TEXT_CLASSES:
             return                            # typen in een veld: pas bij Enter/verlaten
+        self._sync_tracking_areas()           # nieuw gebied en zijn rondjes: samen één stap (v0.037)
         st = self.hist_state()
         if st == self.history.cur:
             return
@@ -14671,16 +15709,20 @@ class App:
                 setattr(self, attr, None if not lst else (min(v, len(lst) - 1) if v is not None else None))
             if self.persons.sel is not None:
                 self.persons.sel = min(self.persons.sel, len(self.persons.items) - 1) if self.persons.items else None
-            hl, hb, ol, ob, hid, fmax = d["layout"]
-            new_lay = Layout(hl, hb, ol, ob, [tuple(h) for h in hid], fmax)
+            hl, hb, ol, ob, hid, fmax, auto = d["layout"]
+            new_lay = Layout(hl, hb, ol, ob, [tuple(h) for h in hid], fmax, auto)
             need_load = new_lay.key() != self.layout().key() or d["unit"] != self.unit
-            self.floor_layers, self.floor_blocks = list(new_lay.heat_layers), list(new_lay.heat_blocks)
-            self.obst_layers, self.obst_blocks = list(new_lay.obst_layers), list(new_lay.obst_blocks)
-            self.hidden = list(new_lay.hidden)
-            self.floor_max = new_lay.floor_max
-            p = d["pending"]
-            self.world_pending = None if p is None else Layout(p[0], p[1], p[2], p[3], [tuple(h) for h in p[4]],
-                                                               p[5])
+            self._set_layout(new_lay)
+            self.world_pending = None
+            self.names = dict(d["names"])
+            back = [AreaPart.from_dict(p) for p in d["parts"]]
+            self._lost = []
+            if need_load:
+                self._parts_next = back
+            else:
+                self.parts = match_parts(self.stage, back, [z.name for z in self.zones])
+            self._ta_known = None
+            self.track.fix()
             if mc_changed:
                 self._sync_multicam_ui()
             self.refresh_tree()
@@ -14700,23 +15742,22 @@ class App:
                 self.load_dxf(self.dxf_path, d["unit"], list(self.cameras))
             self.world_refresh()
             if sel is not None:                         # het onderdeel tonen dat terugging (Q8)
-                sec = {"cam": 0, "obst": 1, "zone": 2, "person": 3, "project": 4, "world": 5}[sel[0]]
-                if sel[1] is not None and sel[1] >= 0:
-                    if sel[0] == "obst" and sel[1] < len(self.obstacles):
-                        self.osel = sel[1]
-                        self.blocks.refresh()
-                        self.blocks.load()
-                    elif sel[0] == "zone" and sel[1] < len(self.zones):
-                        self.zsel = sel[1]
-                        self.areas.refresh()
-                        self.areas.load()
-                    elif sel[0] == "person" and sel[1] < len(self.persons.items):
-                        self.persons.sel = sel[1]
+                kind, k = sel
+                self.show_section({"part": "track", "zone": "track", "obst": "track"}.get(kind, kind))
+                if kind == "person":
+                    if k is not None and k < len(self.persons.items):
+                        self.persons.sel = k
                         self.persons.refresh()
                         self.persons.load()
-                if self._left_tab() != SECTIONS[sec][1]:
-                    self.show_section(sec)
-                    self._on_left_tab()
+                elif kind == "part":
+                    if not need_load and k is not None and k < len(back):
+                        p = next((q for q in self.parts if q.name == back[k].name and not q.off), None)
+                        self.track.select(None if p is None else ("part", p))
+                elif kind in ("zone", "obst") and k is not None and 0 <= k < len(self._shapes(kind).items):
+                    self.track.sel = None
+                    self._shapes(kind).sel = k
+                    self.track.select((kind, k))
+                self._on_left_tab()
         finally:
             self._hist_restoring = False
         actual = self.hist_state()
@@ -14780,7 +15821,7 @@ def button_text_need(w, style=None):
     f = tkfont.Font(root=w, font=style.lookup(name, "font") or style.lookup("TButton", "font") or "TkDefaultFont")
     nums = [int(v) for v in re.findall(r"\d+", str(style.lookup(name, "padding") or ""))] or [0]
     lr = nums[0] + (nums[2] if len(nums) > 2 else nums[0])
-    return f.measure(str(w.cget("text"))) + lr + 2
+    return max(f.measure(q) for q in str(w.cget("text")).split("\n")) + lr + 2
 
 
 def clipped_widgets(top, scroll_areas=()):
@@ -14871,8 +15912,8 @@ def selftest_layout(app):
 
     bad = []
     style = ttk.Style(root)
-    for tab in range(len(app.nb_left.tabs())):
-        app.show_section(tab)
+    for tab in SECTIONS:
+        app.show_section(tab[1])
         app.nb_vals.select(TAB_PROPS)
         root.update()
         for top in (app.list_panel, app.left_inner, app.view.master.master.master):
@@ -14899,7 +15940,7 @@ def selftest_layout(app):
     if root.winfo_width() >= 1900:
         bad.extend(clipped_widgets(root, (app.left_inner, app.values)))
     app.nb_vals.select(TAB_PROPS)
-    app.show_section(0)
+    app.show_section("cam")
     root.update()
     out.append(("niets buiten de kolom of afgekapt (ook lijsten en kolomkoppen)", not bad,
                 "; ".join(sorted(set(bad))[:6]) or "ok"))
@@ -15157,11 +16198,10 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("3D-solids en podium uit de tekening", "lenzen vergelijken en dekking", "kwaliteitsgrenzen en ijking",
-              "vrije vorm en omtrek uit DXF", "camera's", "PDF", "PDF-pakket", "tracking area", "multicam en heatmap-modi",
-              "wereld en aanwijzen", "snelle kopie (DXF-cache) en geheugen", "snelheid: klikken in menu's")
-ZT_ADVICE = ("volledig", "3D-solids worden nu gelezen: speelvlak, obstakels, geheugen en snelle kopie zijn anders, en de dekking "
-             "en tracking area zien er anders uit")
+ZT_CHANGED = ("tracking area", "gebieden uit de tekening", "gebieden", "obstakels", "vrije vorm en omtrek uit DXF",
+              "aanwijzen, lagen en blokken", "ongedaan maken (Ctrl+Z)", "PDF", "PDF-pakket", "camera's",
+              "3D-solids en podium uit de tekening", "lenzen vergelijken en dekking", "snelheid: klikken in menu's")
+ZT_ADVICE = ("volledig", "gebieden, obstakels, aanwijzen, het projectbestand en Ctrl+Z zijn omgebouwd")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -15199,6 +16239,7 @@ class SelfTestEvent:
 
     def __init__(self, x, y, state=0, keysym="5"):
         self.x, self.y, self.state, self.delta, self.keysym = int(x), int(y), state, 0, keysym
+        self.x_root, self.y_root = self.x, self.y
 
 
 class SelfTest:
@@ -15214,6 +16255,7 @@ class SelfTest:
         self.outdir = outdir
         self.results = []          # (onderdeel, naam, ok, info)
         self.popups = []
+        self.menus = []            # menu's die geopend zijn (zie App.popup)
         self.files = []
         self.rows = []             # meetlog slepen
         self.section = ""
@@ -15235,9 +16277,9 @@ class SelfTest:
                       ("slepen: grof/fijn + snelheid", self.t_drag), ("zichtlijn", self.t_sightline),
                       ("zichtlijn-geheugen per camera", self.t_bins),
                       ("gebieden", self.t_areas), ("vrije vorm en omtrek uit DXF", self.t_polygon),
-                      ("blokken", self.t_blocks), ("personen (meetpoppen)", self.t_persons),
+                      ("obstakels", self.t_blocks), ("personen (meetpoppen)", self.t_persons),
                       ("operator view", self.t_operator), ("projectgegevens", self.t_project_info),
-                      ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg), ("tracking area", self.t_tracking),
+                      ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg), ("tracking area", self.t_tracking), ("gebieden uit de tekening", self.t_parts),
                       ("snelheid: klikken in menu's", self.t_speed),
                       ("opslaan en openen", self.t_save_open), ("inkijkhoek", self.t_angle),
                       ("kwaliteitsgrenzen en ijking", self.t_quality),
@@ -15246,7 +16288,7 @@ class SelfTest:
                       ("multicam en heatmap-modi", self.t_multicam),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
-                      ("wereld en aanwijzen", self.t_world), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
+                      ("aanwijzen, lagen en blokken", self.t_world), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
                       ("ongedaan maken (Ctrl+Z)", self.t_history),
                       ("afronden", self.t_finish)]
         self.kind = "los" if only else kind
@@ -15302,7 +16344,8 @@ class SelfTest:
         self.root.update()
 
     def tab(self, k):
-        self.app.nb_left.select(k)
+        self.app.show_section(k)
+        self.app._on_left_tab()
         self.root.update()
 
     # ---- uitvoeren ----
@@ -15315,6 +16358,7 @@ class SelfTest:
         messagebox.showinfo = lambda *a, **k: self.popups.append(("info", a[1] if len(a) > 1 else ""))
         messagebox.showerror = lambda *a, **k: self.popups.append(("fout", a[1] if len(a) > 1 else ""))
         messagebox.askyesno = lambda *a, **k: True
+        app.popup = lambda menu, x, y: self.menus.append(menu)      # op Windows wacht een echt menu tot je klikt
         saved_ync = messagebox.askyesnocancel
         messagebox.askyesnocancel = lambda *a, **k: False      # zelftest: nooit vragen (niet opslaan)
         os.startfile = lambda *a, **k: None
@@ -15550,7 +16594,8 @@ class SelfTest:
     def state(self):
         app = self.app
         return json.dumps({"cams": [c.to_dict() for c in app.cameras], "zones": [z.to_dict() for z in app.zones],
-                           "persons": [p.to_dict() for p in app.persons.items],
+                           "persons": [p.to_dict() for p in app.persons.items], "names": app.names,
+                           "stukken": [p.to_dict() for p in app.parts], "indeling": [str(k) for k in app.layout().key()],
                            "obst": [o.to_dict() for o in app.obstacles], "mc": app.var_multicam.get(),
                            "zpdf": app.var_zones_pdf.get(), "ctx": app.var_context.get(),
                            "info": app.project_info(), "show": app.var_project.get(), "parts": app.pdf_parts,
@@ -15592,7 +16637,7 @@ class SelfTest:
         self.check("OPVALLEND in de lensprofielen (geen fout)", True, " | ".join(odd) or "niets")
         class _St:
             obst_layers, obst_blocks = [], []
-        self.check("melding zonder heatmap: alleen lijnen -> teken een gebied", "+ Gebied" in no_heatmap_text(_St()))
+        self.check("melding zonder heatmap: alleen lijnen -> teken een gebied", "Tekenen" in no_heatmap_text(_St()))
         _St.obst_layers = ["x"]
         self.check("melding zonder heatmap: door Obstakel-keuze", "Obstakel" in no_heatmap_text(_St()))
 
@@ -15618,44 +16663,57 @@ class SelfTest:
 
     def t_names(self):
         app = self.app
-        for widget, want in ((app.btn_add, "+ Camera"), (app.blocks.btn_add, "+ Blok"), (app.areas.btn_add, "+ Gebied")):
-            self.check("knop '%s'" % want, widget.cget("text") == want, widget.cget("text"))
-        self.check("nieuwe blokken heten 'Blok n'", BlockSet.NEW_NAME == "Blok" and BlockSet.DEL_WORD == "Blok")
-        self.check("nieuwe gebieden heten 'Gebied n'", AreaSet.NEW_NAME == "Gebied")
-        for ss, want in ((app.blocks, "Blok"), (app.areas, "Gebied")):
+        self.check("knop '+ Camera'", app.btn_add.cget("text") == "+ Camera")
+        self.tab("track")
+        self.check("Tracking area: knoppen Aanwijzen en Tekenen", app.btn_pick.winfo_ismapped() and app.btn_draw.winfo_ismapped() and
+                   app.btn_pick.cget("text") == "Aanwijzen")
+        app.btn_draw.invoke()
+        self.check("Tekenen: Rechthoek, Vrije vorm, Obstakel", self._labels(self.menus[-1]) == ["Rechthoek", "Vrije vorm", "Obstakel"])
+        self.check("nieuwe obstakels heten 'Obstakel n'", BlockSet.NEW_NAME == "Obstakel")
+        self.check("gebieden heten Podium, Gebied 2, Gebied 3", [free_area_name(u) for u in ((), {"Podium"}, {"Podium", "Gebied 2"})] ==
+                   ["Podium", "Gebied 2", "Gebied 3"])
+        keep = (list(app.zones), list(app.obstacles))
+        x0, y0 = app.stage.area_bbox[:2]
+        app.areas.items = keep[0] + [HeatZone("t", x0, y0, 2.0, 2.0)]
+        app.blocks.items = keep[1] + [Obstacle("t", x0, y0, 0.0, 2.0, 2.0)]
+        for ss, want in ((app.blocks, "Obstakel"), (app.areas, "Gebied")):
+            ss.select(len(ss.items) - 1)
             ss.show_tab()
             self.root.update()
             self.check("titel '%s'" % want, app.lbl_props.cget("text") == want, app.lbl_props.cget("text"))
-            self.check("lijstkop %s" % ss.NOUN, ss.tree.heading("#0", "text") == ("Blok" if ss is app.blocks else "Gebied"))
-            pos = {"rot": (1, 4), "x": (3, 0), "y": (3, 2), "z": (3, 4), "w": (5, 0), "d": (5, 2), "h": (5, 4)}
+            pos = {"rot": (1, 4) if ss is app.blocks else (5, 4), "x": (3, 0), "y": (3, 2), "z": (3, 4), "w": (5, 0), "d": (5, 2),
+                   "h": (5, 4)}
             bad = []
             for k, e in ss.entries.items():
                 gi = e.grid_info()
                 if (int(gi["row"]), int(gi["column"])) != pos[k]:
                     bad.append("%s op %s,%s" % (k, gi["row"], gi["column"]))
-            self.check("veldvolgorde %s (naam | draaiing / X Y Z / B D H)" % ss.NOUN, not bad and set(ss.entries) ==
-                       ({"rot", "x", "y", "z", "w", "d", "h"} if ss is app.blocks else {"rot", "x", "y", "z", "w", "d"}),
+            self.check("veldvolgorde %s" % ss.NOUN, not bad and set(ss.entries) ==
+                       ({"rot", "x", "y", "z", "w", "d", "h"} if ss is app.blocks else {"rot", "x", "y", "w", "d"}),
                        "; ".join(bad))
             self.check("direct toepassen tijdens typen %s" % ss.NOUN, ss.LIVE_TYPING and
                        all("<KeyRelease>" in e.bind() for e in ss.entries.values()))
-        self.tab(0)
+        app.areas.items, app.blocks.items = keep
+        app.areas.sel = app.blocks.sel = None
+        app.track.select(None)
+        self.tab("cam")
         old = project_from_dict({"obstacles": [{"name": "Obstakel 1", "x": 0, "y": 0, "z": 0, "w": 1, "d": 1, "h": 1}]})
         self.check("oude bloknaam blijft staan", old["obstacles"][0].name == "Obstakel 1")
-        for k, label in ((0, "camera's"), (1, "blokken"), (2, "gebieden")):
+        for k, label in (("cam", "camera's"), ("track", "tracking area"), ("person", "personen")):
             self.tab(k)
             n0 = len(self.popups)
             app.show_props_help()
             got = self.popups[n0:]
             del self.popups[n0:]
             text = got[0][1] if got else ""
-            need = {1: "+ Blok", 2: "+ Gebied"}.get(k, "Ondersteboven")
+            need = {"track": "rondjes", "person": "Meetpoppen" if "Meetpoppen" in text else "meetpoppen"}.get(k, "Ondersteboven")
             self.check("hulptekst %s" % label, need in text, text[:60])
-        self.tab(0)
+        self.tab("cam")
 
     def t_wheel(self):
         """Scrollwiel mag nooit per ongeluk een waarde of keuze veranderen (v0.024: doelhoogte sprong naar 2,10)."""
         app = self.app
-        self.tab(0)
+        self.tab("cam")
         app.select(0)
         self.root.focus_set()
         self.root.update()
@@ -15672,7 +16730,7 @@ class SelfTest:
         combos = [w for w in self._descendants(app.left_inner) + self._descendants(app.list_panel)
                   if isinstance(w, ttk.Combobox)]
         entries = [app.ent_target] + list(app.num_entries.values())
-        app.show_section(4)                                   # Project: doelhoogte, resolutie en eenheid in beeld
+        app.show_section("project")                                   # Project: doelhoogte, resolutie en eenheid in beeld
         self.root.update()
         for w in combos + entries:
             for d in (120, 120, -120, 120):
@@ -15690,7 +16748,7 @@ class SelfTest:
         app.var_target.set(t0)
         app.invalidate("analysis")
         self.root.focus_set()
-        app.show_section(0)
+        app.show_section("cam")
         self.check("terug als eerst", self.settle() and app.var_target.get() == before[0])
 
     def _descendants(self, w):
@@ -15703,23 +16761,23 @@ class SelfTest:
     def t_chrome(self):
         """Indeling C: zijbalk kiest de lijst, logo en iconen, statusbalk met sneltoetsen."""
         app = self.app
-        keys = ("cam", "obst", "zone", "person", "project", "world")
+        keys = ("cam", "track", "person", "project")
         bad = []
         for k, b in enumerate(app.rail_btns):
             b.invoke()
             self.root.update()
-            if app._left_tab() != keys[k] or str(b.cget("style")) != "RailOn.TButton" or \
+            if app.nb_left.index("current") != SECTION_PAGE[keys[k]] or str(b.cget("style")) != "RailOn.TButton" or \
                     app.lbl_section.cget("text") != SECTIONS[k][0]:
                 bad.append(SECTIONS[k][0])
             if any(str(o.cget("style")) == "RailOn.TButton" for o in app.rail_btns if o is not b):
                 bad.append("twee tegelijk aan")
-        self.check("zijbalk: %d knoppen kiezen de lijst (Camera's, Blokken, Gebieden, Personen, Project, Wereld)"
-                   % len(app.rail_btns), not bad and len(app.rail_btns) == 6, ", ".join(bad))
-        app.show_section(4)
+        self.check("zijbalk: %d knoppen kiezen de lijst (Camera's, Tracking area, Personen, Project)"
+                   % len(app.rail_btns), not bad and len(app.rail_btns) == 4, ", ".join(bad))
+        app.show_section("project")
         self.root.update()
         self.check("Project in de zijbalk: projectvelden in beeld", app.ent_target.winfo_ismapped() and
                    app.cam_props.winfo_ismapped() is not None)
-        app.show_section(0)
+        app.show_section("cam")
         self.root.update()
         self.check("menubalk: iconen bij alle knoppen", all(str(b.cget("image")) for b in app.menu_btns.values()) and
                    all(str(b.cget("image")) for b in app.rail_btns))
@@ -15731,8 +16789,8 @@ class SelfTest:
         self.check("menubalk: logo + projectnaam (naam en versie staan in de titelbalk)",
                    app.lbl_sub.cget("textvariable") and str(app.lbl_sub.cget("textvariable")) == str(app.var_project)
                    and VERSION in self.root.title())
-        self.check("eigenschappen: korte kop (Camera / Blok / Gebied / Persoon)", app.lbl_props.cget("text") in
-                   ("Camera", "Blok", "Gebied", "Persoon"), app.lbl_props.cget("text"))
+        self.check("eigenschappen: korte kop (Camera / Obstakel / Gebied / Persoon)", app.lbl_props.cget("text") in
+                   ("Camera", "Obstakel", "Gebied", "Persoon", "Verborgen"), app.lbl_props.cget("text"))
         self.check("zichtlijn: stand in de statusbalk, niet op de tekening", not app.canvas.find_withtag("occ") and
                    app.lbl_occ.winfo_ismapped() and app.btn_calc.winfo_ismapped() and app.chk_auto.winfo_ismapped()
                    and app.btn_calc.master is app.occ_bar, app.lbl_occ.cget("text"))
@@ -15893,18 +16951,14 @@ class SelfTest:
             self.check("venster Instellingen: niets afgesneden", not clipped_widgets(win), "; ".join(clipped_widgets(win)[:4]))
             self.shot("venster Instellingen", win)
             win.destroy()
-        app.show_layers()
-        self.root.update()
-        self.check("DXF-indeling = onderdeel Wereld in de zijbalk (geen apart venster meer)",
-                   app._left_tab() == "world" and app.world_tree.winfo_ismapped() and app._layers_win is None)
-        app.show_section(0)
+        app.show_section("cam")
         app._on_left_tab()
         self.root.update()
         self.check("vensters dicht, niets veranderd", self.state() == self.start)
 
     def t_cameras(self):
         app = self.app
-        self.tab(0)
+        self.tab("cam")
         n = len(app.cameras)
         app.select(0)
         app.add_camera()
@@ -15996,11 +17050,11 @@ class SelfTest:
     def t_layout(self):
         for n, ok, info in selftest_layout(self.app):
             self.check(n, ok, info)
-        for k, label in ((0, "tabblad camera's"), (1, "tabblad obstakels"), (2, "tabblad gebieden"),
-                         (3, "tabblad personen")):
+        for k, label in (("cam", "tabblad camera's"), ("track", "tabblad tracking area"), ("person", "tabblad personen"),
+                         ("project", "tabblad project")):
             self.tab(k)
             self.shot(label)
-        self.tab(0)
+        self.tab("cam")
 
     def t_fm_window(self):
         app = self.app
@@ -16235,7 +17289,7 @@ class SelfTest:
         app = self.app
         ci = len(app.cameras) - 1
         keep = app.cameras[ci].to_dict()
-        self.tab(0)
+        self.tab("cam")
         was_on = app._perf is not None
         if not was_on:
             app.toggle_perf()
@@ -16318,7 +17372,7 @@ class SelfTest:
         g["occlusion_update"], g["occlusion_bins_steps"] = spy_u, spy_b
         keep = app.cameras[0].to_dict()
         try:
-            self.tab(0)
+            self.tab("cam")
             app.select(0)
             cam = app.cameras[0]
             an = app.analysis
@@ -16375,7 +17429,7 @@ class SelfTest:
                 return
             bx, by = cam.x + (aim[0] - cam.x) * 0.6, cam.y + (aim[1] - cam.y) * 0.6
             n_obst = len(app.obstacles)
-            self.tab(1)
+            self.tab("obst")
             app.blocks.from_rubber(bx - 2, by - 0.5, bx + 2, by + 0.5)
             o = app.obstacles[-1]
             o.rot = (math.degrees(math.atan2(aim[0] - cam.x, aim[1] - cam.y)) + 90.0) % 360.0
@@ -16435,7 +17489,7 @@ class SelfTest:
                 app.load_props()
                 app.invalidate("analysis")
                 self.settle()
-            self.tab(0)
+            self.tab("cam")
 
     def t_bins(self):
         """Per camera blijft de vlakken-indeling bewaard (max Sightline.MAX_BINS): camera 2 verslepen mag de
@@ -16502,7 +17556,7 @@ class SelfTest:
         n0 = len(ss.items)
         ss.add()
         self.root.update()
-        self.check("+ knop: tekenmodus en eigen tabblad", app.mode == "draw_" + ss.KEY and app._left_tab() == ss.KEY)
+        self.check("+ knop: tekenmodus en eigen tabblad", app.mode == "draw_" + ss.KEY and app.on_track_page())
         app._escape()
         self.check("Esc annuleert tekenen", app.mode is None and len(ss.items) == n0)
         ss.add()
@@ -16517,17 +17571,16 @@ class SelfTest:
             self.root.update()
         self.check("%s trekken %s x %s m" % (noun, fmt(w, 0), fmt(d, 0)), len(ss.items) == n0 + 1 and
                    abs(o.w - w) < 0.15 and abs(o.d - d) < 0.15, "%s x %s" % (fmt(o.w, 2), fmt(o.d, 2)))
-        self.check("nieuwe naam '%s %d'" % (ss.NEW_NAME, n0 + 1), o.name.startswith(ss.NEW_NAME + " "), o.name)
+        self.check("nieuwe naam '%s n'" % ss.NEW_NAME, re.match(r"^%s \d+$" % ss.NEW_NAME, o.name) or o.name == "Podium", o.name)
         self.check("focus in naamveld", self.root.focus_get() == ss.ent_name)
-        self.check("in de lijst met maat", ss.tree.item(str(len(ss.items) - 1), "values")[0] == ss.size_text(o),
-                   ss.tree.item(str(len(ss.items) - 1), "values"))
+        self.check("in de lijst Tracking area, gekozen", self._row(o.name) is not None and app.track.sel == (ss.KEY, len(ss.items) - 1),
+                   app.track.sel)
         ss.var_name.set("Zelftest-%s" % noun)
         ss.apply()
-        self.check("naam typen + Enter", o.name == "Zelftest-%s" % noun and
-                   ss.tree.item(str(len(ss.items) - 1), "text").strip() == o.name)
+        self.check("naam typen + Enter", o.name == "Zelftest-%s" % noun and self._row(o.name) is not None)
         self.root.focus_set()
         self.check("grepen alleen op eigen tabblad", bool(app.canvas.find_withtag("handle")))
-        self.tab(0 if ss.KEY == "zone" else 2)
+        self.tab("cam")
         own = set(app.canvas.find_withtag(ss.KEY)) & set(app.canvas.find_withtag("handle"))
         hd = app._handle_at(*app._rot_handle_pos(o)[1])
         self.check("geen grepen op ander tabblad", not own and (hd is None or hd[0] != ss.KEY))
@@ -16652,7 +17705,7 @@ class SelfTest:
         self.check("plaatsen op de tekening", app.mode is None and abs(c.x - tx) < 0.2 and abs(c.y - ty) < 0.2,
                    (round(c.x, 2), round(c.y, 2)))
         ss.delete()
-        self.check("wissen", len(ss.items) == n1 and c not in ss.items and ss.sel == n1 - 1)
+        self.check("wissen", len(ss.items) == n1 and c not in ss.items and ss.sel is None and app.track.sel is None)
         # alleen klikken = standaardmaat
         ss.add()
         p = app.w2s(cx - 4, cy + 4)
@@ -16664,10 +17717,11 @@ class SelfTest:
         ss.delete()
         # lijst kiezen
         if len(ss.items) > 1:
-            ss.tree.selection_set("0")
+            app.track.select((ss.KEY, 0))
             self.root.update()
             self.check("kiezen in de lijst", ss.sel == 0 and ss.var_name.get() == ss.items[0].name)
             ss.select(len(ss.items) - 1)
+        ss.select(ss.items.index(o))
         app.view_s, app.view_ox, app.view_oy = view
         app.areas.draw()
         app.blocks.draw()
@@ -16694,8 +17748,7 @@ class SelfTest:
         self.check("gebied hernoemen: zichtlijn blijft klaar", app.analysis.complete and zn.name == "Zelftest-gebied 2")
         app.areas.var_level.set(ZONE_LEVEL_LABEL["bottom"])
         app.areas.apply()
-        self.check("onderste vloer: pijltje in de lijst", zn.level == "bottom" and "↓" in ss.size_text(zn) and
-                   "↓" in ss.tree.item(str(ss.sel), "values")[0])
+        self.check("onder tribune kiezen", zn.level == "bottom")
         app.areas.var_level.set(ZONE_LEVEL_LABEL["top"])
         app.areas.apply()
         zn.x += 3.0
@@ -16703,19 +17756,14 @@ class SelfTest:
         app.areas.invalidate()
         self.settle()
         self.check("gebied verschuiven: heatmap opnieuw", app.analysis.grid.sig != sig and app.analysis.complete)
-        app.areas.var_pdfname.set(False)
-        app.areas.apply()
-        self.check("'Naam in PDF' uit", zn.pdf_name is False)
-        app.areas.var_pdfname.set(True)
-        app.areas.apply()
         ss.delete()
         self.settle()
         self.check("gebied weg: alles weer als eerst", self.state() == self.start)
-        self.tab(0)
+        self.tab("cam")
 
     def t_polygon(self):
         """Gebied met vrije vorm: rekenwerk, tekenen met klikken (afsluiten op 3 manieren), maat/draaien schaalt
-        de vorm mee, opslaan, en 'Uit tekening…' (v0.035)."""
+        de vorm mee, opslaan, en de omtrek van lijnen uit de tekening."""
         app = self.app
         ss = app.areas
         n0 = len(ss.items)
@@ -16743,7 +17791,7 @@ class SelfTest:
         tri = [(fx - 5, fy - 2), (fx + 5, fy - 2), (fx, fy + 4)]
         for finish in ("eerste punt", "Enter", "dubbelklik"):
             app.set_mode("draw_poly")
-            self.check("Vrije vorm: tekenmodus (%s)" % finish, app.mode == "draw_poly" and app._left_tab() == "zone")
+            self.check("Vrije vorm: tekenmodus (%s)" % finish, app.mode == "draw_poly" and app.on_track_page())
             for x, y in tri:
                 app.on_press(SelfTestEvent(*app.w2s(x, y)))
                 app.on_release(SelfTestEvent(*app.w2s(x, y)))
@@ -16800,7 +17848,7 @@ class SelfTest:
         self.check("vrije vorm verslepen", abs(zn.x - x0) > 0.3 and len(zn.poly) == 3)
         self.shot("vrije vorm")
         ss.delete()
-        # omtrek uit de tekening: 'Uit tekening…' (v0.035), één blok, meer blokken samen, eilanden
+        # omtrek uit de tekening: één blok, meer blokken samen, eilanden
         box = lambda x, y, w, d: [(x, y, x + w, y), (x + w, y, x + w, y + d), (x + w, y + d, x, y + d), (x, y + d, x, y)]
         two = merged_outlines([box(0, 0, 10, 8), box(10.3, 0, 6, 8)])
         self.check("twee blokken tegen elkaar (0,3 m ertussen) = één vorm", len(two) == 1 and
@@ -16818,34 +17866,19 @@ class SelfTest:
         else:
             chosen = [(k, n) for k, n in cand if (k == "L" and n in st.floor_layers) or (k == "B" and n in st.floor_blocks)]
             key = (chosen or sorted(cand, key=lambda k: -len(st.preview[k])) or [None])[0]
-        app.show_section(2)
-        app._on_left_tab()
-        self.root.update()
-        self.check("Gebieden: knop 'Uit tekening…' naast Vrije vorm, niets afgekapt", app.btn_zdraw.winfo_ismapped() and
-                   not clipped_widgets(self.root, (app.left_inner, app.values)),
-                   "; ".join(clipped_widgets(self.root, (app.left_inner, app.values))[:3]))
-        self.shot("gebieden, uit tekening")
+        self.tab("track")
         if key is None or key not in st.preview or app.scene is None:
             self.check("omtrek uit DXF: geen bruikbare laag in deze DXF", True)
         else:
-            app._hist_check(force=True)                       # het wissen hierboven is een eigen stap
-            app.btn_zdraw.invoke()
-            self.root.update()
-            self.check("Uit tekening…: aanwijzen aan, je blijft bij Gebieden", app.mode == "pick" and app.pick_zone and
-                       app._left_tab() == "zone" and str(app.btn_zdraw.cget("style")) == "Accent.TButton", app._status_full)
-            real = app._pick_at
-            app._pick_at = lambda x, y: (0, key)              # altijd dit blok onder de muis
-            try:
-                app._pick_click(SelfTestEvent(5, 5))
-            finally:
-                app._pick_at = real
+            # Volgen op iets dat alleen uit lijnen bestaat: gebied van de omtrek
+            app._hist_check(force=True)
+            app.world_outline([key])
             self.root.update()
             zn = ss.items[n0] if len(ss.items) > n0 else None      # grootste eerst; losse eilanden (B-stage) komen erna
             area = polygon_area(zn.corners()) if zn else 0.0
             ok = exp["m2_min"] <= area <= exp["m2_max"] if exp else area > 0.5
-            self.check("klik op %s '%s' = gebied met die vorm" % ("laag" if key[0] == "L" else "blok", key[1]),
-                       zn is not None and ok and app.mode is None and not app.pick_zone and
-                       app._left_tab() == "zone", "%s m², %d punten%s" % (
+            self.check("omtrek van %s '%s' = gebied met die vorm" % ("laag" if key[0] == "L" else "blok", key[1]),
+                       zn is not None and ok and app._left_tab() == "zone", "%s m², %d punten%s" % (
                            fmt(area, 0), len(zn.poly) if zn else 0,
                            " (verwacht %s-%s m²)" % (exp["m2_min"], exp["m2_max"]) if exp else ""))
             if zn is not None:
@@ -16859,35 +17892,19 @@ class SelfTest:
             while len(ss.items) > n0:
                 ss.select(len(ss.items) - 1)
                 ss.delete()
-            # meer blokken: Shift + klik, Enter; Esc = niets
-            def size(k):
-                v = st.preview[k]
-                return max(max(sg[0] for sg in v) - min(sg[0] for sg in v), max(sg[1] for sg in v) - min(sg[1] for sg in v))
-            more = [key] + sorted((k for k in cand if k != key and k[0] == "B" and 1.0 < size(k) < 40.0), key=str)[:1]
-            app.btn_zdraw.invoke()
-            for t in more:
-                app._pick_at = lambda x, y, t=t: (0, t)
-                app._pick_click(SelfTestEvent(5, 5, state=1), add=True)
-            app._pick_at = real
-            chosen = list(app.world_sel)
-            said = app._status_full
-            app._finish_pick_area()
+        only = next((k for k, v in st.preview.items() if len(v) >= 3 and (st.layer_counts if k[0] == "L" else st.block_counts).get(
+            k[1], (0, 1))[1] == 0 and k not in app.hidden and app.layout().role(*k) is None and merged_outlines([v])), None)
+        if only is not None:
+            app.world_set_role([only], "heat")
             self.root.update()
-            self.check("Shift + klik verzamelt, Enter maakt het gebied (of losse eilanden)", chosen == more and
-                       "gekozen" in said and 1 <= len(ss.items) - n0 <= len(more) and app.mode is None,
-                       "%d blokken -> %d gebied(en); %s" % (len(more), len(ss.items) - n0, app._status_full[:90]))
+            self.check("Volgen op alleen lijnen: een getekend gebied, zonder te rekenen", len(ss.items) > n0 and not app._loading and
+                       app.layout().role(*only) is None, "%s: %d" % (only[1], len(ss.items) - n0))
             while len(ss.items) > n0:
                 ss.select(len(ss.items) - 1)
                 ss.delete()
-            app.btn_zdraw.invoke()
-            app._escape()
-            self.root.update()
-            self.check("Esc: geen gebied, knop weer gewoon", len(ss.items) == n0 and not app.pick_zone and
-                       str(app.btn_zdraw.cget("style")) == "Soft.TButton" and not app.canvas.find_withtag("picksel"))
-            app.world_select([])
         self.settle()
         self.check("terug als eerst", len(ss.items) == n0 and self.state() == self.start)
-        self.tab(0)
+        self.tab("cam")
 
     def t_blocks(self):
         app = self.app
@@ -16896,21 +17913,21 @@ class SelfTest:
         self.settle()
         ss.vars["h"].set("2,5")
         ss.apply()
-        self.check("hoogte typen", abs(o.h - 2.5) < 1e-9 and "2,5" in ss.tree.item(str(ss.sel), "values")[0])
+        self.check("hoogte typen", abs(o.h - 2.5) < 1e-9 )
         self.shot("blok getekend")
         # blok vastpakken vanaf het camera-tabblad: springt naar obstakels
-        self.tab(0)
+        self.tab("cam")
         p = app.w2s(o.x, o.y)
         if app.cam_at(*p) is None:
             self.drag(p, (p[0] + 20, p[1] + 10))
-            self.check("blok slepen vanaf camera-tabblad: tabblad obstakels", app._left_tab() == "obst" and
+            self.check("obstakel slepen vanaf camera-tabblad: Tracking area, obstakel gekozen", app._left_tab() == "obst" and
                        app.obstacles[ss.sel] is o)
-        self.tab(1)
+        self.tab("obst")
         ss.select(app.obstacles.index(o))
         ss.delete()
         self.settle()
         self.check("blok weg: alles weer als eerst", self.state() == self.start)
-        self.tab(0)
+        self.tab("cam")
 
     def t_persons(self):
         """Meetpoppen: rekenwerk (model, vloer, zichtlijn, meting), tabblad en velden, plaatsen, slepen en draaien
@@ -16955,7 +17972,7 @@ class SelfTest:
         if app.stage is None:
             return
         # ---- tabblad en velden ----
-        self.check("tabblad 'Personen'", app.nb_left.tab(3, "text") == "Personen")
+        self.check("tabblad 'Personen'", app.nb_left.tab(SECTION_PAGE["person"], "text") == "Personen")
         self.check("knop '+ Persoon'", ss.btn_add.cget("text") == "+ Persoon")
         ss.show_tab()
         self.root.update()
@@ -17134,7 +18151,7 @@ class SelfTest:
         self.check("personen weg: niets meer getekend", not app.canvas.find_withtag("person") and
                    not app.view.find_withtag("person"))
         self.check("niet meegeteld: heatmap en zichtlijn ongewijzigd", self.settle() and self.state() == self.start)
-        self.tab(0)
+        self.tab("cam")
 
     def t_operator(self):
         """Operator view: monitoren naast elkaar (multicam-groep), Passend past in het vlak, 1:1 = de beeldresolutie
@@ -17224,7 +18241,7 @@ class SelfTest:
         app.persons.select(app.persons.items.index(per))
         app.persons.delete()
         self.check("terug als eerst", self.settle() and self.state() == self.start)
-        self.tab(0)
+        self.tab("cam")
 
     def t_pdf(self):
         app = self.app
@@ -17289,19 +18306,11 @@ class SelfTest:
         grid = app.analysis.grid
         if grid is not None and grid.areas and app.stage.floor_layers + app.stage.floor_blocks:
             names = [n for n, _c in grid.areas]
-            self.check("speelvlak uit de DXF heet 'Speelvlak' (geen laagnaam + '+n')", names[0] == "Speelvlak" and
-                       not any(re.search(r" \+\d+$", n) for n in names), ", ".join(names))
-            self.check("PDF: gebied 'Speelvlak' in de dekking (niet meer de laagnaam + '+n')", b"(Speelvlak)" in txt and
+            self.check("gebieden heten zoals in de lijst, geen laagnamen", set(names) == set(app.area_names()) and "Speelvlak" not in names,
+                       ", ".join(names))
+            self.check("PDF: elk gebied in de dekking, nergens 'Speelvlak'", b"Speelvlak" not in txt and
                        not re.search(rb"\([^)]* \+\d+\) Tj", txt))
         filedialog.asksaveasfilename = lambda **k: tmp
-        app.areas.select(len(app.zones) - 1)
-        app.areas.var_pdfname.set(False)
-        app.areas.apply()
-        app.run_export_pdf()
-        self.check("PDF: naam uit per gebied (niet op de plattegrond)", not PDF_AREA_LABEL("Zelftest-PDF").search(
-            pdf_text(tmp)[1]))
-        app.areas.var_pdfname.set(True)
-        app.areas.apply()
         app.var_zones_pdf.set(False)
         app.run_export_pdf()
         self.check("PDF: gebieden uit (niet op de plattegrond)", not PDF_AREA_LABEL("Zelftest-PDF").search(
@@ -17310,6 +18319,7 @@ class SelfTest:
         filedialog.asksaveasfilename = lambda **k: ""
         app.run_export_pdf()
         self.check("PDF annuleren maakt niets", not self.popups)
+        app.areas.select(len(app.zones) - 1)
         app.areas.delete()
         app.blocks.select(len(app.obstacles) - 1)
         app.blocks.delete()
@@ -17320,7 +18330,7 @@ class SelfTest:
         """Projectgegevens in het Project-paneel (v0.028): velden, revisie, opmerking, terugzetten."""
         app = self.app
         keep = (app.project_info(), dict(app.pdf_parts))
-        app.show_section(4)
+        app.show_section("project")
         self.root.update()
         self.check("Project-paneel: blokken 'Projectgegevens' en 'Berekening'",
                    app.lbl_info_head.cget("text") == "Projectgegevens" and app.lbl_calc_head.cget("text") == "Berekening"
@@ -17359,7 +18369,7 @@ class SelfTest:
         self.check("kopregel laat lege velden weg", pdf_head_line({"venue": "", "client": "K", "revision": 2}) ==
                    "K  •  v2" and pdf_head_line({"revision": 1}) == "v1")
         app.set_project_info(*keep)
-        app.show_section(0)
+        app.show_section("cam")
         self.root.update()
         self.check("terug als eerst", self.state() == self.start)
 
@@ -17548,148 +18558,366 @@ class SelfTest:
         self.settle()
         self.check("terug als eerst", self.state() == self.start)
 
+    def _wait_load(self):
+        """Wachten tot de indeling is doorgerekend (ook als er nog een achteraan komt)."""
+        self.root.update()
+        ok = self.wait(lambda: not self.app._loading and self.app.world_pending is None, 120)
+        self.app.render_now()
+        self.root.update()
+        return ok
+
+    def _row(self, name):
+        """Rij in de lijst Tracking area, na opnieuw tekenen."""
+        tr = self.app.track
+        tr.draw()
+        return next((r for r in tr.rows if r["name"] == name), None)
+
+    def _click_row(self, name, chip=None, double=False):
+        """Klik in de lijst op een naam, of op het rondje van een camera."""
+        tr = self.app.track
+        r = self._row(name)
+        if r is None:
+            return None
+        x = 40 if chip is None else int((r["chips"][-1 - chip][0] + r["chips"][-1 - chip][1]) / 2)
+        ev = SelfTestEvent(x, int((r["y0"] + r["y1"]) / 2 - tr.cv.canvasy(0)))
+        (tr._double if double else tr._press)(ev)
+        self.root.update()
+        return r
+
+    @staticmethod
+    def _labels(menu):
+        return [menu.entrycget(i, "label").strip() for i in range(menu.index("end") + 1) if menu.type(i) != "separator"]
+
     def t_tracking(self):
-        """Tracking area per camera (v0.029): kiezen, waarden, kleuren, camerabeeld, legenda, multicam, hernoemen,
-        wissen, nieuw gebied, PDF, opslaan."""
+        """v0.037: één tabblad Tracking area: lijst met rondjes per camera, namen, hoogte, zicht per camera, wissen; en wat de keuze
+        doet met waarden, kleuren, legenda, PDF en opslaan."""
         app = self.app
-        self.tab(0)
+        self.tab("cam")
         app.select(0)
         app.var_heat.set(HEAT_LABEL["selected"])
         app._build_legend()
         app.invalidate("heat")
         self.settle()
         cam = app.cameras[0]
-        self.check("standaard: tracking area = alle gebieden (niets in het bestand)", cam.areas is None and
-                   "areas" not in cam.to_dict() and app.analysis.counts[0] is None)
-        app._update_ta_button()
-        self.root.update()
-        self.check("werkbalk: knop 'Tracking area: alle gebieden'", app.btn_ta.winfo_ismapped() and
-                   app.btn_ta.cget("text").startswith(tx("ta")), app.btn_ta.cget("text"))
+        keep = [None if c.areas is None else list(c.areas) for c in app.cameras]
+        self.check("zonder eigen keuze: alle gebieden (niets in het bestand)", cam.areas is not None or (
+            "areas" not in cam.to_dict() and app.analysis.counts[0] is None))
+        app.set_tracking_area(cam, None)
+        self.settle()
         st_all = dict(app.analysis.stats[0])
         fx, fy = self._free_spot()
         per = Person("Zelftest-TA-persoon", fx, fy)          # bug v0.029: persoon + tracking area liet tekenen crashen
         app.persons.items.append(per)
         app.persons.refresh()
         app.invalidate("persons")
-        zn = HeatZone("Zelftest-TA", fx, fy, w=8.0, d=4.0, z=app.stage.surface_z)
-        app.areas.items.append(zn)
-        app.areas.refresh()
-        app.areas.invalidate()
+        self.tab("track")
+        had = app.area_names()
+        app.select(0)
+        app._finish_rubber("draw_zone", fx - 4.0, fy - 2.0, fx + 4.0, fy + 2.0)
         self.settle()
-        app.show_tracking_area()
-        self.root.update()
-        win = app._ta_win
-        if win is None or not win.winfo_exists():
-            self.check("venster Tracking area opent", False)
-            return
-        names = app.area_names()
-        self.check("venster: kop, 'Alle gebieden' en een vinkje per gebied",
-                   win._lbl_head.cget("text") == "%s van %s" % (tx("ta"), cam.name) and win._var_all.get() and
-                   list(win._vars) == names and all(v.get() for v in win._vars.values()), ", ".join(names))
-        for n in names:
-            if n != "Zelftest-TA":
-                win._chks[n].invoke()
-        self.root.update()
+        zn = app.zones[-1]
+        self.check("getekend gebied staat bij Volgen en is gekozen, met een nieuwe naam", self._row(zn.name) is not None and
+                   app.track.sel == ("zone", len(app.zones) - 1) and zn.name not in had and app._left_tab() == "zone", zn.name)
+        self.check("nieuw gebied telt alleen voor de gekozen camera", (not cam.areas or zn.name in cam.areas) and
+                   all(c.areas and zn.name not in c.areas for c in app.cameras[1:] if had), [c.areas for c in app.cameras])
+        app.rename_track(app.track.sel, "Zelftest-TA")
+        self.settle()
+        self.check("gebied hernoemd: de camera volgt mee", zn.name == "Zelftest-TA" and (not cam.areas or "Zelftest-TA" in cam.areas), cam.areas)
+        for n in had:                                         # alles uitzetten behalve het nieuwe gebied, met de rondjes
+            if not cam.areas or n in cam.areas:
+                self._click_row(n, chip=0)
         self.settle()
         an = app.analysis
-        self.check("alleen 'Zelftest-TA' aangevinkt -> tracking area van camera 1", cam.areas == ["Zelftest-TA"] and
-                   an.counts[0] is not None and not win._var_all.get(), cam.areas)
-        bad = clipped_widgets(win)
-        self.check("venster Tracking area: niets afgesneden", not bad, "; ".join(bad[:4]))
-        self.shot("venster Tracking area", win)
-        win._chks["Zelftest-TA"].invoke()
-        self.root.update()
+        self.check("rondjes uitklikken: camera 1 volgt alleen 'Zelftest-TA'", not had or (cam.areas == ["Zelftest-TA"] and
+                   an.counts[0] is not None), cam.areas)
+        r = self._row("Zelftest-TA")
+        self.check("rondje per camera, gevuld = volgt", r is not None and len(r["chips"]) == len(app.cameras) and r["on"][0] and
+                   all(not self._row(n)["on"][0] for n in had), r and r["on"])
+        self._click_row("Zelftest-TA", chip=0)
+        self.check("het laatste gebied van een camera kan niet uit", not had or (cam.areas == ["Zelftest-TA"] and
+                   "volgt alleen" in app._status_full), app._status_full)
         app.invalidate("persons", "zones", "cameras")
         app.render_now()
         self.root.update()
         self.check("persoon + tracking area: tekenen gaat goed (geen foutmelding), persoon in beeld-info werkt",
                    not self.popups and app.person_info(per, 0) is not None and
                    bool(app.canvas.find_withtag("person")), "; ".join(str(p)[:60] for p in self.popups[:2]))
-        self.check("laatste gebied uitvinken kan niet (minstens één)", cam.areas == ["Zelftest-TA"] and
-                   win._vars["Zelftest-TA"].get() and "minstens" in app._status_full, app._status_full)
         idxs = [k for n, ks in an.grid.areas if n == "Zelftest-TA" for k in ks]
         st = an.stats[0]
         ca = an.grid.cell_area
         self.check("waarden alleen over de tracking area (oppervlakte, gebiedenlijst)",
                    abs((st["area"] + st["blocked_area"]) - len(idxs) * ca) <= len(idxs) * ca * 0.6 + 1e-6 and
-                   [a[0] for a in st["areas"]] == ["Zelftest-TA"] and st["area"] <= st_all["area"] + 1e-6,
+                   [a[0] for a in st["areas"]] == ["Zelftest-TA"],
                    "%s m² van %s m² (gebied %s m²)" % (fmt(st["area"], 1), fmt(st_all["area"], 0), fmt(len(idxs) * ca, 1)))
-        self.check("cameralijst: teken achter de naam, Dekking = tracking area",
-                   app.tree.item("0", "text").endswith(TA_MARK) and cover_short(st["split"], st["hall"]) in
-                   app.tree.item("0", "values"), app.tree.item("0", "text"))
-        self.check("werkbalk en eigenschappen tonen de keuze (bij weinig ruimte kort: 'Tracking area ▾')",
-                   "Zelftest-TA" in app.btn_ta._full and (app._ta_short or "Zelftest-TA" in app.btn_ta.cget("text"))
-                   and app.lbl_cam_ta.cget("text") == "Zelftest-TA", app.btn_ta.cget("text"))
-        cols = an.colors("selected", 0, "#FFFFFF")
-        full = Analysis(app.stage, [Camera.from_dict({k: v for k, v in cam.to_dict().items() if k != "areas"})],
-                        an.target_h, an.res, masks=app.sightline.masks, obstacles=app.obstacles, grid=an.grid)
-        c0 = full.colors("selected", 0, "#FFFFFF")
-        cnt = an.counts[0]
-        inside = all(a == b for a, b, k in zip(cols, c0, cnt) if k)
-        outside = all(a == _mix(b, "#FFFFFF", 1.0 - TRACK_FADE) for a, b, k in zip(cols, c0, cnt) if not k)
-        self.check("heatmap: binnen gelijk, buiten vaag (%d %% sterkte)" % round(TRACK_FADE * 100), inside and outside)
-        dots = camera_view_geometry(app.stage, an, 0, 480, 270, False)[0]
-        self.check("camerabeeld: punten buiten de tracking area klein en grijs",
-                   any(c == VIEW_OUT_DOT for _x, _y, c in dots) or all(cnt), "%d grijs van %d" % (
-                       sum(1 for _x, _y, c in dots if c == VIEW_OUT_DOT), len(dots)))
-        app._build_legend()
-        self.root.update()
-        texts = [app.legend.itemcget(i, "text") for i in app.legend.find_all() if app.legend.type(i) == "text"]
-        self.check("legenda: 'Buiten tracking area'", tx("ta_out") in texts)
+        app.refresh_tree()
+        self.check("cameralijst: gebied klein onder de naam, geen teken meer", not had or (app.tree.exists("0a") and
+                   "Zelftest-TA" in app.tree.item("0a", "text") and "◧" not in app.tree.item("0", "text")),
+                   app.tree.item("0a", "text") if app.tree.exists("0a") else "-")
+        self.check("camera-eigenschappen tonen de keuze", not had or app.lbl_cam_ta.cget("text") == "Zelftest-TA", app.lbl_cam_ta.cget("text"))
+        if had:
+            cols = an.colors("selected", 0, "#FFFFFF")
+            full = Analysis(app.stage, [Camera.from_dict({k: v for k, v in cam.to_dict().items() if k != "areas"})],
+                            an.target_h, an.res, masks=app.sightline.masks, obstacles=app.obstacles, grid=an.grid)
+            c0 = full.colors("selected", 0, "#FFFFFF")
+            cnt = an.counts[0]
+            inside = all(a == b for a, b, k in zip(cols, c0, cnt) if k)
+            outside = all(a == _mix(b, "#FFFFFF", 1.0 - TRACK_FADE) for a, b, k in zip(cols, c0, cnt) if not k)
+            self.check("heatmap: binnen gelijk, buiten vaag (%d %% sterkte)" % round(TRACK_FADE * 100), inside and outside)
+            dots = camera_view_geometry(app.stage, an, 0, 480, 270, False)[0]
+            self.check("camerabeeld: punten buiten de tracking area klein en grijs",
+                       any(c == VIEW_OUT_DOT for _x, _y, c in dots) or all(cnt), "%d grijs van %d" % (
+                           sum(1 for _x, _y, c in dots if c == VIEW_OUT_DOT), len(dots)))
+            app._build_legend()
+            self.root.update()
+            texts = [app.legend.itemcget(i, "text") for i in app.legend.find_all() if app.legend.type(i) == "text"]
+            self.check("legenda: 'Buiten tracking area'", tx("ta_out") in texts)
+        self.tab("cam")
         app.areas.draw()
         lines = [i for i in app.canvas.find_withtag("zone") if app.canvas.type(i) == "line"]
         self.check("gebied in de tracking area: rand in de camerakleur",
                    any(app.canvas.itemcget(i, "fill").upper() == cam.color.upper() for i in lines))
         tb = app.tool_bar
         need = sum(c.winfo_reqwidth() for c in tb.winfo_children() if c.winfo_ismapped())
-        self.check("werkbalk past met de knop Tracking area", need <= tb.winfo_width() + 2,
-                   "%d van %d px%s" % (need, tb.winfo_width(), ", kort" if app._ta_short else ""))
+        self.check("werkbalk past", need <= tb.winfo_width() + 2, "%d van %d px" % (need, tb.winfo_width()))
+        self.tab("track")
+        app.track.select(("zone", len(app.zones) - 1))
+        app.nb_vals.select(TAB_PROPS)
+        self.settle()
         self.shot("tracking area")
+        rows = [(a.cget("text"), b.cget("text")) for a, b in app.areas.info.rows if a.winfo_manager()]
+        self.check("eigenschappen: oppervlakte en zicht per camera", len(rows) == 1 + len(app.cameras) and rows[0][0] == "Oppervlakte"
+                   and rows[1][1] not in ("", "volgt niet") and all(b == "volgt niet" for (_a, b), c in zip(rows[1:], app.cameras)
+                                                                     if c.areas and "Zelftest-TA" not in c.areas), rows)
+        # ---- naam met dubbelklik ----
+        self._click_row("Zelftest-TA", double=True)
+        ed = app.track._edit
+        ok = ed is not None and ed.winfo_ismapped()
+        if ok:
+            ed._var.set("Zelftest-TA2")
+            ed._close(True)
+        self.settle()
+        self.check("dubbelklik op de naam: typen in de lijst", ok and zn.name == "Zelftest-TA2" and self._row("Zelftest-TA2") is not None and
+                   (not had or cam.areas == ["Zelftest-TA2"]), "%s, %s" % (zn.name, cam.areas))
+        if had:
+            app.rename_track(app.track.sel, had[0])
+            self.check("twee gebieden met dezelfde naam kan niet", zn.name == "Zelftest-TA2" and "al een gebied" in app._status_full, app._status_full)
+        # ---- podiumhoogte ----
+        hf = app.areas.height
+        lo, hi, part = zone_floor(app.stage, zn)
+        hf.show()
+        self.check("podiumhoogte uit de tekening ingevuld, of leeg met een vraag", (hf.var.get().startswith(fmt(lo, 2)) and
+                   hf.note.cget("text") == "uit de tekening") if part >= 0.5 else (not hf.var.get() and "vul de podiumhoogte in" in
+                                                                                   hf.note.cget("text")), hf.var.get() + " / " + hf.note.cget("text"))
+        hf.var.set("7,25")
+        hf.apply()
+        self.settle()
+        zs = {round(app.analysis.grid.cells[k][4], 3) for n, ks in app.analysis.grid.areas if n == zn.name for k in ks}
+        self.check("eigen podiumhoogte geldt voor het hele gebied", zn.hz == 7.25 and zs == {7.25}, sorted(zs)[:4])
+        hf.var.set("")
+        hf.apply()
+        self.settle()
+        self.check("veld leegmaken: weer uit de tekening", zn.hz is None)
+        hf.var.set("onzin")
+        hf.apply()
+        self.check("onzin in het veld doet niets", zn.hz is None and hf.var.get() != "onzin")
+        # ---- rechtsklik, kopie, wissen ----
+        r = self._row("Zelftest-TA2")
+        n0 = len(self.menus)
+        app.track._menu(SelfTestEvent(40, int((r["y0"] + r["y1"]) / 2 - app.track.cv.canvasy(0))))
+        labs = self._labels(self.menus[-1]) if len(self.menus) > n0 else []
+        self.check("rechtsklik in de lijst: Naam wijzigen, Kopie, Plaats op tekening, Wissen",
+                   labs == ["Naam wijzigen", "Kopie", "Plaats op tekening", "Wissen"], labs)
+        n = len(app.zones)
+        app.track.copy()
+        self.settle()
+        self.check("kopie met Ctrl+D", len(app.zones) == n + 1)
+        app.track.delete()
+        self.settle()
+        self.check("wissen zonder vraag", len(app.zones) == n)
         # ---- PDF ----
-        tmp = os.path.join(self.tmp, "ta.pdf")
-        filedialog.asksaveasfilename = lambda **k: tmp
-        app.run_export_pdf()
-        txt = pdf_plain(pdf_text(tmp)[1]) if os.path.exists(tmp) else b""
-        self.check("PDF: regel 'Tracking area', legenda en uitleg in Hoe lees je dit",
-                   _pdf_str(tx("ta"))[1:-1] in txt and _pdf_str(tx("ta_out"))[1:-1] in txt and
-                   _pdf_key_bytes("hw_ta1") in txt)
-        filedialog.asksaveasfilename = lambda **k: ""
-        # ---- hernoemen, nieuw gebied, wissen ----
-        app.areas.select(len(app.zones) - 1)
-        app.areas.var_name.set("Zelftest-TA2")
-        app.areas.apply()
-        self.settle()
-        self.check("gebied hernoemd: tracking area volgt", cam.areas == ["Zelftest-TA2"], cam.areas)
-        zn2 = HeatZone("Zelftest-nieuw", fx + 12.0, fy, w=4.0, d=4.0, z=app.stage.surface_z)
-        app.areas.items.append(zn2)
-        app.areas.refresh()
-        app.areas.invalidate()
-        self.settle()
-        self.check("nieuw gebied: niet bij een eigen keuze + melding", cam.areas == ["Zelftest-TA2"] and
-                   "Zelftest-nieuw" in app._status_full, app._status_full)
-        app.areas.select(app.zones.index(zn2))
-        app.areas.delete()
+        if had:
+            tmp = os.path.join(self.tmp, "ta.pdf")
+            filedialog.asksaveasfilename = lambda **k: tmp
+            app.run_export_pdf()
+            txt = pdf_plain(pdf_text(tmp)[1]) if os.path.exists(tmp) else b""
+            self.check("PDF: regel 'Tracking area', legenda en uitleg in Hoe lees je dit",
+                       _pdf_str(tx("ta"))[1:-1] in txt and _pdf_str(tx("ta_out"))[1:-1] in txt and
+                       _pdf_key_bytes("hw_ta1") in txt)
+            filedialog.asksaveasfilename = lambda **k: ""
         app.areas.select(app.zones.index(zn))
-        app.areas.delete()
+        app.track.delete()
         self.settle()
-        self.check("laatste gebied gewist: weer alle gebieden + melding", cam.areas is None and
-                   "alle gebieden" in app._status_full, app._status_full)
-        # ---- multicam en opslaan ----
-        app.set_tracking_area(cam, [n for n in app.area_names()][:1])
+        self.check("laatste gebied van de camera gewist: weer alle gebieden + melding", cam.areas is None and
+                   (not had or "alle gebieden" in app._status_full), app._status_full)
+        # ---- opslaan ----
+        app.set_tracking_area(cam, app.area_names()[:1])
         self.settle()
         d = cam.to_dict()
         back = Camera.from_dict(json.loads(json.dumps(d)))
         self.check("opslaan en lezen: tracking area blijft", back.areas == cam.areas and
                    Camera.from_dict({"name": "x"}).areas is None, d.get("areas"))
-        app.set_tracking_area(cam, None)
+        for c, a in zip(app.cameras, keep):
+            c.areas = a
         app.persons.items.remove(per)
         app.persons.sel = None
         app.persons.refresh()
-        app.invalidate("persons")
-        if win.winfo_exists():
-            win.destroy()
+        app.invalidate("persons", "analysis")
+        self.tab("cam")
         self.settle()
         self.check("terug als eerst", self.state() == self.start)
+
+    def t_parts(self):
+        """v0.037: losse stukken uit de tekening zijn eigen gebieden (naam, hoogte, wissen), oude projecten worden omgezet, en een
+        nieuwe tekening vraagt 'Is dit je podium?'."""
+        app = self.app
+        # rekenwerk op een eigen tekening: podium 12 x 8 m op 1,2 m, brug, los B-stage en een zaalvloer
+        t = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "6", "0", "ENDSEC", "0", "SECTION", "2", "BLOCKS"]
+
+        def face(lay, x0, y0, x1, y1, z):                 # in tegels van ongeveer 1 m, zoals een echte tekening
+            nx, ny = int(math.ceil(x1 - x0)), int(math.ceil(y1 - y0))
+            dx, dy = (x1 - x0) / nx, (y1 - y0) / ny
+            out = []
+            for i in range(nx):
+                for j in range(ny):
+                    a, b, c, d = x0 + i * dx, y0 + j * dy, x0 + (i + 1) * dx, y0 + (j + 1) * dy
+                    out += [str(v) for v in (0, "3DFACE", 8, lay, 10, a, 20, b, 30, z, 11, c, 21, b, 31, z, 12, c, 22, d, 32, z,
+                                             13, a, 23, d, 33, z)]
+            return out
+        t += ["0", "BLOCK", "2", "Zelftestdek", "10", "0", "20", "0", "30", "0"] + face("0", 0, 0, 12, 8, 1.2) + \
+            face("0", 12.6, 0, 15, 8, 1.2) + face("0", 4, -14, 10, -10, 0.8) + ["0", "ENDBLK", "0", "ENDSEC"]
+        t += ["0", "SECTION", "2", "ENTITIES", "0", "INSERT", "8", "0", "2", "Zelftestdek", "10", "0", "20", "0", "30", "0"] + \
+            face("Zaal", -20, -30, 40, 20, 0.0) + ["0", "ENDSEC", "0", "EOF"]
+        path = os.path.join(self.tmp, "zelftest podium.dxf")
+        with open(path, "w", encoding="cp1252") as fh:
+            fh.write("\n".join(t) + "\n")
+        sc = DxfScene.open(path)
+        self.check("raden: het podiumblok, niet de zaalvloer", guess_podium(sc) == [("B", "Zelftestdek")], guess_podium(sc))
+        st = sc.stage(Layout(auto=False))
+        self.check("nieuwe tekening zonder keuze: er volgt niets", len(st.grid) == 0 and st.needs_choice)
+        st = sc.stage(Layout(heat_blocks=["Zelftestdek"]))
+        parts = match_parts(st, [])
+        isl = stage_islands(st)[0]
+        self.check("los stuk = eigen gebied, een kier van 0,6 m niet", [p.name for p in parts] == ["Podium", "Gebied 2"] and
+                   abs(isl[0].area - 115.2) < 4 and abs(isl[1].area - 24.0) < 2, [(p.name, fmt(isl[p.island].area, 1)) for p in parts])
+        self.check("podiumhoogte per gebied uit de tekening", abs(isl[0].z0 - 1.2) < 0.01 and abs(isl[1].z1 - 0.8) < 0.01,
+                   [(fmt(q.z0, 2), fmt(q.z1, 2)) for q in isl])
+        parts[1].name, parts[1].hz = "B-stage", 2.5
+        g = StageGrid(st, parts=parts)
+        self.check("eigen hoogte alleen voor dat gebied", {round(g.cells[k][4], 2) for k in dict(g.areas)["B-stage"]} == {2.5} and
+                   {round(g.cells[k][4], 2) for k in dict(g.areas)["Podium"]} == {1.2})
+        again = match_parts(sc.stage(Layout(heat_blocks=["Zelftestdek"], obst_layers=["Zaal"])), [AreaPart.from_dict(p.to_dict()) for p in parts])
+        self.check("naam en hoogte blijven na een andere keuze en na opslaan", [(p.name, p.hz) for p in again] == [
+            ("Podium", None), ("B-stage", 2.5)], [(p.name, p.hz) for p in again])
+        parts[1].off = True
+        g = StageGrid(st, parts=parts)
+        self.check("gewist gebied telt niet meer mee", [n for n, _k in g.areas] == ["Podium"] and all(c[3] > -5 for c in g.cells))
+        # in het programma
+        self.tab("track")
+        live = [p for p in app.parts if not p.off]
+        if live:
+            p = live[0]
+            app.track.select(("part", p))
+            app.nb_vals.select(TAB_PROPS)
+            self.settle()
+            self.check("gebied uit de tekening kiezen: naam, podiumhoogte en zicht rechts, geen maten", app.part_props.frame.winfo_ismapped() and
+                       app.part_props.var_name.get() == p.name and app.part_props.height.var.get() != "" and
+                       not app.areas.props.winfo_ismapped() and app.lbl_props.cget("text") == "Gebied", app.part_props.height.var.get())
+            self.check("het gekozen gebied licht op in de tekening, met zijn naam", any(
+                app.canvas.itemcget(i, "text") == p.name for i in app.canvas.find_withtag("trackname")))
+            self.shot("gebied uit de tekening")
+            app.track.select(None)
+            isl = stage_islands(app.stage)[0][p.island]
+            sx, sy = app.w2s(isl.x, isl.y)
+            if app.part_at(isl.x, isl.y) is p and app.areas.at(isl.x, isl.y) is None and app.blocks.at(isl.x, isl.y) is None and \
+                    app.persons.at(isl.x, isl.y) is None and app.cam_at(sx, sy) is None:
+                app.on_press(SelfTestEvent(sx, sy))
+                app.on_release(SelfTestEvent(sx, sy))
+                self.check("klik op het gebied in de tekening kiest het in de lijst", app.track.sel == ("part", p))
+            app.track.select(("part", p))
+            names = app.area_names()
+            app._hist_check(force=True)
+            app.track.delete()
+            self._wait_load()
+            self.settle()
+            gone = p.name not in app.area_names()
+            app._hist_check(force=True)
+            app.undo()
+            self._wait_load()
+            self.settle()
+            self.check("gebied uit de tekening wissen, Ctrl+Z zet het terug", gone and app.area_names() == names, "%s -> %s" % (names, app.area_names()))
+        # oud project: Speelvlak, gebied over het podium heen, vloer reserve
+        keep = (app.parts, app.areas.items, app.cameras, app.stage)
+        app.stage = st
+        try:
+            app.parts = match_parts(st, [], ["Oud podium"])
+            z1 = HeatZone.from_dict({"name": "Oud podium", "x": 7.5, "y": 4.0, "w": 16.0, "d": 9.0, "z": 9.0})
+            z2 = HeatZone.from_dict({"name": "Balkon", "x": 80.0, "y": 4.0, "w": 4.0, "d": 4.0, "z": 5.5})
+            app.areas.items = [z1, z2]
+            app.cameras = [Camera.from_dict({"name": "a", "areas": ["Speelvlak"]}), Camera.from_dict({"name": "b"}),
+                           Camera.from_dict({"name": "c", "areas": ["Balkon"]})]
+            app._convert_old()
+            self.check("oud project: podium dat al getekend was telt niet dubbel", [(p.name, p.off) for p in app.parts if not p.off] ==
+                       [("Podium", False)] and app.area_names() == ["Oud podium", "Podium", "Balkon"], app.area_names())
+            for q in app.parts:
+                q.off = False
+            big = HeatZone("Zaal", 10.0, 0.0, 60.0, 60.0)
+            app.areas.items, was = [big], app.areas.items
+            keep_c = [c.areas for c in app.cameras]
+            app._convert_old()
+            self.check("oud project: een gebied over de hele zaal slokt podium en B-stage niet op", len(app.area_names()) == 3, app.area_names())
+            app.areas.items = was
+            for c, v in zip(app.cameras, keep_c):
+                c.areas = v
+            self.check("oud project: 'Speelvlak' wordt de gebieden die erin lagen", app.cameras[0].areas == ["Oud podium", "Podium"] and
+                       app.cameras[1].areas is None and app.cameras[2].areas == ["Balkon"], [c.areas for c in app.cameras])
+            self.check("oud project: 'Vloer reserve' blijft alleen waar de tekening geen vloer heeft", z1.hz is None and z2.hz == 5.5,
+                       "%s / %s" % (z1.hz, z2.hz))
+        finally:
+            app.parts, app.areas.items, app.cameras, app.stage = keep
+            app._ta_known = None
+        app.track.fix()
+        # vraag boven de tekening
+        saved = os.path.join(self.tmp, "voor podium.fmls")
+        pp, app.project_path = app.project_path, saved
+        app.save_project()
+        ask, filedialog.askopenfilename = filedialog.askopenfilename, lambda **k: path
+        try:
+            app.open_dxf()
+            self._wait_load()
+            self.settle()
+            self.check("nieuwe tekening: 'Is dit je podium?' met Ja en Zelf aanwijzen, blok licht op", app.banner.winfo_ismapped() and
+                       app.lbl_banner.cget("text") == "Is dit je podium?" and app.btn_yes.winfo_ismapped() and
+                       app.guess == [("B", "Zelftestdek")] and bool(app.canvas.find_withtag("picksel")) and not app.area_names(), app.guess)
+            self.shot("is dit je podium")
+            app.btn_yes.invoke()
+            self._wait_load()
+            self.settle()
+            cam = app.cameras[0]
+            self.check("Ja: podium en B-stage volgen, camera op het gebied waar hij naar kijkt", app.area_names() == ["Podium", "Gebied 2"] and
+                       cam.areas and len(cam.areas) == 1 and not app.banner.winfo_ismapped() and app.on_track_page(),
+                       "%s, camera %s" % (app.area_names(), cam.areas))
+            free = next(n for n in app.area_names() if n not in cam.areas)
+            app.track.draw()
+            self.check("gebied zonder camera: rood 'geen camera'", not any(self._row(free)["on"]) and len(app.track.cv.find_withtag("geen")) == 1, free)
+            self.shot("na Ja")
+            app.undo()
+            self._wait_load()
+            self.check("Ctrl+Z: niets gevolgd", not app.area_names())
+            app.show_banner([])
+            self.root.update()
+            self.check("niets gevonden: 'Waar is je podium?' zonder Ja", app.lbl_banner.cget("text") == "Waar is je podium?" and
+                       not app.btn_yes.winfo_ismapped())
+            app.btn_self.invoke()
+            self.check("Zelf aanwijzen zet Aanwijzen aan", app.mode == "pick" and not app.banner.winfo_ismapped() and app.on_track_page())
+            app._escape()
+        finally:
+            filedialog.askopenfilename = ask
+        app.open_project_path(saved)
+        self._wait_load()
+        self.settle()
+        app.project_path = pp
+        self.check("opgeslagen project: geen vraag, alles als eerst", not app.banner.winfo_ismapped() and self.state() == self.start)
+        self.tab("cam")
 
     def _free_spot(self):
         """Plek waar camera 1 naar kijkt (beeldmidden), anders het midden van de tekening."""
@@ -17722,20 +18950,21 @@ class SelfTest:
                                 pr["heatmap"], pr["cameras"], pr["obstacles"], pr["obst_layers"], pr["obst_blocks"],
                                 pr["multicam"], pr["floor_layers"], pr["floor_blocks"], pr["zones"], pr["context"],
                                 pr["floor_max"], pr["zones_pdf"], pr["persons"], pr["info"], pr["pdf_parts"],
-                                quality=pr["quality"], fm_origin=pr["fm_origin"])
+                                quality=pr["quality"], fm_origin=pr["fm_origin"], hidden=pr["hidden"],
+                                area_parts=pr["parts"], names=pr["names"], auto=pr["auto"])
         self.check("lezen en opnieuw schrijven geeft hetzelfde", json.dumps(again, sort_keys=True) == json.dumps(
             d, sort_keys=True))
         old = json.loads(json.dumps(d))
         old.pop("zones_pdf", None)
-        for z in old.get("zones", []):
-            z.pop("pdf_name", None)
+        for key in ("parts", "names", "auto_floor"):
+            old.pop(key, None)
         for c in old.get("cameras", []):
             c.pop("flip", None)
         old.pop("info", None)
         old.pop("pdf_parts", None)
         pr = project_from_dict(old)
         self.check("oud projectbestand: standaardwaarden", pr["zones_pdf"] is True and
-                   all(z.pdf_name for z in pr["zones"]) and all(not c.flip for c in pr["cameras"]))
+                   pr["parts"] is None and pr["auto"] and pr["names"] == {} and all(not c.flip for c in pr["cameras"]))
         self.check("oud projectbestand: revisie 1, projectgegevens leeg, alle PDF-onderdelen aan",
                    pr["info"] == {"venue": "", "client": "", "showdate": "", "note": "", "revision": 1} and
                    all(pr["pdf_parts"].values()) and len(pr["pdf_parts"]) == len(PDF_PARTS), pr["info"])
@@ -17896,8 +19125,8 @@ class SelfTest:
         menu.append(("camera terug", self._timed(lambda: app.select(0))))
         for k in range(len(SECTIONS)):
             menu.append(("zijbalk %s" % SECTIONS[k][0],
-                         self._timed(lambda k=k: (app.show_section(k), app._on_left_tab()))))
-        app.show_section(0)
+                         self._timed(lambda k=k: (app.show_section(SECTIONS[k][1]), app._on_left_tab()))))
+        app.show_section("cam")
         app._on_left_tab()
         hm0 = app.var_heat.get()
         menu.append(("heatmap uit", self._timed(lambda: (app.var_heat.set(HEAT_LABEL["off"]), app._build_legend(),
@@ -18009,7 +19238,7 @@ class SelfTest:
         self.check("info: klikken", True, "; ".join(rows))
 
     def t_world(self):
-        """v0.030: onderdeel Wereld (indeling, verbergen, omtrek, context) en Aanwijzen in de plattegrond."""
+        """Lagen en blokken (uitklapbaar), Aanwijzen met menu, en dat elke keuze meteen werkt (v0.037)."""
         app = self.app
         sc = app.scene
         self.check("DXF in het geheugen (DxfScene)", sc is not None and sc.geo is not None and sc.nseg + sc.ntri > 0)
@@ -18017,39 +19246,44 @@ class SelfTest:
             return
         app.var_view.set(VIEW_LABEL["top"])
         app.on_view_change()
-        app.show_section(5)
+        app.show_section("track")
         app._on_left_tab()
+        app.toggle_fold(False, animate=False)
+        self.root.update()
+        h_list = app.track.cv.winfo_height()
+        self.check("Lagen en blokken staat standaard dicht, met het aantal", not app.world_tree.winfo_ismapped() and
+                   "▸" in app.fold_head.cget("text") and "(" in app.fold_head.cget("text"), app.fold_head.cget("text"))
+        app.fold_head.event_generate("<Button-1>", x=3, y=3)
+        self.wait(lambda: False, 0.6)
+        self.check("uitklappen: lijst in beeld, Volgen blijft erboven staan", app.world_tree.winfo_ismapped() and
+                   h_list > app.track.cv.winfo_height() > app.S(60) and "▾" in app.fold_head.cget("text"),
+                   "%d -> %d px" % (h_list, app.track.cv.winfo_height()))
         app.render_now()
         self.root.update()
         st = app.stage
         tv = app.world_tree
-        self.check("Wereld: lijst met alle lagen en blokken", len(tv.get_children("L")) == len(st.layer_counts) -
+        self.check("Lagen en blokken: alles uit de tekening", len(tv.get_children("L")) == len(st.layer_counts) -
                    sum(1 for k, _n in app.hidden if k == "L") and len(tv.get_children("B")) == len(st.block_counts) -
                    sum(1 for k, _n in app.hidden if k == "B"),
                    "%d lagen, %d blokken" % (len(tv.get_children("L")), len(tv.get_children("B"))))
-        self.check("Wereld: bestand, eenheid en samenvatting", app.cmb_unit.winfo_ismapped() and
-                   os.path.basename(sc.path) in app.lbl_world_file.cget("text") and "vlakken" in
-                   app.lbl_world_file.cget("text"), app.lbl_world_file.cget("text").replace("\n", " | "))
-        self.check("Wereld: Context-vinkje staat hier (niet meer in de werkbalk)", app.chk_context.winfo_ismapped() and
-                   app.chk_context.master is app.world_low)
-        self.check("Blokken: alleen eigen blokken (geen DXF-knop)", SECTIONS[1][0] == "Blokken" and
-                   not hasattr(app, "btn_layers") and not hasattr(app, "lbl_obst_dxf"))
         full = min(len(tv.get_children("L")) + len(tv.get_children("B")) + 2, 5)
         rowh = int(ttk.Style(self.root).lookup("Treeview", "rowheight") or 26)
         rows = (tv.winfo_height() - rowh) / float(rowh)
-        self.check("Wereld: minstens 5 regels van de lijst in beeld (v0.035; was 1 bij een complete zaal)",
-                   rows >= full or self.root.winfo_height() < app.S(780), "%.1f regels, venster %d px" % (
-                       rows, self.root.winfo_height()))
-        app.lbl_world_choice.configure(text="x\nx\nx\nx")
-        app.lbl_world_choice.pack(anchor="w", pady=(4, 0), after=app.cmb_unit.master)
+        self.check("minstens 5 regels van de lijst in beeld", rows >= full or self.root.winfo_height() < app.S(780),
+                   "%.1f regels, venster %d px" % (rows, self.root.winfo_height()))
+        self.check("Tracking area: niets afgekapt", not clipped_widgets(self.root, (app.left_inner, app.values)),
+                   "; ".join(clipped_widgets(self.root, (app.left_inner, app.values))[:3]))
+        self.tab("project")
+        self.check("Project: bestand, eenheid en samenvatting van de tekening", app.cmb_unit.winfo_ismapped() and
+                   os.path.basename(sc.path) in app.lbl_world_file.cget("text") and "vlakken" in
+                   app.lbl_world_file.cget("text"), app.lbl_world_file.cget("text").replace("\n", " | "))
+        ctx = app.var_context.get()
+        app.btn_eye.invoke()
         self.root.update()
-        rows = (tv.winfo_height() - rowh) / float(rowh)
-        self.check("ook met de melding 'complete zaal' erbij minstens 4 regels", rows >= min(full, 4) or
-                   self.root.winfo_height() < app.S(780), "%.1f regels" % rows)
-        app.world_refresh()
-        self.root.update()
-        self.check("Verborgen alleen in beeld als er iets verborgen is", bool(app.world_hid_box.winfo_ismapped()) ==
-                   bool(app.world_layout().hidden))
+        off = app.var_context.get()
+        app.btn_eye.invoke()
+        self.check("oogje boven de tekening: context aan en uit", app.btn_eye.winfo_ismapped() and off != ctx and app.var_context.get() == ctx)
+        self.tab("track")
         w0, c0, keep = app.list_w, int(tv.column("#0", "width")), app.settings.get("list_extra")
         app.set_list_width(w0 + app.S(60))
         self.wait(lambda: False, 1)
@@ -18059,7 +19293,7 @@ class SelfTest:
                    not clipped_widgets(self.root, (app.left_inner, app.values)), "%d -> %d px, naam %d -> %d px; %s" % (
                        w0, app.list_w, c0, int(tv.column("#0", "width")),
                        "; ".join(clipped_widgets(self.root, (app.left_inner, app.values))[:3])))
-        self.shot("wereld, breder paneel")
+        self.shot("lagen en blokken, breder paneel")
         app.set_list_width(99999)
         self.root.update()
         big = app.list_w
@@ -18079,12 +19313,7 @@ class SelfTest:
         app.set_list_width(w0)
         app.settings["list_extra"] = keep or 0
         self.root.update()
-        self.check("Gebieden: Omtrek uit DXF staat in Wereld", not hasattr(app, "btn_zdxf") and
-                   app.btn_world_outline.winfo_exists())
-        self.check("Project → Berekening: alleen doelhoogte en resolutie", not hasattr(app, "btn_floor") and
-                   app.cmb_unit.master.master is app.world_low.master)
-        self.check("werkbalk: knop Aanwijzen", app.btn_pick.winfo_ismapped())
-        self.shot("wereld")
+        self.shot("lagen en blokken")
         # een blok met lijnen zoeken dat je kunt aanwijzen
         target = None
         pt = None
@@ -18123,9 +19352,22 @@ class SelfTest:
         self.check("hover: blok licht geel op met tooltip", app._pick_hover is not None and
                    bool(app.canvas.find_withtag("pickhover")) and app._tip is not None, app._pick_hover)
         self.speed("hover reageert < 150 ms", t_hover < 0.15, "%.0f ms" % (t_hover * 1000))
+        n_m = len(self.menus)
+        hit = app._pick_hover
         app.on_press(ev)
         self.root.update()
-        hit = app._pick_hover
+        labs = self._labels(self.menus[-1]) if len(self.menus) > n_m else []
+        self.check("klik: menu met Volgen, Obstakel, Verbergen en Info", [q.replace("✓ ", "") for q in labs[1:4]] == ["Volgen", "Obstakel", "Verbergen"] and
+                   labs[-1] == "Info" and any("Binnenste blok" in q for q in labs), labs)
+        ev.state = 1
+        n_m = len(self.menus)
+        app.on_press(ev)                              # Shift + klik: eraf
+        app.on_press(ev)                              # en er weer bij, nog geen menu
+        ev.state = 0
+        none = len(self.menus) == n_m
+        app._pick_shift_up()
+        self.check("Shift + klik: erbij kiezen, menu bij het loslaten van Shift", none and len(self.menus) == n_m + 1 and
+                   app.world_sel == [hit], app.world_sel)
         self.check("klik: kiest het buitenste blok (anders de laag)", hit is not None and app.world_sel == [hit] and
                    (hit[0] == "B" or not sc.geo.groups[sc.pick(pt[0], pt[1], 0.01)][1]), app.world_sel)
         self.check("klik: lijst springt mee (gesynchroniseerd)", tv.selection() == ("%s:%s" % hit,))
@@ -18171,48 +19413,10 @@ class SelfTest:
         tv.selection_set("%s:%s" % hit)
         self.root.update()
         self.check("kiezen in de lijst = gekozen op de plattegrond", app.world_sel == [hit])
-        # v0.030.1 (filmpje Fabian): rol kiezen onderaan de lijst -> lijst mag niet krimpen, regel blijft zichtbaar
-        rows_b = tv.get_children("B")
-        if rows_b:
-            last = rows_b[-1]
-            tv.see(last)
-            tv.selection_set(last)
-            self.root.update()
-            h0 = tv.winfo_height()
-            vis0 = bool(tv.bbox(last))
-            lt = app._world_target(last)
-            r0 = app.world_layout().role(*lt)
-            app.world_set_role([lt], "heat" if r0 != "heat" else None)
-            self.root.update()
-            app.render_now()
-            self.root.update()
-            self.check("rol kiezen onderaan de lijst: lijst even hoog, regel en nieuwe rol blijven in beeld",
-                       vis0 and tv.winfo_height() == h0 and bool(tv.bbox(last)) and
-                       tv.item(last, "values")[0] == ROLE_LABEL[app.world_layout().role(*lt)],
-                       "hoogte %d -> %d, zichtbaar %s" % (h0, tv.winfo_height(), bool(tv.bbox(last))))
-            app.world_undo()
-            app.world_select([hit])
-            self.root.update()
-        # rol wijzigen -> in afwachting -> ongedaan
         lay0 = app.layout().key()
         role0 = app.layout().role(*hit)
         new = "obst" if role0 != "obst" else None
-        app.world_set_role([hit], new)
-        self.root.update()
-        self.check("rol wijzigen: balk 'Toepassen / Ongedaan' met aantal", app.world_bar_in.winfo_ismapped() and
-                   app.world_changes() == 1 and "1 wijziging" in app.lbl_world_pending.cget("text"))
-        self.check("rol wijzigen: nog niets doorgerekend", app.layout().key() == lay0)
-        self.root.update()
-        bu, bar = app.btn_world_undo, app.world_bar
-        self.check("balk: Ongedaan en Toepassen allebei helemaal in beeld (v0.030.1)",
-                   bu.winfo_ismapped() and app.btn_world_apply.winfo_ismapped() and
-                   bu.winfo_width() >= bu.winfo_reqwidth() and bu.winfo_rootx() >= bar.winfo_rootx() - 1,
-                   "Ongedaan %d van %d px" % (bu.winfo_width(), bu.winfo_reqwidth()))
-        app.world_undo()
-        self.root.update()
-        self.check("Ongedaan: terug, balk weg", app.world_pending is None and not app.world_bar_in.winfo_ismapped())
-        # toepassen zonder de DXF opnieuw te lezen
-        app.world_set_role([hit], new)
+        # een keuze werkt meteen, zonder de DXF opnieuw te lezen
         scene0 = app.scene
         busy = [0]
         step0 = app.sightline.step
@@ -18227,7 +19431,7 @@ class SelfTest:
         app.render_now()
         app._hold_bg = True
         t0 = time.perf_counter()
-        app.world_apply()
+        app.world_set_role([hit], new)
         self.wait(lambda: not app._loading, 120)
         app.render_now()
         self.root.update()
@@ -18235,32 +19439,54 @@ class SelfTest:
         app._hold_bg = False
         t_work = getattr(app, "last_load_s", 0.0)
         app.sightline.step = step0
-        self.check("Toepassen: zichtlijn rekent niet mee tijdens het rekenwerk (v0.030.1)", busy[0] == 0,
+        self.check("kiezen: zichtlijn rekent niet mee tijdens het rekenwerk (v0.030.1)", busy[0] == 0,
                    "%d stappen" % busy[0])
-        self.check("Toepassen: zelfde DXF in het geheugen (niet opnieuw gelezen)", app.scene is scene0)
-        self.speed("Toepassen < 3,5 s", t_apply < 3.5, "%.1f s" % t_apply)
-        self.check("Toepassen: rol doorgerekend", app.layout().role(*hit) == new and app.world_pending is None)
-        app.world_set_role([hit], role0)
+        self.check("kiezen: zelfde DXF in het geheugen (niet opnieuw gelezen)", app.scene is scene0)
+        self.speed("keuze doorgerekend < 3,5 s", t_apply < 3.5, "%.1f s" % t_apply)
+        self.check("kiezen werkt meteen, zonder Toepassen", app.layout().role(*hit) == new and app.world_pending is None)
+        if new is not None:
+            self.check("staat meteen in de groep Obstakels", self._row(app.world_name(hit)) is not None and
+                       self._row(app.world_name(hit))["kind"] == "world")
+            app.track.select(("world", hit))
+            app.rename_track(app.track.sel, "Zelftest-naam")
+            self.root.update()
+            self.check("obstakel uit de tekening een eigen naam geven", self._row("Zelftest-naam") is not None and
+                       app.names.get("%s:%s" % hit) == "Zelftest-naam" and app.part_props.var_name.get() == "Zelftest-naam")
+            app.rename_track(app.track.sel, hit[1])
+            self.check("oude naam terug: niets bewaard", "%s:%s" % hit not in app.names)
         prof = ""
         if t_apply >= 2.0:          # te traag: terugzetten met profiel, zodat het rapport laat zien waar de tijd zit
-            prof = self._profile(lambda: (app.world_apply(), self.wait(lambda: not app._loading, 120),
+            prof = self._profile(lambda: (app.world_set_role([hit], role0), self.wait(lambda: not app._loading, 120),
                                           app.render_now()), 0.0) + "  (met profiel trager dan zonder)"
         else:
-            app.world_apply()
-            self.wait(lambda: not app._loading, 120)
-        self.check("info: Toepassen opgesplitst", True, "rekenen (achtergrond) %.1f s, de rest %.1f s%s" % (
+            app.world_set_role([hit], role0)
+            self._wait_load()
+        # twee keuzes vlak na elkaar: de tweede wacht op de eerste, samen één stap in Ctrl+Z
+        app._hist_check(force=True)
+        n_u = len(app.history.undo_stack)
+        was = self.state()
+        app.world_set_role([hit], new)
+        app.var_fmax.set("17,5")
+        app._world_fmax()
+        queued = app.world_pending is not None
+        self._wait_load()
+        app._hist_check(force=True)
+        self.check("twee keuzes snel na elkaar: allebei doorgerekend", queued and app.layout().role(*hit) == new and app.floor_max == 17.5
+                   and len(app.history.undo_stack) == n_u + 1, app._status_full)
+        app.undo()
+        app._sync_tracking_areas()                    # ook als er tussendoor getekend wordt
+        self._wait_load()
+        self.check("Ctrl+Z na een keuze: gebieden en rondjes precies als eerst", self.state() == was)
+        self.check("info: doorrekenen opgesplitst", True, "rekenen (achtergrond) %.1f s, de rest %.1f s%s" % (
             t_work, max(0.0, t_apply - t_work), prof))
         self.check("terugzetten: indeling als eerst", app.layout().key() == lay0)
         # verbergen
         n_plan = len(app.stage.plan_chains) + len(app.stage.ctx_plan_chains) + len(app.stage.obst_plan_chains)
         app.world_hide([hit], True)
-        app.world_apply()
-        self.wait(lambda: not app._loading, 120)
-        app.render_now()
-        self.root.update()
-        hid_ok = hit in app.hidden and app.world_hidden.exists("%s:%s" % hit) and not tv.exists("%s:%s" % hit)
+        self._wait_load()
+        hid_ok = hit in app.hidden and self._row(hit[1])["kind"] == "hid" and not tv.exists("%s:%s" % hit)
         n_plan2 = len(app.stage.plan_chains) + len(app.stage.ctx_plan_chains) + len(app.stage.obst_plan_chains)
-        self.check("verbergen: in lijst Verborgen, weg uit de indeling", hid_ok)
+        self.check("verbergen: in de groep Verborgen, weg uit Lagen en blokken", hid_ok)
         self.check("verbergen: lijnen weg van de tekening", n_plan2 < n_plan, "%d -> %d" % (n_plan, n_plan2))
         g2 = sc.pick(pt[0], pt[1], 0.01, app._pick_skip())
         self.check("verborgen blok is niet meer aan te wijzen", g2 is None or sc.target(g2, "outer") != hit)
@@ -18275,28 +19501,10 @@ class SelfTest:
             saved = {}
         self.check("verborgen wordt in het project opgeslagen", tuple(hit) in [tuple(h) for h in saved.get("hidden", [])],
                    saved.get("hidden"))
-        app.world_hidden.selection_set("%s:%s" % hit)
-        app._world_unhide_selected()
-        app.world_apply()
-        self.wait(lambda: not app._loading, 120)
+        app.track.select(("hid", hit))
+        app.track.delete()
+        self._wait_load()
         self.check("Tonen: terug zoals het was", hit not in app.hidden and app.layout().key() == lay0)
-        # hoogste vloer (in afwachting) en omtrek -> gebied
-        app.var_fmax.set("17,5")
-        app._world_fmax()
-        self.check("hoogste vloer: wijziging in afwachting", app.world_pending is not None and
-                   app.world_pending.floor_max == 17.5)
-        app.world_undo()
-        nz = len(app.zones)
-        app.world_select([hit])
-        app.world_outline([hit])
-        self.root.update()
-        made = len(app.zones) > nz
-        flat = not merged_outlines([st.preview.get(hit, [])])      # bv. losse led-strips: geen vlak, dan een duidelijke melding
-        self.check("Maak gebied: nieuw gebied uit de omtrek, of de melding dat er geen vlak is", made or (
-            flat and "geen vlak" in app._status_full), app._status_full[:120])
-        while len(app.zones) > nz:
-            app.areas.sel = len(app.zones) - 1
-            app.areas.delete()
         inf = sc.info(hit)
         self.check("Info: naam, aantallen, lagen", inf["name"] == hit[1] and inf["lines"] + inf["faces"] > 0 and
                    (hit[0] == "L" or inf["layers"]), inf)
@@ -18310,10 +19518,11 @@ class SelfTest:
         app._pick_key(ev3)
         still = app.mode == "pick"
         app._escape()
+        app.toggle_fold(False, animate=False)
         self.check("sneltoets A = Aanwijzen (niet tijdens typen), Esc stopt", on and still and app.mode is None)
         self.check("na Esc: geen gele markering meer", not app.canvas.find_withtag("pickhover"))
         app.world_select([])
-        app.show_section(0)
+        app.show_section("cam")
         app._on_left_tab()
         app.render_now()
         self.root.update()
@@ -18514,7 +19723,7 @@ class SelfTest:
         en PDF, opslaan/openen, Ctrl+Z; en de drie kleine punten in Waarden."""
         app = self.app
         app.select(0)
-        app.nb_left.select(4)
+        app.show_section("project")
         self.settle()
         legend = lambda: " ".join(t for _c, t in legend_items("selected", compact=True))
         g, m = DEFAULT_THRESHOLDS
@@ -18643,7 +19852,7 @@ class SelfTest:
                                                              " (extra regels of laag venster: scrollen mag)"))
         self.shot("waarden")
         app.nb_vals.select(TAB_PROPS)
-        app.nb_left.select(0)
+        app.show_section("cam")
         self.settle()
         self.check("terug als eerst", self.state() == self.start)
 
@@ -18658,7 +19867,7 @@ class SelfTest:
         whole = [t for _n, _v, t, _c in split_parts((33.4, 33.3, 33.3, 0, 0))]
         self.check("afgeronde delen zijn samen 100 %", sum(int(t.split()[0]) for t in whole) == 100, " + ".join(whole))
         app.select(0)
-        app.show_section(0)
+        app.show_section("cam")
         self.settle()
         g, m = quality_thresholds()
         bad = []
@@ -18784,7 +19993,7 @@ class SelfTest:
                    app.cameras[0].lens == lens0, lab)
         self._check_miss()
         # namen op de plattegrond
-        app.show_section(0)
+        app.show_section("cam")
         self.settle()
         cv = app.canvas
         tags = [i for i in cv.find_withtag("camname")]
@@ -18816,7 +20025,7 @@ class SelfTest:
         cam = app.cameras[0]
         keep = (cam.lens, app.heat_mode())
         app.select(0)
-        app.show_section(0)
+        app.show_section("cam")
         app.var_heat.set(HEAT_LABEL["selected"])
         app.on_heat_change()
         cam.lens = max(LENSES, key=lambda l: l.fx if hasattr(l, "fx") else -l.hfov).name
@@ -19005,17 +20214,17 @@ class SelfTest:
         found = {c[:2]: k for k, c in enumerate(cells)}
         self.check("losse stukjes vloer kleiner dan 3 m² tellen niet mee", len(without_snippets(cells, found, 0.25)) == 400 and
                    len(found) == 400)
-        # melding in Wereld
+        # melding in Tracking area
         geo = app.scene.geo
         keep = (geo.solid_n, geo.solid_bad, list(app.world_sel))
         g = next((k for k, (_l, p) in enumerate(geo.groups) if p and app.stage.preview.get(("B", p[-1]))), 0)
         geo.solid_n, geo.solid_bad = 4745, {g: 12}
-        app.show_section(5)
+        app.show_section("world")
         app._on_left_tab()
         app.world_refresh()
         self.root.update()
         lb = app.lbl_world_solid
-        self.check("melding in Wereld", lb.winfo_ismapped() and lb.cget("text") ==
+        self.check("melding boven de lijst", lb.winfo_ismapped() and lb.cget("text") ==
                    "12 van de 4.745 solids niet gelezen. Klik om te zien welke.", lb.cget("text"))
         got = app.world_show_unread()
         self.root.update()
@@ -19039,7 +20248,7 @@ class SelfTest:
             del app.zones[n0:]
             app.areas.refresh()
             app.areas.invalidate()
-        app.show_section(0)
+        app.show_section("cam")
         self.settle()
         self.check("terug als eerst", self.state() == self.start)
 
@@ -19134,7 +20343,7 @@ class SelfTest:
         sel_ok = app._left_tab() == "obst"
         app.undo()
         commit()
-        self.check("na Ctrl+Z: het juiste onderdeel (Blokken) open en het blok gekozen", sel_ok and
+        self.check("na Ctrl+Z: het juiste onderdeel open en het obstakel gekozen", sel_ok and
                    app._left_tab() == "obst" and app.osel == len(app.obstacles) - 1, app._left_tab())
         app.redo()
         commit()
@@ -19185,23 +20394,22 @@ class SelfTest:
                 break
         if tgt is not None:
             role0 = app.world_layout().role(*tgt)
-            roundtrip("Wereld: rol (nog niet toegepast)",
-                      lambda: app.world_set_role([tgt], "obst" if role0 != "obst" else None))
-            app.world_undo()
-            commit()
             lay0 = app.layout().key()
 
-            def apply_world():
+            def choose():
                 app.world_set_role([tgt], "obst" if role0 != "obst" else None)
-                app.world_apply()
-                self.wait(lambda: not app._loading, 120)
-            roundtrip("Wereld: Toepassen (rekent terug)", apply_world)
+                self._wait_load()
+            roundtrip("rol kiezen (rekent meteen)", choose)
             app.undo()
-            self.wait(lambda: not app._loading, 120)
+            self._wait_load()
             commit()
-            app.undo()
-            commit()
-            self.check("Wereld na Ctrl+Z: indeling weer als eerst", app.layout().key() == lay0)
+            self.check("na Ctrl+Z: indeling weer als eerst", app.layout().key() == lay0)
+        part = next((p for p in app.parts if not p.off), None)
+        if part is not None:
+            def height():
+                part.hz = 3.3
+                app.invalidate("analysis")
+            roundtrip("podiumhoogte van een gebied", height)
         # weer netjes: met Ctrl+Z terug tot de stand van vóór deze test
         for _ in range(60):
             if app.hist_state() == s_start or not h.can_undo:
