@@ -58,7 +58,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.040"
+VERSION = "v0.040.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -135,17 +135,15 @@ TEXTS = {
     "no": ("nee", None),
     # --- legenda ---
     "lg_title": ("Legenda heatmap", None),
-    "lg_none": ("Geen bruikbare camera", None),
+    "lg_none": ("Geen camera", None),
     "lg_one": ("1 camera", None),
     "lg_two": ("2 camera's", None),
     "lg_three": ("3 of meer", None),
-    "lg_usable_short": ("(bruikbaar = ≥ %d px/m)", None),
     "lg_gap_short": ("Gat (gearceerd)", None),
     "lg_miss": ("Mist (gearceerd)", None),
     "miss": ("mist %s", None),
     "lg_pxm": ("(px/m; tussen haakjes: persoon 1,80 m in beeld)", None),
     "lg_gap": ("Gat: geen camera >= %d px/m (gearceerd)", None),
-    "lg_usable": ("Bruikbaar = zicht vrij en >= %d px/m", None),
     "lg_note1": ("Gemeten op %s boven het podium,", None),
     "lg_note2": ("beeldresolutie %s, px/m op horizontale resolutie.", None),
     "lg_note3": ("Persoon 1,80 m = px/m x 1,8 pixels hoog.", None),
@@ -191,8 +189,7 @@ TEXTS = {
     "hw_gap1": ("Plek waar geen enkele camera van de multicam-groep bruikbaar is (zicht vrij en >= %d px/m).", None),
     "hw_mc_h": ("Gedeeld en Overlap (multicam)", None),
     "hw_mc1": ("Gedeeld: per plek de beste camera van de groep.", None),
-    "hw_mc2": ("Overlap: hoeveel camera's een plek bruikbaar zien. Bij 2 of meer kan een andere camera overnemen. De strook met de maat is waar de volgspotter van scherm wisselt.",
-               None),
+    "hw_mc2": ("Overlap: hoeveel camera's een plek in beeld hebben. Of je target er groot genoeg is, zie je bij Gedeeld.", None),
     "hw_cam_h": ("Het camerabeeld lezen", None),
     "hw_cam1": ("Wat de camera ziet, met de echte lensvervorming uit het Follow-Me-lensprofiel.", None),
     "hw_cam2": ("Gekleurde punten zijn de heatmap op doelhoogte, donkere punten zijn geblokkeerd.", None),
@@ -209,7 +206,7 @@ TEXTS = {
     "hw_prj_target_v": ("%s boven het podium", None),
     "hw_prj_res": ("Beeldresolutie", None),
     "hw_prj_model": ("Camera", None),
-    "hw_prj_overlap": ("Overlapgrens multicam", None),
+    "hw_prj_overlap": ("Gat bij multicam onder", None),
     "hw_prj_grid": ("Rastermaat heatmap", None),
     # --- Follow-Me-instellingen ---
     "fm_title": ("Follow-Me-instellingen", None),
@@ -301,29 +298,14 @@ TEXTS = {
     "scale_m": ("%d m", None),
     # --- multicam ---
     "mc_title": ("Multicam", None),
-    "ho_ok": ("%s m overlap op de smalste plek (streven %s m)", None),
-    "ho_narrow": ("%s m overlap op de smalste plek, je streeft naar %s m", None),
-    "ho_none": ("Geen overlap: de beelden sluiten net op elkaar aan", None),
-    "ho_small_see": ("Beelden overlappen %s m, maar over %s m is je target te klein om te volgen", None),
-    "ho_small": ("Over %s m is je target te klein om te volgen", None),
-    "ho_out": ("Over %s m is je target niet in beeld", None),
-    "ho_blocked": ("Over %s m staat er iets voor je target", None),
-    "ho_busy": ("Overlap volgt zodra de zichtlijn klaar is", None),
-    "ho_far": ("Geen overgang: de gebieden liggen meer dan %s m uit elkaar", None),
-    "ho_pair": ("%s en %s: ", None),
-    "ho_short_ok": ("%s m overlap", None),
-    "ho_short_none": ("geen overlap", None),
-    "ho_short_klein": ("%s m te klein", None),
-    "ho_short_uit": ("%s m niet in beeld", None),
-    "ho_short_dicht": ("%s m iets ervoor", None),
     "mc_sub": ("%d samenwerkende camera's  •  gedeelde heatmap en overlap", None),
     "mc_shared": ("Gedeeld – beste camera per plek", None),
-    "mc_overlap": ("Overlap – aantal bruikbare camera's", None),
+    "mc_overlap": ("Overlap – hoeveel camera's zien de plek", None),
     "mc_group": ("Groep", None),
     "mc_xyz": ("X / Y / Z (m)", None),
     "mc_pxm": ("Px/m min – max", None),
     "mc_shared_row": ("Gedeelde dekking (≥ %d px/m)", None),
-    "mc_overlap_row": ("Overlap (≥ 2 camera's)", None),
+    "mc_overlap_row": ("Overlap (≥ 2 camera's in beeld)", None),
     "mc_gap_row": ("Gat (geen bruikbare camera)", None),
     "mc_shared_area": ("Gedeelde dekking %s", None),
     # --- camerapagina ---
@@ -2329,7 +2311,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.040"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.040.1"               # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -4761,119 +4743,8 @@ def tracking_cells(grid, areas):
     return out
 
 
-OVERLAP_GOAL = 3.0         # m; streven bij multicam (Fabian 24-12-2026: 3 m is goed, 6 m ruim), per project aan te passen
-OVERLAP_GOAL_MIN, OVERLAP_GOAL_MAX = 0.5, 20.0
-STRIP_COLOR = {"ok": "#8B5CF6", "smal": "#F08C00", "geen": "#E03131"}     # strook op de plattegrond en in de PDF
-STRIP_LIT = "#FFE066"      # als je op de regel klikt
-MONITOR_LAYOUTS = [("naast", "Naast elkaar"), ("boven", "Boven elkaar"), ("vak", "Twee rijen")]
+MONITOR_LAYOUTS = [("naast", "Naast elkaar"), ("boven", "Boven elkaar"), ("vak", "Twee rijen")]     # v0.040
 MONITOR_LABEL = dict(MONITOR_LAYOUTS)
-OVERLAP_NEAR = 15.0        # m; gebieden die verder uit elkaar liggen, hebben geen overgang
-OVERLAP_REACH = 60.0       # m; zo ver kijken we aan weerskanten van de overgang
-OVERLAP_STEP = 0.25        # m
-OVERLAP_HOLE = 0.75        # m; een kortere onderbreking (een paal, een truss) telt niet
-
-
-class Crossing:
-    """Eén lijn dwars over de overgang tussen twee camera's (v0.040). width = zo breed zien beide je target goed genoeg (m), of
-    negatief: zo lang is het stuk waar geen van beide goed genoeg is. see = zo breed zie je hem op beide schermen, hoe klein ook.
-    why = waarom er een gat is ("klein", "uit" of "dicht"). p, q = begin en eind van die strook of dat gat (x, y)."""
-    __slots__ = ("width", "see", "why", "p", "q", "far", "ends")
-
-    def __init__(self, width, see, why, p, q):
-        self.width, self.see, self.why, self.p, self.q = width, see, why, p, q
-        self.far = q                                     # eind op de lijn zelf (q kan de kortste weg zijn)
-        self.ends = ("", "")                             # waar het beeld van a en van b ophoudt: "x" zijkant, "y" boven/onder
-
-
-class Handover:
-    """Overgang tussen camera a en b van de multicam-groep: lines [Crossing] langs de hele rand, worst = de smalste plek (een
-    uitschieter van één lijn telt niet)."""
-
-    def __init__(self, a, b, lines):
-        self.a, self.b, self.lines = a, b, lines
-        w = [c.width for c in lines]
-        mid = [sorted(w[max(0, k - 1):k + 2])[min(1, len(w[max(0, k - 1):k + 2]) - 1)] for k in range(len(w))]
-        self.width = min(mid)
-        self.worst = min(lines, key=lambda c: abs(c.width - self.width))
-        self.best = max(mid)
-
-
-def handover_state(h, goal):
-    """"ok", "smal" (minder dan je streeft) of "geen" (geen overlap, of een gat)."""
-    return "geen" if h.width < 0.1 else ("ok" if h.width >= goal - 0.05 else "smal")
-
-
-def _metres(v):
-    """1,2 / 3,8 / 27 m: vanaf 10 m zonder decimalen."""
-    v = abs(v)
-    return fmt(v, 0 if v >= 9.95 else 1)
-
-
-def short_num(v):
-    """3 of 2,5: zonder overbodige nul."""
-    return fmt(v, 0 if abs(v - round(v)) < 1e-9 else 1)
-
-
-def handover_short(h):
-    """Kort bordje bij de strook."""
-    if h.width >= 0.1:
-        return tx("ho_short_ok", _metres(h.width))
-    if h.width > -0.1:
-        return tx("ho_short_none")
-    return tx("ho_short_" + h.worst.why, _metres(h.width))
-
-
-def handover_text(h, goal):
-    """De uitkomst in één zin."""
-    state = handover_state(h, goal)
-    if state != "geen":
-        return tx("ho_ok" if state == "ok" else "ho_narrow", _metres(h.width), short_num(goal))
-    if h.width > -0.1:
-        return tx("ho_none")
-    see = sorted(c.see for c in h.lines)[len(h.lines) // 2]
-    if h.worst.why == "klein" and see >= 1.0:
-        return tx("ho_small_see", _metres(see), _metres(h.width))
-    return tx({"klein": "ho_small", "uit": "ho_out", "dicht": "ho_blocked"}[h.worst.why], _metres(h.width))
-
-
-def handover_rows(an, goal):
-    """[(zin, stand, Handover of None)] voor het tabblad Multicam en de PDF."""
-    if len(an.group) < 2:
-        return []
-    if an.grid.coarse or not an.complete:
-        return [(tx("ho_busy"), "", None)]
-    hs = an.handovers()
-    if not hs:
-        return [(tx("ho_far", fmt(OVERLAP_NEAR, 0)), "", None)]
-    pre = len(an.group) > 2
-    return [((tx("ho_pair", an.cameras[h.a].name, an.cameras[h.b].name) if pre else "") + handover_text(h, goal),
-             handover_state(h, goal), h) for h in hs]
-
-
-def strip_outline(h):
-    """Omtrek van de strook: langs de ene kant heen en langs de andere terug."""
-    return [c.p for c in h.lines] + [c.far for c in reversed(h.lines)]
-
-
-def strip_hatch(pts, step):
-    """Schuine lijntjes binnen een veelhoek (schermpunten) -> [((x, y), (x, y))]."""
-    if len(pts) < 3:
-        return []
-    out = []
-    ks = [x + y for x, y in pts]
-    k = math.ceil(min(ks) / step) * step
-    edges = list(zip(pts, pts[1:] + pts[:1]))
-    while k < max(ks):
-        hit = []
-        for (xa, ya), (xb, yb) in edges:
-            da, db = xa + ya - k, xb + yb - k
-            if (da < 0) != (db < 0):
-                t = da / (da - db)
-                hit.append((xa + t * (xb - xa), ya + t * (yb - ya)))
-        hit.sort()
-        out += list(zip(hit[::2], hit[1::2]))
-        k += step
-    return out
 
 
 def monitor_order(cams, idxs):
@@ -4884,231 +4755,6 @@ def monitor_order(cams, idxs):
 def monitor_cols(screens, n):
     """Aantal schermen naast elkaar."""
     return max(1, {"boven": 1, "vak": (n + 1) // 2 if n > 2 else n}.get(screens, n))
-
-
-def _runs(flags):
-    """[(begin, eind)] van aaneengesloten stukken True (eind telt mee)."""
-    out, k = [], 0
-    while k < len(flags):
-        if flags[k]:
-            e = k
-            while e + 1 < len(flags) and flags[e + 1]:
-                e += 1
-            out.append((k, e))
-            k = e
-        k += 1
-    return out
-
-
-def _close(flags, n):
-    """Onderbrekingen van hooguit n plekken dichtmaken."""
-    for (_a, e), (b, _f) in zip(_runs(flags), _runs(flags)[1:]):
-        if b - e - 1 <= n:
-            for k in range(e + 1, b):
-                flags[k] = True
-    return flags
-
-
-def handovers(an):
-    """Alle overgangen in de multicam-groep -> [Handover]. Welke camera doet welke plek? Degene die hem als enige volgt, of anders wie
-    hem het grootst ziet. Waar die delen naar elkaar toe liggen, meten we elke meter dwars over de rand."""
-    grid = an.grid
-    own = [-1] * len(an.cells)
-    for i in an.group:
-        cnt, raw = an.counts[i], an.raw[i]
-        for k in range(len(own)):
-            if cnt is None or cnt[k]:
-                j = own[k]
-                if j == -1:
-                    own[k] = i
-                elif raw[k] is not None and (an.raw[j][k] is None or raw[k] > an.raw[j][k]):
-                    own[k] = i
-                elif raw[k] is None and an.raw[j][k] is None:
-                    own[k] = -2 - min(i, j)                  # niemand ziet het en er zijn er meer die het volgen: van niemand
-    votes = {}
-    for k, (x, y, _z) in enumerate(an.cells):
-        if own[k] >= 0:
-            v = votes.setdefault((int(math.floor(x)), int(math.floor(y))), {})
-            v[own[k]] = v.get(own[k], 0) + 1
-    part = {i: set() for i in an.group}
-    for c, v in votes.items():
-        part[max(v, key=lambda i: (v[i], -i))].add(c)
-    cells = grid.cells
-    at = {cells[k][:2]: k for k in range(len(cells) - 1, -1, -1)}
-    out = []
-    for n, a in enumerate(an.group):
-        for b in an.group[n + 1:]:
-            lines = _crossings(an, a, b, part, at)
-            if lines:
-                out.append(Handover(a, b, lines))
-    return out
-
-
-def _crossings(an, a, b, part, at):
-    A, B = part[a], part[b]
-    if not A or not B:
-        return []
-    side = lambda q: ((q[0] + 1, q[1]), (q[0] - 1, q[1]), (q[0], q[1] + 1), (q[0], q[1] - 1))
-    ea = [c for c in A if any(q not in A for q in side(c))]
-    eb = [c for c in B if any(q not in B for q in side(c))]
-    near = []
-    for c in ea:
-        d2, e = min(((c[0] - e[0]) ** 2 + (c[1] - e[1]) ** 2, e) for e in eb)
-        near.append((math.sqrt(d2), c, e))
-    dmin = min(q[0] for q in near)
-    if dmin > OVERLAP_NEAR:
-        return []
-    face = [q for q in near if q[0] <= dmin + 2.0]
-    others = set().union(*[part[i] for i in part if i not in (a, b)]) if len(part) > 2 else set()
-    r = int(math.ceil(dmin + 3.0))
-    raw_dirs = []
-    for _d, c, _e in face:
-        sa, sb = [0, 0, 0], [0, 0, 0]
-        for dx in range(-r, r + 1):
-            for dy in range(-r, r + 1):
-                q = (c[0] + dx, c[1] + dy)
-                for s, part_ in ((sa, A), (sb, B)):
-                    if q in part_:
-                        s[0] += dx
-                        s[1] += dy
-                        s[2] += 1
-        vx, vy = sb[0] / max(1, sb[2]) - sa[0] / max(1, sa[2]), sb[1] / max(1, sb[2]) - sa[1] / max(1, sa[2])
-        n = math.hypot(vx, vy)
-        raw_dirs.append((vx / n, vy / n) if n > 1e-6 else (0.0, 0.0))
-    out = []
-    for _d, c, e in face:
-        vx = sum(v[0] for (_d, q, _e), v in zip(face, raw_dirs) if abs(q[0] - c[0]) <= 3 and abs(q[1] - c[1]) <= 3)
-        vy = sum(v[1] for (_d, q, _e), v in zip(face, raw_dirs) if abs(q[0] - c[0]) <= 3 and abs(q[1] - c[1]) <= 3)
-        n = math.hypot(vx, vy)
-        if n < 1e-6 or (e[0] - c[0]) * vx + (e[1] - c[1]) * vy <= 0:
-            continue                                     # B ligt hier niet aan deze kant
-        mx, my = (c[0] + e[0]) / 2.0 + 0.5, (c[1] + e[1]) / 2.0 + 0.5
-        if (int(math.floor(mx)), int(math.floor(my))) in others:
-            continue                                     # een derde camera zit ertussen
-        got = _cross_line(an, a, b, at, mx, my, vx / n, vy / n)
-        if got is not None:
-            out.append((c, got))
-    if not out:
-        return []
-    # op volgorde langs de rand: langs de langste kant van alle beginpunten
-    xs, ys = [c[0] for c, _g in out], [c[1] for c, _g in out]
-    cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
-    sxx, syy = sum((x - cx) ** 2 for x in xs), sum((y - cy) ** 2 for y in ys)
-    sxy = sum((x - cx) * (y - cy) for x, y in zip(xs, ys))
-    ang = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
-    out.sort(key=lambda q: q[0][0] * math.cos(ang) + q[0][1] * math.sin(ang))
-    out = [g for _c, g in out]
-    # Aan de uiteinden loopt elke strook spits toe, omdat het beeld daar opzij ophoudt. Dat is dekking en geen overgang: vanaf het
-    # midden tellen de lijnen mee zolang het beeld aan dezelfde kant ophoudt.
-    third = out[len(out) // 3:len(out) - len(out) // 3]
-    want = []
-    for n in (0, 1):
-        kinds = [g.ends[n] for g in third]
-        want.append("" if 2 * kinds.count("") > len(kinds) else max(("y", "x", "-"), key=kinds.count))
-    fits = _close([all(g.ends[n] == w or (w and g.ends[n] and "-" in (w, g.ends[n])) for n, w in enumerate(want)) for g in out], 1)
-    runs = _runs(fits)
-    if not runs:
-        return out
-    mid = (len(out) - 1) / 2.0
-    s, e = max(runs, key=lambda v: (v[0] <= mid <= v[1], v[1] - v[0]))
-    out = out[s:e + 1]
-    bad = [g for g in out if g.width < 0]                # een gat: vanaf hier de kortste weg naar waar het weer goed is
-    for g, ends in [(g, [q.q for q in bad]) for g in bad]:
-        q = min(ends, key=lambda q: math.hypot(q[0] - g.p[0], q[1] - g.p[1]))
-        n = math.hypot(q[0] - g.p[0], q[1] - g.p[1]) + OVERLAP_STEP
-        if n < -g.width:
-            g.width, g.q = -n, q
-    return out
-
-
-def _cross_line(an, a, b, at, mx, my, vx, vy):
-    """Eén lijn door (mx, my) van het deel van a (richting -v) naar dat van b, ook over stukken vloer ertussen die je niet volgt (pit,
-    trap). Hij stopt waar er OVERLAP_NEAR meter lang niets meer gevolgd wordt."""
-    grid, res = an.grid, an.grid.res
-    pts = []
-    for sign in (-1, 1):
-        part, miss, t = [], 0, 0.0 if sign < 0 else OVERLAP_STEP
-        z = None
-        while t <= OVERLAP_REACH:
-            x, y = mx + sign * t * vx, my + sign * t * vy
-            k = at.get((int(math.floor((x - grid.x0) / res)), int(math.floor((y - grid.y0) / res))))
-            if k is None:
-                miss += 1
-                if miss * OVERLAP_STEP > OVERLAP_NEAR:
-                    break
-                fl = an.stage.floor_all_at(x, y)
-                z = fl + an.target_h if fl is not None else z
-            else:
-                miss = 0
-                z = an.cells[k][2]
-            part.append((x, y, z, k))
-            t += OVERLAP_STEP
-        while part and part[-1][3] is None:
-            part.pop()
-        pts = part[::-1] + pts if sign < 0 else pts + part
-    if len(pts) < 4:
-        return None
-    base = next((p[2] for p in pts if p[2] is not None), an.plane_z)
-    loose = [(p[0], p[1], base if p[2] is None else p[2]) for p in pts if p[3] is None]
-    val = {}
-    for i in (a, b):
-        extra = iter(PosedCamera(an.cameras[i], an.res).sample_points(loose))
-        q, r = [], []
-        for p in pts:
-            if p[3] is None:
-                s = next(extra)
-                q.append(None if s is None else s[2])
-                r.append(q[-1])
-            else:
-                q.append(an.per_cam[i][p[3]])
-                r.append(an.raw[i][p[3]])
-        val[i] = (q, r)
-    thr, hole = an.overlap_min, int(round(OVERLAP_HOLE / OVERLAP_STEP))
-    ua = _close([v is not None and v >= thr for v in val[a][0]], hole)
-    ub = _close([v is not None and v >= thr for v in val[b][0]], hole)
-    sees = _runs(_close([p is not None and q is not None for p, q in zip(val[a][0], val[b][0])], hole))
-    see = max((e - s for s, e in sees), default=0) * OVERLAP_STEP
-    both = _runs([p and q for p, q in zip(ua, ub)])
-
-    def side(i, k, step):
-        """Aan welke kant valt punt k uit het beeld van camera i? "" = het punt bestaat niet (het gebied houdt daar op)."""
-        pc, out = PosedCamera(an.cameras[i], an.res), ""
-        for n in range(3):                               # op de rand van het beeld: even verder kijken
-            if not 0 <= k + n * step < len(pts):
-                break
-            x, y, z, _k = pts[k + n * step]
-            s = pc.project(x, y, base if z is None else z)
-            if s is None:
-                return "y"
-            dx, dy = max(-s[0], s[0] - pc.W), max(-s[1], s[1] - pc.H)
-            if max(dx, dy) > 0:
-                return "x" if dx > dy else "y"
-            out = "-"                                    # nog in beeld: te klein of achter een obstakel
-        return out
-
-    if both:
-        s, e = max(both, key=lambda v: v[1] - v[0])
-        out = Crossing(max((e - s) * OVERLAP_STEP, 0.01), see, "", pts[s][:2], pts[e][:2])
-        out.ends = (side(a, e + 1, 1), side(b, s - 1, -1))
-        return out
-    none = _runs([not p and not q for p, q in zip(ua, ub)])
-    if not none:                                         # de een houdt precies op waar de ander begint
-        k = next((k for k in range(1, len(pts)) if ua[k] != ua[k - 1]), 0)
-        return Crossing(0.01, see, "", pts[k][:2], pts[k][:2])
-    ka = max((k for k in range(len(pts)) if ua[k]), default=-1)
-    kb = min((k for k in range(len(pts)) if ub[k]), default=len(pts))
-    s, e = max(none, key=lambda v: (v[0] - 1 == ka and v[1] + 1 == kb, v[1] - v[0]))
-    kinds = {"klein": 0, "dicht": 0, "uit": 0}
-    for k in range(s, e + 1):
-        if val[a][0][k] is not None or val[b][0][k] is not None:
-            kinds["klein"] += 1
-        elif val[a][1][k] is not None or val[b][1][k] is not None:
-            kinds["dicht"] += 1
-        else:
-            kinds["uit"] += 1
-    out = Crossing(-(e - s + 1) * OVERLAP_STEP, see, max(("klein", "uit", "dicht"), key=lambda q: kinds[q]), pts[s][:2], pts[e][:2])
-    out.ends = (side(a, ka + 1, 1) if ka >= 0 else "", side(b, kb - 1, -1) if kb < len(pts) else "")
-    return out
 
 
 class Analysis:
@@ -5192,7 +4838,6 @@ class Analysis:
                 self._raw.setdefault(k, v)
         self.complete = all(self.occ_ok)
         self._gaps = None
-        self._handovers = None
         # multicam: samenwerkende groep
         self.group = [i for i, c in enumerate(self.cameras) if c.mc] if self.multicam else []
         n = len(self.cells)
@@ -5200,7 +4845,7 @@ class Analysis:
         best = [None] * n
         usable = [0] * n
         best_all = [None] * n                 # zonder tracking area: voor de vage kleur buiten elke tracking area
-        usable_all = [0] * n
+        seen = [0] * n                                   # hoeveel camera's van de groep hebben de plek in beeld (v0.040.1)
         counted = bytearray(n)               # 1 = minstens één camera van de groep telt deze plek (v0.029)
         thr = self.overlap_min
         for i in self.group:
@@ -5212,8 +4857,7 @@ class Analysis:
                 if q is not None:
                     if best_all[idx] is None or q > best_all[idx]:
                         best_all[idx] = q
-                    if q >= thr:
-                        usable_all[idx] += 1
+                    seen[idx] += 1
                     if not mine:
                         continue
                     if best[idx] is None or q > best[idx]:
@@ -5223,12 +4867,12 @@ class Analysis:
         self.shared = best
         self.usable = usable
         self.shared_all = best_all
-        self.usable_all = usable_all
+        self.seen = seen
         self.counted = counted
         if self.group:
             nn = sum(counted)
             one = sum(1 for u, c in zip(usable, counted) if c and u >= 1)
-            two = sum(1 for u, c in zip(usable, counted) if c and u >= 2)
+            two = sum(1 for u, c in zip(seen, counted) if c and u >= 2)
             nd = max(nn, 1)
             self.group_stats = {"shared": 100.0 * one / nd, "overlap": 100.0 * two / nd,
                                 "gap": 100.0 * (nn - one) / nd, "shared_area": one * ca,
@@ -5361,8 +5005,8 @@ class Analysis:
             return c
         if mode == "overlap":
             top = len(COUNT_COLORS) - 1
-            return [COUNT_COLORS[u if u < top else top] if c else faded(COUNT_COLORS[ua if ua < top else top])
-                    for u, ua, c in zip(self.usable, self.usable_all, self.counted)]
+            return [COUNT_COLORS[u if u < top else top] if c else faded(COUNT_COLORS[u if u < top else top])
+                    for u, c in zip(self.seen, self.counted)]
         if mode == "shared":
             blocked = bytearray(n)                   # 1 = minstens één camera uit de groep geblokkeerd
             for i in self.group:
@@ -5403,14 +5047,6 @@ class Analysis:
         if cnt is not None:
             out = [col if c else faded(col) for col, c in zip(out, cnt)]
         return out
-
-    def handovers(self):
-        """Overgangen tussen de camera's van de groep ([Handover], v0.040); één keer rekenen, leeg zolang de zichtlijn nog loopt."""
-        if len(self.group) < 2 or self.grid.coarse or not self.complete:
-            return []
-        if self._handovers is None:
-            self._handovers = handovers(self)
-        return self._handovers
 
     def gaps(self):
         """Cellen waar geen enkele camera uit de groep bruikbaar is (multicam) -> lijst bool per cel.
@@ -5559,10 +5195,7 @@ def legend_items(mode, compact=False):
     if mode == "off":
         return []
     if mode == "overlap":
-        items = list(zip(COUNT_COLORS, [tx("lg_none"), tx("lg_one"), tx("lg_two"), tx("lg_three")]))
-        if compact:
-            items.append((None, tx("lg_usable_short", round(usable_min()))))
-        return items
+        return list(zip(COUNT_COLORS, [tx("lg_none"), tx("lg_one"), tx("lg_two"), tx("lg_three")]))
     if mode == "angle":
         items = [(None, tx("an_unit"))]
         hi = None
@@ -6755,16 +6388,6 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
                 a = P(rx0, ry1)
                 b = P(rx1, ry0)
                 _pdf_hatch(pdf, a[0], a[1], b[0] - a[0], b[1] - a[1], GAP_COLOR)
-    for h in analysis.handovers() if mode == "overlap" else ():
-        col = STRIP_COLOR[handover_state(h, getattr(pdf, "goal", OVERLAP_GOAL))]
-        pts = [P(x, y) for x, y in strip_outline(h)]
-        pdf.polygon(pts, stroke="#FFFFFF", lw=2.6)
-        pdf.polygon(pts, stroke=col, lw=1.2)
-        for a, b in strip_hatch(pts, 5.0):
-            pdf.line(a[0], a[1], b[0], b[1], col, 0.5)
-        a, b = P(*h.worst.p), P(*h.worst.q)
-        pdf.line(a[0], a[1], b[0], b[1], col, 2.2)
-        _pdf_tag(pdf, (a[0] + b[0]) / 2.0 + 6, (a[1] + b[1]) / 2.0, handover_short(h), 7.5, col, "#FFFFFF", bold=True, where="right")
     if show_cams:
         for ci in cam_idx:
             cam = analysis.cameras[ci]
@@ -6875,9 +6498,6 @@ def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True,
         _pdf_hatch(pdf, x, y - 8, 12, 9, GAP_COLOR, 2.5, 0.7)
         pdf.text(x + 18, y, tx("lg_miss"), 8.5)
         y += 13
-    if mode == "overlap":
-        pdf.text(x, y, tx("lg_usable", round(usable_min())), 7.5, False, PDF_MUTED)
-        y += 10
     if own_thresholds() and mode != "angle":
         pdf.text(x, y, tx("own_short"), 7.5, True, PDF_MUTED)
         y += 10
@@ -7551,7 +7171,7 @@ def _pdf_person_table(pdf, x, y, people, width, max_rows):
 
 
 def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None, parts=None, persons=(),
-               author="", occ=None, export_date=None, goal=OVERLAP_GOAL, screens="naast"):
+               author="", occ=None, export_date=None, screens="naast"):
     """Het PDF-pakket: voorblad, (hoe lees je dit), overzicht, (opstelling), (multicam), (per camera),
     (Follow-Me-instellingen), (operator view). De analyse moet compleet zijn.
     project = Show (projectnaam); info = projectgegevens (project_info); parts = onderdelen aan/uit (pdf_parts);
@@ -7634,16 +7254,10 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
         _pdf_plan(pdf, (28, 336, 786, 232), stage, analysis, "off", None)
 
     def page_multicam():
-        rows = handover_rows(analysis, goal)
-        for n, (text, state, _h) in enumerate(rows[:3]):
-            pdf.rect(28, 62 + 14 * n, 3, 11, fill=STRIP_COLOR.get(state, PDF_MUTED))
-            pdf.text(36, 71 + 14 * n, pdf_fit(text, 10.0, 770, True), 10.0, True)
-        d = 14 * min(3, len(rows)) + (4 if rows else 0)
-        pdf.text(28, 70 + d, tx("mc_shared"), 9.5, True)
-        _pdf_plan(pdf, (28, 76 + d, 380, 250 - d), stage, analysis, "shared", None)
-        pdf.text(434, 70 + d, tx("mc_overlap"), 9.5, True)
-        pdf.goal = goal
-        _pdf_plan(pdf, (434, 76 + d, 380, 250 - d), stage, analysis, "overlap", None)
+        pdf.text(28, 70, tx("mc_shared"), 9.5, True)
+        _pdf_plan(pdf, (28, 76, 380, 250), stage, analysis, "shared", None)
+        pdf.text(434, 70, tx("mc_overlap"), 9.5, True)
+        _pdf_plan(pdf, (434, 76, 380, 250), stage, analysis, "overlap", None)
         heads, rows, totals = multicam_table(analysis)
         ty = 352
         colw = min(130.0, 440.0 / max(1, len(heads)))
@@ -8940,7 +8554,7 @@ def load_stage(path, unit=None, progress=None, obst_layers=(), obst_blocks=(), f
 def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, obstacles=(),
                     obst_layers=(), obst_blocks=(), multicam=False, floor_layers=(), floor_blocks=(), zones=(),
                     context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=(), quality=None, fm_origin=None,
-                    area_parts=(), names=None, auto=True, goal=OVERLAP_GOAL, screens="naast"):
+                    area_parts=(), names=None, auto=True, screens="naast"):
     return {
         "app": APP_NAME,
         "version": VERSION,
@@ -8970,7 +8584,6 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "hidden": [[k, n] for k, n in sorted(set((k, n) for k, n in hidden))],
         "quality": None if quality is None else list(quality),     # v0.033: eigen grenzen [Goed, Matig]; None = ijking
         "fm_origin": list(valid_origin(fm_origin)),                # v0.034: nulpunt van Follow-Me in de tekening
-        "overlap_goal": goal,                                      # v0.040: streven bij multicam (m)
         "monitors": screens,                                       # v0.040: schermen naast of boven elkaar
     }
 
@@ -9021,15 +8634,8 @@ def project_from_dict(data):
         "pdf_parts": pdf_parts(data.get("pdf_parts")),       # v0.028; oud bestand: alles aan
         "quality": valid_thresholds(data.get("quality")),    # v0.033; oud bestand: de ijking
         "fm_origin": valid_origin(data.get("fm_origin")),    # v0.034; oud bestand: zelfde nulpunt
-        "goal": valid_goal(data.get("overlap_goal")),        # v0.040; oud bestand: 3 m
         "screens": data.get("monitors") if data.get("monitors") in MONITOR_LABEL else "naast",
     }
-
-
-def valid_goal(v):
-    """Streven bij multicam: een getal binnen de grenzen, anders 3 m."""
-    v = _num_or_none(v)
-    return v if v is not None and OVERLAP_GOAL_MIN <= v <= OVERLAP_GOAL_MAX else OVERLAP_GOAL
 
 
 def _num_or_none(v):
@@ -10920,9 +10526,8 @@ def hist_label(before, after):
         return "Kwaliteitsgrenzen", ("quality",), ("project", None)
     if a.get("multicam") != b.get("multicam"):
         return "Multicam %s" % ("aan" if b.get("multicam") else "uit"), None, ("cam", None)
-    if a.get("mc_opts") != b.get("mc_opts"):
-        goal = a.get("mc_opts", [None])[0] != b["mc_opts"][0]
-        return "Multicam: %s" % ("streven" if goal else "schermen"), ("mc", goal), ("cam", None)
+    if a.get("screens") != b.get("screens"):
+        return "Multicam: schermen", None, ("cam", None)
     if a.get("pdf_parts") != b.get("pdf_parts") or a.get("zones_pdf") != b.get("zones_pdf"):
         return "PDF-keuzes", None, None
     if a.get("unit") != b.get("unit"):
@@ -11082,7 +10687,7 @@ def help_values():
     good, fair = DEFAULT_THRESHOLDS
     return {"goed": fmt(good, 0), "slecht": fmt(fair, 0), "persoon": fmt(good * PERSON_HEIGHT, 0), "plat": fmt(ANGLE_FLAT, 0),
             "steil": fmt(ANGLE_STEEP, 0), "vrij": fmt(MIN_HEADROOM, 0), "mist": fmt(MISS_MIN, 0), "shows": IJKING_SHOWS,
-            "streven": short_num(OVERLAP_GOAL), "minuten": AUTOSAVE_S // 60, "dagen": AUTOSAVE_DAYS, "lenzen": len(LENSES), "kier": fmt(PART_GAP, 0), "versie": VERSION}
+            "minuten": AUTOSAVE_S // 60, "dagen": AUTOSAVE_DAYS, "lenzen": len(LENSES), "kier": fmt(PART_GAP, 0), "versie": VERSION}
 
 
 HELP = [
@@ -11402,25 +11007,19 @@ Is het vlak te groot voor één camera, dan verdeel je het. Vaak doet de ene cam
 
 Je ziet nu per plek de beste camera van de groep. Rood gearceerd is een **gat**: daar is geen enkele camera goed genoeg.
 
-Rechts, op het tabblad **Multicam**, staat bovenaan hoe goed de camera's op elkaar aansluiten.
+Bij **Overlap** zie je waar meer camera's dezelfde plek in beeld hebben.
 """),
-    HelpTopic("overlap", 5, "Overlap", "Hoeveel overlap heb ik tussen twee camera's?",
-              "overlap overnemen overgang strook dubbel twee camera's gat gaten reserve bruikbaar streven smalste plek sluiten aan",
+    HelpTopic("overlap", 5, "Overlap", "Waar zien twee camera's dezelfde plek?",
+              "overlap zien hetzelfde dezelfde plek overnemen overgang dubbel twee camera's allebei tegelijk in beeld wisselen aansluiten",
               "overlap", ("multicam", "schermen", "pxm"), None, """
-Overlap is de strook waar je je target op **beide schermen** goed kunt volgen. Daar wisselt de volgspotter van scherm.
+Kies boven de tekening bij de heatmap **Overlap**. De kleur zegt hoeveel camera's een plek in beeld hebben:
+- **Grijs**: geen camera.
+- **Lichtblauw**: één camera.
+- **Blauw**: twee camera's. Hier kan de volgspotter van scherm wisselen.
 
-In de tekening staat die strook vanzelf, met de breedte op de **smalste plek**:
-- **Paars**: genoeg overlap.
-- **Oranje**: er is overlap, maar minder dan je wilt.
-- **Rood**: geen overlap. Erbij staat of je target daar **niet in beeld** is, of **te klein** om te volgen (minder dan {slecht} px/m).
+Overlap zegt niets over hoe groot je target daar is. Dat zie je bij de heatmap **Gedeeld**: onder {slecht} px/m is het rood.
 
-Op het tabblad **Multicam** staat hetzelfde in één zin. Klik erop en de plek licht op in de tekening.
-
-Bij **Streven naar** vul je in hoeveel overlap je wilt. Normaal is {streven} m genoeg. Het is een melding, geen fout: hoe strak het mag, verschilt per show. Te veel overlap bestaat niet.
-
-De strook loopt waar de twee gebieden aan elkaar grenzen, ook over een pit of trap ertussen. De zijkanten, waar het beeld zelf ophoudt, tellen niet mee.
-
-Wil je per plek zien hoeveel camera's hem bruikbaar zien? Kies dan boven de tekening bij de heatmap **Overlap**.
+Het percentage overlap staat rechts, op het tabblad **Multicam**.
 """),
     HelpTopic("schermen", 5, "Schermen bij de volgspotters", "Hoe zet ik de schermen neer zoals in het echt?",
               "scherm schermen monitor monitoren volgorde naast elkaar boven elkaar onder wisselen omwisselen links rechts opstelling volgspotter operator",
@@ -12738,24 +12337,11 @@ class LensCompare:
 
 
 class MulticamPanel:
-    """Tabblad Multicam (v0.040): bovenaan de uitkomst van de overgang, dan het streven, de tabel per camera en hoe de schermen bij
-    de volgspotters staan. Tekent ook de strook op de plattegrond."""
+    """Tabblad Multicam (v0.040): de tabel per camera en hoe de schermen bij de volgspotters staan."""
 
     def __init__(self, app, frame):
         S = app.S
-        self.app, self.frame, self.sig, self.order_sig = app, frame, None, None
-        self._calc_job = None
-        self.lines, self._flash_job, self._flash_n, self.wrap = [], None, 0, S(280)
-        self.box = ttk.Frame(frame, style="Inner.TFrame")
-        self.goal_row = ttk.Frame(frame, style="Inner.TFrame")
-        ttk.Label(self.goal_row, text="Streven naar", style="Muted.TLabel").pack(side="left")
-        self.var_goal = tk.StringVar(value=short_num(app.mc_goal))
-        self.ent_goal = ttk.Entry(self.goal_row, textvariable=self.var_goal, width=5)
-        self.ent_goal.pack(side="left", padx=S(6))
-        ttk.Label(self.goal_row, text="m overlap", style="Muted.TLabel").pack(side="left")
-        self.ent_goal.bind("<Return>", lambda e: self.goal_typed(True))
-        self.ent_goal.bind("<FocusOut>", lambda e: self.goal_typed(True))
-        self.ent_goal.bind("<KeyRelease>", lambda e: self.goal_typed(False) if e.keysym not in NAV_KEYS else None, add="+")
+        self.app, self.frame, self.order_sig = app, frame, None
         self.table = ttk.Frame(frame, style="Inner.TFrame")
         self.scr = ttk.Frame(frame, style="Inner.TFrame")
         ttk.Label(self.scr, text="Schermen bij de volgspotters", style="Head.TLabel").pack(anchor="w")
@@ -12769,35 +12355,13 @@ class MulticamPanel:
         self.order = ttk.Frame(self.scr, style="Inner.TFrame")
         self.order.pack(anchor="w", fill="x")
         self.scr._help = "schermen"
-        self.box.pack(fill="x")
-        self.goal_row.pack(fill="x", pady=(S(4), S(8)))
         self.table.pack(fill="x")
         self.scr.pack(fill="x", pady=(S(12), 0))
 
     # ------------------------------------------------------------- instellingen van het project
     def show(self):
-        """Velden gelijk zetten met het project."""
-        app = self.app
-        self.var_goal.set(short_num(app.mc_goal))
-        self.var_screens.set(MONITOR_LABEL[app.mc_screens])
-
-    def goal_typed(self, final):
-        app = self.app
-        try:
-            v = parse_num(self.var_goal.get())
-        except ValueError:
-            v = None
-        if v is None or not OVERLAP_GOAL_MIN <= v <= OVERLAP_GOAL_MAX:
-            if final:
-                self.show()
-                app.status("Streven niet aangepast: kies %s tot %s m." % (short_num(OVERLAP_GOAL_MIN), short_num(OVERLAP_GOAL_MAX)))
-            return
-        if abs(v - app.mc_goal) > 1e-9:
-            app.mc_goal = v
-            self.update()
-            app._hist_soon()
-        if final:
-            self.show()
+        """Keuzevak gelijk zetten met het project."""
+        self.var_screens.set(MONITOR_LABEL[self.app.mc_screens])
 
     def pick_screens(self):
         key = next(k for k, lab in MONITOR_LAYOUTS if lab == self.var_screens.get())
@@ -12830,36 +12394,6 @@ class MulticamPanel:
         self.app._hist_soon(force=True)
 
     # ------------------------------------------------------------- vullen
-    def update(self):
-        self._orders()
-        if self.ready():
-            self._result()
-        self.app._draw_strip()
-
-    def ready(self):
-        """Is de overgang van deze berekening al bekend? Zo niet, dan rekenen zodra de klik getekend is (0,1 s op een grote zaal)."""
-        an = self.app.analysis
-        if an is None or not an.multicam or len(an.group) < 2 or an.grid.coarse or not an.complete or an._handovers is not None:
-            return True
-        if self._calc_job is None:
-            self._calc_job = self.app.root.after(120, self._calc)
-        return False
-
-    def _calc(self):
-        self._calc_job = None
-        an = self.app.analysis
-        if an is not None and an.multicam and self.app._analysis_usable():
-            an.handovers()
-            self.update()
-
-    def fit(self, width):
-        """Breedte van het tabblad: daar breekt de uitkomst af."""
-        wrap = max(self.app.S(120), width - self.app.S(20))
-        if wrap != self.wrap:
-            self.wrap = wrap
-            for lb in self.lines:
-                lb.configure(wraplength=wrap)
-
     def wheel(self, w=None):
         """Scrollwiel op alles in het tabblad, behalve op het keuzevak (daar zou het de keuze veranderen)."""
         cv = self.app.mc_canvas
@@ -12869,30 +12403,7 @@ class MulticamPanel:
                 c.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 if e.delta > 0 else 1, "units") if self.app.mc_bar.winfo_manager() else None)
             self.wheel(c)
 
-    def _result(self):
-        app = self.app
-        an = app.analysis
-        rows = handover_rows(an, app.mc_goal) if an is not None and an.multicam else []
-        if rows == self.sig:
-            return
-        self.sig = rows
-        for w in self.box.winfo_children():
-            w.destroy()
-        self.lines = []
-        for text, state, h in rows:
-            fr = ttk.Frame(self.box, style="Inner.TFrame")
-            fr.pack(fill="x", pady=(0, app.S(4)))
-            bar = tk.Frame(fr, width=app.S(4), background=STRIP_COLOR.get(state, THEME["border"]))
-            bar.pack(side="left", fill="y", padx=(0, app.S(8)))
-            lb = ttk.Label(fr, text=text, style="Value.TLabel" if h is not None else "Muted.TLabel", justify="left", wraplength=self.wrap)
-            lb.pack(side="left", fill="x", expand=True)
-            if h is not None:
-                for w in (lb, bar):
-                    w.configure(cursor="hand2")
-                    w.bind("<Button-1>", lambda e, h=h: self.flash(h))
-            self.lines.append(lb)
-
-    def _orders(self):
+    def update(self):
         app = self.app
         cams = app.cameras
         ids = monitor_order(cams, [k for k, c in enumerate(cams) if c.mc])
@@ -12923,60 +12434,6 @@ class MulticamPanel:
                     b.state(["disabled"])
                 self.btns[(i, step)] = b
 
-    # ------------------------------------------------------------- tekening
-    def flash(self, h):
-        """De plek op laten lichten in de tekening."""
-        app = self.app
-        if app.view_mode() != "top":
-            app.var_view.set(VIEW_LABEL["top"])
-            app.on_view_change()
-        cv = app.canvas
-        x, y = app.w2s((h.worst.p[0] + h.worst.q[0]) / 2.0, (h.worst.p[1] + h.worst.q[1]) / 2.0)
-        if not (0 <= x <= cv.winfo_width() and 0 <= y <= cv.winfo_height()):
-            app.fit_view()
-        self._flash_n = 7
-        if self._flash_job is not None:
-            app.root.after_cancel(self._flash_job)
-        self._blink()
-
-    def _blink(self):
-        self._flash_job = None
-        self._flash_n -= 1
-        self.app._draw_strip()
-        if self._flash_n > 0:
-            self._flash_job = self.app.root.after(260, self._blink)
-
-    def draw(self):
-        """Strook en smalste plek op de plattegrond."""
-        app = self.app
-        cv = app.canvas
-        cv.delete("strip")
-        an = app.analysis
-        if an is None or not app.var_multicam.get() or not app._analysis_usable() or app.view_mode() != "top" or not self.ready():
-            return
-        lit = self._flash_n > 0 and self._flash_n % 2 == 0
-        for h in an.handovers():
-            state = handover_state(h, app.mc_goal)
-            col = STRIP_COLOR[state]
-            pts = [app.w2s(*q) for q in strip_outline(h)]
-            xy = [v for q in pts for v in q]
-            for c, w in (("#FFFFFF", 6), (STRIP_LIT if lit else col, 4 if lit else 3)):
-                cv.create_line(*(xy + xy[:2]), fill=c, width=w, tags="strip")
-            for a, b in strip_hatch(pts, app.S(9)):
-                cv.create_line(a[0], a[1], b[0], b[1], fill=STRIP_LIT if lit else col, tags="strip")
-            a, b = app.w2s(*h.worst.p), app.w2s(*h.worst.q)
-            if math.hypot(a[0] - b[0], a[1] - b[1]) > 3:
-                for c, w in (("#FFFFFF", 7), (STRIP_LIT if lit else col, 4)):
-                    cv.create_line(a[0], a[1], b[0], b[1], fill=c, width=w, arrow="both", tags="strip")
-            tx_, ty_ = (a[0] + b[0]) / 2.0 + app.S(12), (a[1] + b[1]) / 2.0
-            t = cv.create_text(tx_, ty_, anchor="w", text=handover_short(h), fill=COL_TEXT, font=(FONT_FAMILY, 10, "bold"), tags="strip")
-            x0, y0, x1, y1 = cv.bbox(t)
-            r = cv.create_rectangle(x0 - 6, y0 - 2, x1 + 6, y1 + 2, fill=THEME["plan_bg"], outline=STRIP_LIT if lit else col, tags="strip")
-            cv.tag_raise(t, r)
-        if cv.find_withtag("zone"):
-            cv.tag_lower("strip", "zone")                    # namen van gebieden blijven leesbaar
-        cv.tag_raise("cam")
-
 
 class App:
     def __init__(self, root, check_updates=True):
@@ -12998,7 +12455,7 @@ class App:
         self._pdf_made = 0
         self._first_cam = None                         # de camera die een nieuw project vanzelf krijgt
         self._quality_shown = DEFAULT_THRESHOLDS       # grenzen waarmee legenda en heatmap het laatst getekend zijn
-        self.mc_goal, self.mc_screens = OVERLAP_GOAL, "naast"      # multicam: streven (m) en opstelling van de schermen (v0.040)
+        self.mc_screens = "naast"                      # multicam: opstelling van de schermen (v0.040)
         self.own_quality = None                        # eigen grenzen van dit project (Goed, Matig) of None = de ijking
         set_quality_thresholds()
         self.stage = None
@@ -13619,7 +13076,6 @@ class App:
             w = max(1, e.width - self.mc_bar.winfo_reqwidth())
             if str(w) != str(self.mc_canvas.itemcget(mc_win, "width")):
                 self.mc_canvas.itemconfigure(mc_win, width=w)
-                self.mc_panel.fit(w)
             mc_fit()
         self.mc_canvas.bind("<Configure>", mc_width)
         self.mc_frame.bind("<Configure>", mc_fit)
@@ -14108,7 +13564,7 @@ class App:
             "passend": (none, lambda: [self.btn_fit]),
             "persoon": (sec("person"), lambda: [self.persons.btn_add]),
             "multicam": (sec("cam"), lambda: [self.chk_multicam]),
-            "overlap": (mc, lambda: [self.mc_panel.ent_goal] if self.var_multicam.get() else [self.chk_multicam]),
+            "overlap": (none, lambda: [self.cmb_heat] if self.var_multicam.get() else [self.chk_multicam]),
             "schermen": (mc, lambda: [self.mc_panel.cmb_screens] if self.var_multicam.get() else [self.chk_multicam]),
             "opslaan": (none, lambda: [self.btn_save, self.btn_openp]),
             "kopie": (self.show_settings, lambda: [self._settings_win._chk_copy, self._settings_win._btn_copy]),
@@ -15157,7 +14613,7 @@ class App:
         self.persons.refresh()
         self.var_project.set(os.path.splitext(os.path.basename(path))[0])
         FM_ORIGIN[0] = valid_origin(None)
-        self.set_multicam_opts()
+        self.set_screens()
         self.set_own_quality(None)                       # nieuw project begint altijd op de ijking (v0.033)
         self.set_project_info(None)                      # nieuw project: revisie 1, rest leeg, alle onderdelen aan
         self.project_path = ""
@@ -15326,7 +14782,7 @@ class App:
                                self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
                                self.floor_max, self.var_zones_pdf.get(), self.persons.items,
                                self.project_info(), self.pdf_parts, self.hidden, self.own_quality,
-                               FM_ORIGIN[0], self.parts, self.names, self.floor_auto, self.mc_goal, self.mc_screens)
+                               FM_ORIGIN[0], self.parts, self.names, self.floor_auto, self.mc_screens)
 
     def remember_project(self):
         """Onthouden voor de startvraag: met welk project was je bezig, en wanneer."""
@@ -15400,7 +14856,7 @@ class App:
         self.remember_project()
         self.set_project_info(proj["info"], proj["pdf_parts"])
         self.set_own_quality(proj["quality"])
-        self.set_multicam_opts(proj["goal"], proj["screens"])
+        self.set_screens(proj["screens"])
         FM_ORIGIN[0] = proj["fm_origin"]
         self.var_target.set(fmt(proj["target_h"], 2))
         self.var_res.set(proj["resolution"])
@@ -15774,14 +15230,11 @@ class App:
             var.set(fmt(v, 0 if abs(v - round(v)) < 1e-9 else 1))
         self.fr_own.pack(fill="x")
 
-    def set_multicam_opts(self, goal=OVERLAP_GOAL, screens="naast"):
-        """Streven en schermen van dit project (nieuw project: 3 m, naast elkaar)."""
-        self.mc_goal, self.mc_screens = goal, screens
+    def set_screens(self, screens="naast"):
+        """Opstelling van de schermen van dit project (nieuw project: naast elkaar)."""
+        self.mc_screens = screens
         self.mc_panel.show()
         self.mc_panel.update()
-
-    def _draw_strip(self):
-        self.mc_panel.draw()
 
     def set_own_quality(self, own):
         """Grenzen van dit project: (Goed, Matig) of None = de ijking. Zet ook de velden, legenda en heatmap."""
@@ -16214,7 +15667,6 @@ class App:
         hetzelfde vlak, v0.036), in Tracking area ook de andere, en het gekozen stuk licht op (v0.037)."""
         cv = self.canvas
         cv.delete("track")
-        self._draw_strip()
         an = self.analysis
         if not self._analysis_usable():
             return
@@ -16307,7 +15759,7 @@ class App:
         cv = self.canvas
         cv.delete("cam")
         if self.stage is None:
-            cv.delete("track", "strip")
+            cv.delete("track")
             return
         self._draw_track_outline()
         if self.world_sel or self._pick_hover is not None:   # na zoomen/pannen op de nieuwe plek
@@ -18486,7 +17938,7 @@ class App:
             occ = self._person_occ() if persons else None
             self._pdf_pages = export_pdf(path, project, self.stage, self.analysis, self.var_context.get(),
                                          self.zones if self.var_zones_pdf.get() else None, info, self.pdf_parts,
-                                         persons, self.author(), occ, goal=self.mc_goal, screens=self.mc_screens)
+                                         persons, self.author(), occ, screens=self.mc_screens)
         except OSError as exc:
             self.root.configure(cursor="")
             messagebox.showerror(APP_NAME, "PDF opslaan mislukt:\n%s\n\nIs het bestand nog open in een PDF-lezer?"
@@ -18710,7 +18162,7 @@ class App:
         parts = self.parts if self._parts_next is None else self._parts_next
         d = {"project": self.var_project.get(), "info": self.project_info(), "pdf_parts": self.pdf_parts,
              "zones_pdf": bool(self.var_zones_pdf.get()), "target": self.var_target.get(), "res": self.var_res.get(),
-             "multicam": bool(self.var_multicam.get()), "mc_opts": [self.mc_goal, self.mc_screens], "unit": self.unit,
+             "multicam": bool(self.var_multicam.get()), "screens": self.mc_screens, "unit": self.unit,
              "quality": None if self.own_quality is None else list(self.own_quality), "fm_origin": list(FM_ORIGIN[0]),
              "cameras": [c.to_dict() for c in self.cameras], "obstacles": [o.to_dict() for o in self.obstacles],
              "zones": [z.to_dict() for z in self.zones], "persons": [p.to_dict() for p in self.persons.items],
@@ -18860,7 +18312,7 @@ class App:
             self.var_project.set(d["project"])
             self.set_project_info(d["info"], d["pdf_parts"])
             self.set_own_quality(d["quality"])
-            self.mc_goal, self.mc_screens = d["mc_opts"]
+            self.mc_screens = d["screens"]
             FM_ORIGIN[0] = valid_origin(d["fm_origin"])
             self.var_zones_pdf.set(d["zones_pdf"])
             self.var_target.set(d["target"])
@@ -19274,7 +18726,7 @@ PDF_KEYS_MULTI_CAM = ["ov_setup", "ov_setup1", "ov_setup2"]
 # Extra teksten in een PDF met multicam aan
 PDF_KEYS_MC = ["ov_shared", "mc_title", "mc_sub", "mc_shared", "mc_overlap", "mc_group", "mc_xyz", "mc_pxm",
                "mc_shared_row", "mc_overlap_row", "mc_gap_row", "lg_shared", "lg_overlap", "lg_none", "lg_one",
-               "lg_two", "lg_three", "lg_gap", "lg_usable", "lg_note1", "lg_note2", "lg_note3"]
+               "lg_two", "lg_three", "lg_gap", "lg_note1", "lg_note2", "lg_note3"]
 
 
 def load_expectations(fmls):
@@ -19370,7 +18822,7 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
 ZT_CHANGED = ("multicam en heatmap-modi", "help, wizard en melden", "PDF", "opslaan en openen")
-ZT_ADVICE = ("volledig", "nieuw rekenwerk voor de overlap, strook in de tekening en schermen in eigen volgorde")
+ZT_ADVICE = ("gericht", "de strook met meters is weg; de heatmap Overlap telt wat camera's in beeld hebben")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -19774,7 +19226,7 @@ class SelfTest:
         return json.dumps({"cams": [c.to_dict() for c in app.cameras], "zones": [z.to_dict() for z in app.zones],
                            "persons": [p.to_dict() for p in app.persons.items], "names": app.names,
                            "stukken": [p.to_dict() for p in app.parts], "indeling": [str(k) for k in app.layout().key()],
-                           "obst": [o.to_dict() for o in app.obstacles], "mc": app.var_multicam.get(), "mc_opts": [app.mc_goal, app.mc_screens],
+                           "obst": [o.to_dict() for o in app.obstacles], "mc": app.var_multicam.get(), "screens": app.mc_screens,
                            "zpdf": app.var_zones_pdf.get(), "ctx": app.var_context.get(),
                            "info": app.project_info(), "show": app.var_project.get(), "parts": app.pdf_parts,
                            "quality": app.own_quality, "origin": list(FM_ORIGIN[0])},
@@ -22160,7 +21612,7 @@ class SelfTest:
                                 pr["multicam"], pr["floor_layers"], pr["floor_blocks"], pr["zones"], pr["context"],
                                 pr["floor_max"], pr["zones_pdf"], pr["persons"], pr["info"], pr["pdf_parts"],
                                 quality=pr["quality"], fm_origin=pr["fm_origin"], hidden=pr["hidden"],
-                                area_parts=pr["parts"], names=pr["names"], auto=pr["auto"], goal=pr["goal"], screens=pr["screens"])
+                                area_parts=pr["parts"], names=pr["names"], auto=pr["auto"], screens=pr["screens"])
         self.check("lezen en opnieuw schrijven geeft hetzelfde", json.dumps(again, sort_keys=True) == json.dumps(
             d, sort_keys=True))
         old = json.loads(json.dumps(d))
@@ -22207,8 +21659,6 @@ class SelfTest:
         app.run_export_pdf()
         txt = pdf_text(tmp)[1] if os.path.exists(tmp) else b""
         missing = [k for k in PDF_KEYS_MC if _pdf_key_bytes(k) not in txt]
-        line = [r[0] for r in handover_rows(app.analysis, app.mc_goal)]
-        self.check("multicam-PDF: de uitkomst staat bovenaan", line and _pdf_str(line[0])[1:-1] in txt, line)
         self.check("multicam-PDF met alle %d multicam-teksten" % len(PDF_KEYS_MC), txt and not missing,
                    ", ".join(missing) or "%d kB" % (os.path.getsize(tmp) // 1024))
         labels = list(app.cmb_heat.cget("values"))
@@ -22222,7 +21672,7 @@ class SelfTest:
             self.check("heatmap-modus '%s'" % label, app.heat_mode() == key and (key == "off" or app._heat_img is not None))
             if key == "overlap":
                 self.shot("heatmap overlap")
-        self._mc_overlap(added)
+        self._mc_overlap()
         self._mc_screens()
         app.var_heat.set(HEAT_LABEL["selected"])
         app._build_legend()
@@ -22238,71 +21688,21 @@ class SelfTest:
             self.check("heatmap-keuzes zonder multicam", labels == [HEAT_LABEL["selected"], HEAT_LABEL["angle"], HEAT_LABEL["off"]], labels)
         self.check("terug als eerst", self.state() == self.start)
 
-    def _mc_overlap(self, added):
-        """v0.040: overlap tussen de camera's: rekenen, regel, strook, streven."""
-        app, an, mp = self.app, self.app.analysis, self.app.mc_panel
+    def _mc_overlap(self):
+        """v0.040.1: overlap = beide camera's hebben de plek in beeld, hoe klein je target er ook is."""
+        app = self.app
         app.nb_vals.select(TAB_MC)
         self.settle()
         an = app.analysis
-        t0 = time.perf_counter()
-        an._handovers = None
-        hs = an.handovers()
-        self.speed("overlap rekenen < 0,6 s", time.perf_counter() - t0 < 0.6, "%.2f s" % (time.perf_counter() - t0))
-        case = load_expectations(self.fmls) or {}
-        want = case.get("overgang")
-        if want and not added:
-            w = hs[0].width if hs else None
-            self.check("overlap klopt met de testcase", w is not None and abs(w - want["breedte"]) <= want["speling"] and
-                       hs[0].worst.why == want.get("waarom", ""), "%s, verwacht %s m" % ("geen" if w is None else handover_text(hs[0], 3.0), fmt(want["breedte"], 1)))
-        bad = []
-        for h in hs:                                         # nameten: midden in de strook zien beide je goed, midden in een gat niet
-            pcs = [PosedCamera(an.cameras[i], an.res) for i in (h.a, h.b)]
-            for c in h.lines:
-                if abs(c.width) < 1.0:
-                    continue
-                x, y = (c.p[0] + c.far[0]) / 2.0, (c.p[1] + c.far[1]) / 2.0
-                z = app.stage.floor_all_at(x, y)
-                if z is None:
-                    continue
-                see = [s is not None and s[2] >= an.overlap_min for s in (pc.sample(x, y, z + an.target_h) for pc in pcs)]
-                if c.width > 0 and not all(see):
-                    bad.append((round(x, 1), round(y, 1), c.width))
-        self.check("overlap nagemeten: beide camera's zien het midden van de strook goed", not bad, bad[:4] or "%d lijnen" % sum(len(h.lines) for h in hs))
-        rows = handover_rows(an, app.mc_goal)
-        self.wait(lambda: mp.sig == rows and (not hs or app.canvas.find_withtag("strip")), 10)
-        self.check("Multicam: bovenaan de uitkomst in één zin", [str(lb.cget("text")) for lb in mp.lines] == [r[0] for r in rows] and rows,
-                   "; ".join(r[0] for r in rows))
-        cv = app.canvas
-        self.check("strook in de tekening", bool(cv.find_withtag("strip")) == bool(hs), len(cv.find_withtag("strip")))
-        if hs:
-            mp.lines[0].event_generate("<Button-1>")
-            lit = lambda: any(str(cv.itemcget(i, "fill")).upper() == STRIP_LIT for i in cv.find_withtag("strip") if cv.type(i) == "line")
-            self.check("klik op de zin: de plek licht op", self.wait(lit, 5))
-            self.check("en gaat daarna weer uit", self.wait(lambda: mp._flash_n == 0 and not lit(), 10))
-            self.shot("multicam overlap")
-        # ---- streven ----
-        g0 = app.mc_goal
-        mp.var_goal.set("abc")
-        mp.goal_typed(True)
-        self.check("streven: onzin wordt niet aangenomen", app.mc_goal == g0 and mp.var_goal.get() == short_num(g0), mp.var_goal.get())
-        app._hist_check(force=True)
-        mp.var_goal.set("7,5")
-        mp.goal_typed(True)
-        app._hist_check(force=True)
-        self.check("streven per project: 7,5 m", app.mc_goal == 7.5 and app.project_data()["overlap_goal"] == 7.5 and
-                   "streven" in app.history.label_undo, app.history.label_undo)
-        app.undo()
-        self.settle()
-        self.check("Ctrl+Z van het streven", app.mc_goal == g0 and mp.var_goal.get() == short_num(g0), app.mc_goal)
-        # ---- de zinnen en de grenzen, los van een show ----
-        mk = lambda w, why="", see=0.0: Handover(0, 1, [Crossing(w, see, why, (0.0, 0.0), (0.0, abs(w)))] * 3)
-        got = [(handover_state(mk(w), 3.0), w) for w in (6.5, 3.0, 2.0, 0.01, -4.0)]
-        self.check("overlap: ruim of precies genoeg, smal, geen", [s for s, _w in got] == ["ok", "ok", "smal", "geen", "geen"], got)
-        zin = [handover_text(mk(-27.0, "klein", 24.0), 3.0), handover_text(mk(-4.0, "uit"), 3.0), handover_text(mk(2.0), 3.0)]
-        self.check("overlap: 'te klein' en 'niet in beeld' apart", "24 m" in zin[0] and "27 m" in zin[0] and "te klein" in zin[0] and
-                   "niet in beeld" in zin[1] and "streeft naar 3 m" in zin[2], zin)
-        self.check("oud project: streven 3 m, naast elkaar", project_from_dict({})["goal"] == 3.0 and project_from_dict({})["screens"] == "naast" and
-                   valid_goal("x") == valid_goal(99) == 3.0)
+        pcs = [i for i in an.group]
+        want = [sum(an.per_cam[i][k] is not None for i in pcs) for k in range(len(an.cells))]
+        self.check("overlap: telt wat de camera's in beeld hebben", list(an.seen) == want, "%d plekken door 2 of meer" % sum(v > 1 for v in want))
+        nn = max(1, sum(1 for c in an.counted if c))
+        pct = 100.0 * sum(1 for v, c in zip(want, an.counted) if c and v > 1) / nn
+        self.check("overlap: percentage klopt met de kaart", abs(an.group_stats["overlap"] - pct) < 1e-6, fmt(pct, 1, "%"))
+        cols = an.colors("overlap", None)
+        bad = sum(1 for v, c, col in zip(want, an.counted, cols) if c and col != COUNT_COLORS[min(v, len(COUNT_COLORS) - 1)])
+        self.check("overlap: kleur per aantal camera's", not bad, bad)
         need, have = app.mc_frame.winfo_reqheight(), app.mc_canvas.winfo_height()
         self.check("tabblad Multicam: alles te bereiken", need <= have or bool(app.mc_bar.winfo_manager()), "%d van %d px" % (have, need))
         n = [0]
@@ -22311,6 +21711,8 @@ class SelfTest:
         self.wait(lambda: time.time() - t0 > 0.6, 3)
         app.mc_frame.unbind("<Configure>", fid)
         self.check("tabblad Multicam: staat stil", n[0] < 4, n[0])
+        old = project_from_dict({"overlap_goal": 7.5})
+        self.check("project van v0.040 of ouder opent gewoon", old["screens"] == "naast" and "goal" not in old)
 
     def _mc_screens(self):
         """v0.040: schermen naast of boven elkaar, in eigen volgorde."""
@@ -24074,8 +23476,7 @@ nieuwe versie|instellingen
 sneltoetsen|toetsen
 twee camera's laten samenwerken|multicam
 wat is overlap|overlap
-hoeveel overlap heb ik nodig|overlap
-wat betekent de paarse strook|overlap
+waar zien twee camera's hetzelfde|overlap
 schermen boven elkaar|schermen
 monitors omwisselen|schermen
 podiumcamera en zaalcamera|multicam
