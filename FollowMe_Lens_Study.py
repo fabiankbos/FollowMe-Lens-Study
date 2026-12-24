@@ -58,7 +58,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.042"
+VERSION = "v0.042.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -143,7 +143,13 @@ TEXTS = {
     "lg_miss": ("Mist (gearceerd)", None),
     "miss": ("mist %s", None),
     "lg_pxm": ("(px/m; tussen haakjes: persoon 1,80 m in beeld)", None),
-    "lg_gap": ("Gat: geen camera >= %d px/m (gearceerd)", None),
+    "lg_gap": ("Gat: geen bruikbare camera", None),
+    # alleen in de PDF (v0.042.1): zelfde vaktermen, leesbaar voor wie het programma niet kent
+    "lg_pdf_one": ("In beeld bij 1 camera", None),
+    "lg_pdf_small": ("Overlap, niet op beide bruikbaar", None),
+    "lg_pdf_two": ("Overlap, op beide bruikbaar", None),
+    "lg_pdf_small_n": ("Overlap, op minder dan 2 bruikbaar", None),
+    "lg_pdf_two_n": ("Overlap, op minstens 2 bruikbaar", None),
     "lg_note1": ("Gemeten op %s boven het podium,", None),
     "lg_note2": ("beeldresolutie %s, px/m op horizontale resolutie.", None),
     "lg_note3": ("Persoon 1,80 m = px/m x 1,8 pixels hoog.", None),
@@ -186,10 +192,13 @@ TEXTS = {
     "hw_blk1": ("Er staat iets tussen de camera en de plek, zoals truss, decor of een LED-wall. De camera ziet daar "
                 "niemand, hoe goed de lens ook is.", None),
     "hw_gap_h": ("Gat (gearceerd)", None),
-    "hw_gap1": ("Plek waar geen enkele camera van de multicam-groep bruikbaar is (zicht vrij en >= %d px/m).", None),
-    "hw_mc_h": ("Gedeeld en Overlap (multicam)", None),
-    "hw_mc1": ("Gedeeld: per plek de beste camera van de groep.", None),
-    "hw_mc2": ("Overlap: op hoeveel schermen je de plek ziet. Gearceerd: op twee schermen, maar op minstens één te klein om te volgen.", None),
+    "hw_gap1": ("Geen enkele camera is hier bruikbaar (vrij zicht en minstens %d px/m).", None),
+    "hw_mc_h": ("Multicam", None),
+    "hw_mc0": ("Meerdere camera's werken samen voor het beste resultaat. Elke camera neemt een deel van de tracking area "
+               "voor zijn rekening.", None),
+    "hw_mc1": ("Gedeeld: de beeldkwaliteit van de beste camera op elke plek.", None),
+    "hw_mc2": ("Overlap: plekken die twee camera's zien. Gearceerd: niet op beide bruikbaar.", None),
+    "hw_mc2_n": ("Overlap: plekken die meerdere camera's zien. Gearceerd: op minder dan twee bruikbaar.", None),
     "hw_cam_h": ("Het camerabeeld lezen", None),
     "hw_cam1": ("Wat de camera ziet, met de echte lensvervorming uit het Follow-Me-lensprofiel.", None),
     "hw_cam2": ("Gekleurde punten zijn de heatmap op doelhoogte, donkere punten zijn geblokkeerd.", None),
@@ -206,7 +215,7 @@ TEXTS = {
     "hw_prj_target_v": ("%s boven het podium", None),
     "hw_prj_res": ("Beeldresolutie", None),
     "hw_prj_model": ("Camera", None),
-    "hw_prj_overlap": ("Gat bij multicam onder", None),
+    "hw_prj_overlap": ("Bruikbaar vanaf", None),
     "hw_prj_grid": ("Rastermaat heatmap", None),
     # --- Follow-Me-instellingen ---
     "fm_title": ("Follow-Me-instellingen", None),
@@ -296,9 +305,13 @@ TEXTS = {
     "scale_m": ("%d m", None),
     # --- multicam ---
     "mc_title": ("Multicam", None),
-    "mc_sub": ("%d samenwerkende camera's  •  gedeelde heatmap en overlap", None),
-    "mc_shared": ("Gedeeld – beste camera per plek", None),
-    "mc_overlap": ("Overlap – op hoeveel schermen zie je de plek", None),
+    "mc_sub": ("%d camera's die samen de tracking area in beeld brengen", None),
+    "mc_shared": ("Gedeeld", None),
+    "mc_shared_x": ("– beeldkwaliteit van de beste camera op elke plek", None),
+    "mc_overlap": ("Overlap", None),
+    "mc_overlap_x": ("– waar de camerabeelden elkaar overlappen", None),
+    "mc_use_x": ("– deel van het gebied met vrij zicht en minstens %d px/m", None),
+    "mc_small": ("te klein (< %d px/m)", None),
     "mc_use": ("Bruikbaar", None),
     "use_small": ("te klein", None),
     "use_out": ("niet in beeld", None),
@@ -2309,7 +2322,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.042"               # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.042.1"             # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -6546,19 +6559,32 @@ def _pdf_hatch(pdf, x, y, w, h, col, step=3.0, lw=0.5):
     pdf.polylines(segs, col, lw)
 
 
-def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True, miss=False):
+def pdf_overlap_items(n_cam):
+    """Legenda Overlap in de PDF (v0.042.1): zelfde kleuren als op het scherm, uitgeschreven voor een lezer van buiten."""
+    keys = ("lg_none", "lg_pdf_one", "lg_pdf_small", "lg_pdf_two") if n_cam <= 2 else (
+        "lg_none", "lg_pdf_one", "lg_pdf_small_n", "lg_pdf_two_n")
+    return list(zip(OVERLAP_COLORS, [tx(k) for k in keys]))
+
+
+def _pdf_term(pdf, x, y, term, rest):
+    """Kopje met een vakterm (vet) en daarachter de uitleg (gewoon) (v0.042.1)."""
+    pdf.text(x, y, term, 9.5, True)
+    pdf.text(x + text_width(term + " ", 9.5, True), y, rest, 9.0, False, PDF_MUTED)
+
+
+def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True, miss=False, n_cam=2):
     pdf.text(x, y, title or tx("lg_title"), 9.5, True)
     y += 14
-    for col, text in legend_items(mode):
+    for k, (col, text) in enumerate(pdf_overlap_items(n_cam) if mode == "overlap" else legend_items(mode)):
         pdf.rect(x, y - 8, 12, 9, fill=col)
-        if text == tx("lg_small"):
+        if mode == "overlap" and k == 2:
             _pdf_hatch(pdf, x, y - 8, 12, 9, OVERLAP_HATCH, 2.5)
         pdf.text(x + 18, y, text, 8.5)
         y += 13
     if mode == "shared":
         pdf.rect(x, y - 8, 12, 9, fill="#FFFFFF", stroke=PDF_LINE, lw=0.4)
         _pdf_hatch(pdf, x, y - 8, 12, 9, GAP_COLOR, 2.5)
-        pdf.text(x + 18, y, tx("lg_gap", round(usable_min())), 8.5)
+        pdf.text(x + 18, y, tx("lg_gap"), 8.5)
         y += 13
     if miss:
         pdf.rect(x, y - 8, 12, 9, fill=COLOR_NOT_VISIBLE)
@@ -6759,8 +6785,9 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
     y += 12
     if multi:
         y = _pdf_section(pdf, rx, y, tx("hw_mc_h"), cw)
+        y = _pdf_para(pdf, rx, y, tx("hw_mc0"), cw)
         y = _pdf_para(pdf, rx, y, tx("hw_mc1"), cw)
-        y = _pdf_para(pdf, rx, y, tx("hw_mc2"), cw)
+        y = _pdf_para(pdf, rx, y, tx("hw_mc2" if len(analysis.group) <= 2 else "hw_mc2_n"), cw)
         y += 6
         pdf.rect(rx, y - 8, 14, 10, fill="#FFFFFF", stroke=PDF_LINE, lw=0.4)
         _pdf_hatch(pdf, rx, y - 8, 14, 10, GAP_COLOR, 2.5)
@@ -7311,11 +7338,15 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
         _pdf_plan(pdf, (28, 336, 786, 232), stage, analysis, "off", None)
 
     def page_multicam():
-        pdf.text(28, 70, tx("mc_shared"), 9.5, True)
+        _pdf_term(pdf, 28, 70, tx("mc_shared"), tx("mc_shared_x"))
         _pdf_plan(pdf, (28, 76, 380, 250), stage, analysis, "shared", None)
-        pdf.text(434, 70, tx("mc_overlap"), 9.5, True)
+        _pdf_term(pdf, 434, 70, tx("mc_overlap"), tx("mc_overlap_x"))
         _pdf_plan(pdf, (434, 76, 380, 250), stage, analysis, "overlap", None)
         heads, rows, use = multicam_table(analysis)
+        # Dekking telt alle gebieden samen, Bruikbaar per gebied: naast elkaar lijkt dat tegenstrijdig (v0.042.1)
+        rows = [q for q in rows if q[0] != tx("col_cover")]
+        low = round(usable_min())
+        use = [(name, [tx("mc_small", low) if v == tx("use_small") else v for v in vals]) for name, vals in use]
         ty = 352
         colw = min(130.0, 440.0 / max(1, len(heads)))
         pdf.rect(28, ty - 12, 560, 16, fill=PDF_FILL)
@@ -7336,11 +7367,12 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
                 ty += 14
             return ty
         ty = lines(rows, ty) + 10
-        pdf.text(28, ty, tx("mc_use"), 9.5, True)
+        _pdf_term(pdf, 28, ty, tx("mc_use"), tx("mc_use_x", low))
         lines(use, ty + 16)
         y = _pdf_legend(pdf, 620, 344, "shared", analysis.res_label, analysis.target_h, tx("lg_shared"),
                         footnote=False)
-        y = _pdf_legend(pdf, 620, y + 6, "overlap", analysis.res_label, analysis.target_h, tx("lg_overlap"))
+        y = _pdf_legend(pdf, 620, y + 6, "overlap", analysis.res_label, analysis.target_h, tx("lg_overlap"),
+                        n_cam=len(analysis.group))
         if not all(analysis.counted):                         # plekken die geen enkele camera telt
             pdf.rect(620, y - 4, 12, 9, fill=ta_legend_color())
             pdf.text(638, y + 4, tx("ta_out"), 8.5)
@@ -19246,20 +19278,21 @@ PDF_KEYS_GONE = ["cp_values", "v_profile", "v_fov", "v_flip", "v_ptr", "v_height
 # Teksten van het PDF-pakket (v0.028) die in een PDF met alle onderdelen, een persoon en multicam staan
 PDF_KEYS_PKG = ["cv_venue", "cv_client", "cv_date", "cv_author", "cv_rev", "cv_export", "cv_note",
                 "cv_cams", "cv_made", "ft_export", "hw_title", "hw_sub", "hw_pxm_h", "hw_pxm1", "hw_pxm2", "hw_pxm_ex",
-                "hw_col_h", "hw_cal", "hw_blk_h", "hw_blk1", "hw_miss_h", "hw_miss1", "hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_cam_h",
+                "hw_col_h", "hw_cal", "hw_blk_h", "hw_blk1", "hw_miss_h", "hw_miss1", "hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc0", "hw_mc1", "hw_mc2",
+                "hw_cam_h",
                 "hw_cam1", "hw_cam2", "hw_cam3", "hw_cam4", "hw_angle", "hw_fm_h", "hw_fm1", "hw_prj_h", "hw_prj_target",
                 "hw_prj_target_v", "hw_prj_res", "hw_prj_model", "hw_prj_overlap", "hw_prj_grid", "fm_title", "fm_sub",
                 "fm_xp", "fm_yp", "fm_zp", "fm_xr", "fm_yr", "fm_zr", "fm_hfov", "fm_vfov", "fm_mirror", "fm_flip",
                 "fm_note1", "fm_note2", "ps_title", "ps_name", "ps_len",
                 "ps_px", "ps_state", "op_title", "op_sub", "op_mon"]
 # Alleen met multicam aan (hoe lees je dit: gat, gedeeld/overlap, overlapgrens; operator: groep)
-PDF_KEYS_PKG_MC = ["hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc1", "hw_mc2", "hw_prj_overlap"]
+PDF_KEYS_PKG_MC = ["hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc0", "hw_mc1", "hw_mc2", "hw_prj_overlap"]
 # Alleen in het overzicht als er 2 of meer camera's zijn (met 1 camera staat daar de heatmap)
 PDF_KEYS_MULTI_CAM = ["ov_setup", "ov_setup1", "ov_setup2"]
 # Extra teksten in een PDF met multicam aan
-PDF_KEYS_MC = ["mc_title", "mc_sub", "mc_shared", "mc_overlap", "mc_use", "mc_xyz", "mc_pxm",
-               "lg_shared", "lg_overlap", "lg_none", "lg_one",
-               "lg_two", "lg_small", "lg_gap", "lg_note1", "lg_note2", "lg_note3"]
+PDF_KEYS_MC = ["mc_title", "mc_sub", "mc_shared", "mc_shared_x", "mc_overlap", "mc_overlap_x", "mc_use", "mc_use_x", "mc_xyz", "mc_pxm",
+               "lg_shared", "lg_overlap", "lg_none", "lg_pdf_one",
+               "lg_pdf_two", "lg_pdf_small", "lg_gap", "lg_note1", "lg_note2", "lg_note3"]
 
 
 def load_expectations(fmls):
@@ -19354,8 +19387,8 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("zichtlijn", "namen van gebieden", "zichtlijn precies nagerekend", "gebieden", "help, wizard en melden", "PDF", "opslaan en openen")
-ZT_ADVICE = ("gericht", "de zichtlijn rekent anders (precies nagerekend) en de namen in de PDF")
+ZT_CHANGED = ("PDF", "PDF-pakket", "multicam en heatmap-modi", "namen van gebieden")
+ZT_ADVICE = ("snel", "alleen teksten op de multicam-pagina en in Hoe lees je dit van de PDF")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -22250,6 +22283,14 @@ class SelfTest:
         missing = [k for k in PDF_KEYS_MC if _pdf_key_bytes(k) not in txt]
         self.check("multicam-PDF met alle %d multicam-teksten" % len(PDF_KEYS_MC), txt and not missing,
                    ", ".join(missing) or "%d kB" % (os.path.getsize(tmp) // 1024))
+        old = [t for t in ("samenwerkende camera's", "Op 1 scherm", "Op 2 schermen", "Gat: geen camera", "van de multicam-groep")
+               if _pdf_str(t)[1:-1] in txt]
+        self.check("multicam-PDF: leesbaar voor buitenstaanders, geen teksten van het scherm (v0.042.1)", txt and not old, ", ".join(old))
+        page = re.search(re.escape(_pdf_key_bytes("mc_shared_x")) + rb".*?" + re.escape(_pdf_key_bytes("lg_pdf_two")), txt, re.S)
+        self.check("multicam-pagina: geen regel Dekking naast Bruikbaar", page and _pdf_str(tx("col_cover")) not in page.group(0) and
+                   _pdf_str(tx("use_small")) not in page.group(0))
+        self.check("legenda overlap: met 3 camera's geen 'beide'", [t for _c, t in pdf_overlap_items(3)][2:] == [
+            tx("lg_pdf_small_n"), tx("lg_pdf_two_n")] and not any("beide" in t for _c, t in pdf_overlap_items(4)))
         labels = list(app.cmb_heat.cget("values"))
         self.check("heatmap-keuzes met multicam", labels == [HEAT_LABEL[k] for k, _l in HEAT_MODES], labels)
         for key, label in HEAT_MODES:
