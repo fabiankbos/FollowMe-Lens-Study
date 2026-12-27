@@ -58,7 +58,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.043"
+VERSION = "v0.043.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2322,7 +2322,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.043"             # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.043.1"             # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -2592,6 +2592,7 @@ def good_text(split):
 
 
 MISS_MIN = 5.0               # %; mist een lens meer dan dit van de tracking area, dan staat dat voorop (v0.036)
+LENS_PACK = ("2.3 mm", "2.8 mm", "4 mm", "6 mm", "8 mm")      # AFR: de lenzen die er standaard zijn (Fabian 27-12)
 SPLIT_NEAR = 5.0             # %-punt; lenzen die zo dicht bij de meeste bruikbare dekking zitten doen mee voor 'beste'
 
 
@@ -8265,6 +8266,7 @@ HL_MAX_SEGS = 600          # markering (Aanwijzen): hooguit zoveel lijnen, de la
 WORLD_ROWS = 8             # lijst Lagen en blokken: minstens zoveel regels hoog
 PICK_TOL_PX = 6            # px; zo dicht bij een lijn telt een klik in Aanwijzen
 SNAP_PX = 14               # px; zo dicht bij een punt uit de tekening klikt een catwalkpunt daarop vast
+HANG_MODES = ("hang_truss", "hang_block", "hang_walk")
 HANG_COLOR = "#8E44EC"     # paars: waar de camera mag hangen en de voorstellen
 PICK_HOVER = "#FFD400"     # geel: object onder de muis
 PICK_SEL = "#38B6FF"       # gekozen in de lijst / met Aanwijzen
@@ -8589,9 +8591,9 @@ class DxfScene:
                         best = g
         return best
 
-    def pick_layers(self, x, y, tol, skip=None):
+    def pick_layers(self, x, y, tol, skip=None, kind=None):
         """Per laag de groep die het dichtst bij (x, y) ligt, binnen tol meter -> [groep], dichtstbij eerst. Op een plek liggen vaak
-        meer dingen over elkaar (truss, lamp, takel, zaal)."""
+        meer dingen over elkaar (truss, lamp, takel, zaal). kind(groep) = binnen een laag nog per soort uitsplitsen."""
         if self._pick is None:
             self.prepare_pick()
         xy, gg, buckets = self._pick
@@ -8603,7 +8605,7 @@ class DxfScene:
                     if skip is not None and skip(g):
                         continue
                     d = math.sqrt(_dist2_seg(x, y, *xy[4 * k:4 * k + 4]))
-                    lay = self.geo.groups[g][0]
+                    lay = (self.geo.groups[g][0], None if kind is None else kind(g))
                     if d <= tol and (lay not in near or d < near[lay][0]):
                         near[lay] = (d, g)
         return [g for _d, g in sorted(near.values())]
@@ -8738,15 +8740,21 @@ HANG_NO_SIDE = 2.0               # m; hangt de camera zo dicht boven het midden,
 HANG_MIN_Z = 2.0                 # m
 HANG_STEP = 1.0                  # m; eerste ronde: om de meter langs truss of catwalk
 HANG_FINE = 0.25                 # m; tweede ronde rond de beste plekken
-HANG_MAX = 80                    # hooguit zoveel plekken in de eerste ronde (langer = grotere stap)
+HANG_MAX = 120                   # hooguit zoveel plekken per truss, blok of catwalk in de eerste ronde (langer = grotere stap)
 HANG_CELLS = 260                 # plekken van de tracking area in de eerste ronde
 HANG_CELLS_FINE = 1200           # idem bij het bijstellen van de drie voorstellen
 HANG_CELLS_END = 6000            # idem voor de getallen in het venster
 HANG_APART = 3.0                 # m; zo ver liggen voorstellen minstens uit elkaar
-HANG_APART_PART = 0.1            # en minstens dit deel van alle lengte samen
+HANG_APART_PART = 0.1            # en minstens dit deel van alle lengte samen,
+HANG_APART_MAX = 6.0             # m; maar nooit meer dan dit (een heel spantenraster is honderden meters)
 HANG_ANGLE_COST = 20.0           # %-punt; een te platte of te steile plek wint alleen als hij zoveel meer bruikbaar ziet
 RAY_CELL = 1.0                   # m; blokjes van RayIndex
 HANG_BEST_ANGLE = 40.0           # graden; bij gelijke uitkomst de plek met de inkijkhoek die hier het dichtst bij ligt
+HANG_EDGE = 0.10                 # deel van het beeld dat rondom de tracking area vrij blijft
+HANG_FILL_STEP = 2.0             # %-punt; kleinere verschillen in beeldvulling tellen als gelijk
+# een stuk truss in een bloknaam: h30v-l300, s36r-l240, S41-D2000-A022, H40V-450 (dus geen nummer als H260176-120)
+TRUSS_PIECE = re.compile(r"(?<![a-z0-9])[hsfe]\d{2}[a-z]?[-_ ][lrcda]?\d", re.I)
+NO_TRUSS = re.compile(r"motor|takel|hoist|pickup|pick-up", re.I)
 
 
 class HangSpot:
@@ -8757,7 +8765,13 @@ class HangSpot:
     def __init__(self, kind, name, path, height=None):
         self.kind, self.name, self.path, self.height = kind, name, path, height
 
+    def loose(self):
+        """Een blok zonder trussen: losse plekken om de meter, geen lijnen."""
+        return all(len(q) == 1 for q in self.path)
+
     def length(self):
+        if self.loose():
+            return float(len(self.path))
         return sum(math.dist(a[:2], b[:2]) for line in self.path for a, b in zip(line, line[1:]))
 
     def heights(self):
@@ -8771,7 +8785,8 @@ class HangSpot:
     def points(self, step):
         """Plekken om de step meter langs de lijnen -> [(x, y, z)]."""
         out = []
-        for line in self.path:
+        every = max(1, int(math.ceil(step - 1e-9))) if self.loose() else 1
+        for line in self.path[::every]:
             if len(line) == 1:
                 out.append(line[0])
                 continue
@@ -8791,22 +8806,33 @@ class HangSpot:
         return [(x, y, z if self.height is None else self.height) for x, y, z in out if self.height is not None or z is not None]
 
 
-def truss_cells(scene, g, x, y):
-    """Het aaneengesloten stuk van een laag onder een klik (groep g op x, y) -> {(i, j): (laagste z, hoogste z)} in vakjes van
-    HANG_CELL. Een truss is getekend als losse stukken van verschillende blokken: alles op dezelfde laag dat tegen elkaar ligt,
-    hoort bij elkaar."""
-    geo, C = scene.geo, HANG_CELL
-    layer = geo.groups[g][0]
-    mine = [lay == layer for lay, _p in geo.groups]
-    vox = {}                                                  # (i, j, k) -> laagste z
-    floor = math.floor
+def truss_rank(scene, g):
+    """0 = een stuk truss, 1 = laag of blok met truss in de naam, 2 = iets anders, None = een motor of takel (nooit een truss)."""
+    lay, path = scene.geo.groups[g]
+    if NO_TRUSS.search(path[-1] if path else lay) or NO_TRUSS.search(lay):
+        return None
+    if path and TRUSS_PIECE.search(path[-1]):
+        return 0
+    return 1 if "truss" in (lay + " " + " ".join(path)).lower() else 2
+
+
+def truss_vox(scene, layer, pieces):
+    """Alles van een laag in blokjes van HANG_CELL -> {(i, j, k): [laagste z, hoogste z]}; pieces = alleen stukken truss, zonder de
+    pijpen en klemmen eraan. Blijft bewaard zolang de tekening open is."""
+    store = scene.__dict__.setdefault("_truss", {})
+    vox = store.get((layer, pieces))
+    if vox is not None:
+        return vox
+    geo, C, floor = scene.geo, HANG_CELL, math.floor
+    mine = [q[0] == layer and (not pieces or truss_rank(scene, k) == 0) for k, q in enumerate(geo.groups)]
+    vox = store[(layer, pieces)] = {}
 
     def edge(a, b):
         n = int(math.dist(a, b) / (C * 0.8)) + 1
         for q in range(n + 1):
             f = q / n
-            px, py, pz = a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f
-            key = (floor(px / C), floor(py / C), floor(pz / C))
+            pz = a[2] + (b[2] - a[2]) * f
+            key = (floor((a[0] + (b[0] - a[0]) * f) / C), floor((a[1] + (b[1] - a[1]) * f) / C), floor(pz / C))
             old = vox.get(key)
             if old is None:
                 vox[key] = [pz, pz]
@@ -8823,11 +8849,16 @@ def truss_cells(scene, g, x, y):
             edge(a, b)
             edge(b, c)
             edge(c, a)
-    if not vox:
-        return {}
-    ci, cj = x / C - 0.5, y / C - 0.5
-    near = min(math.hypot(v[0] - ci, v[1] - cj) for v in vox)
-    seed = max((v for v in vox if math.hypot(v[0] - ci, v[1] - cj) <= near + 0.5), key=lambda v: v[2])
+    return vox
+
+
+def truss_part(scene, layer, pieces, seed):
+    """Het aaneengesloten stuk waar blokje seed bij hoort -> {(i, j): (laagste z, hoogste z)}; ook dit blijft bewaard."""
+    vox = truss_vox(scene, layer, pieces)
+    parts = scene.__dict__.setdefault("_truss_parts", {})
+    got = parts.get((layer, pieces, seed))
+    if got is not None:
+        return got
     seen, todo = {seed}, [seed]
     while todo:
         i, j, k = todo.pop()
@@ -8843,15 +8874,34 @@ def truss_cells(scene, g, x, y):
         lo, hi = vox[v]
         old = out.get(v[:2])
         out[v[:2]] = (lo, hi) if old is None else (min(lo, old[0]), max(hi, old[1]))
+    for v in seen:
+        parts[(layer, pieces, v)] = out
     return out
+
+
+def truss_cells(scene, g, x, y):
+    """Het aaneengesloten stuk van een laag onder een klik (groep g op x, y) -> {(i, j): (laagste z, hoogste z)} in vakjes van
+    HANG_CELL. Een truss is getekend als losse stukken van verschillende blokken: alles op dezelfde laag dat tegen elkaar ligt,
+    hoort bij elkaar."""
+    layer, pieces = scene.geo.groups[g][0], truss_rank(scene, g) == 0
+    vox = truss_vox(scene, layer, pieces)
+    if not vox:
+        return {}
+    ci, cj = x / HANG_CELL - 0.5, y / HANG_CELL - 0.5
+    near = min(math.hypot(v[0] - ci, v[1] - cj) for v in vox)
+    seed = max((v for v in vox if math.hypot(v[0] - ci, v[1] - cj) <= near + 0.5), key=lambda v: v[2])
+    return truss_part(scene, layer, pieces, seed)
 
 
 def truss_spot(scene, g, x, y, name="Truss"):
     """HangSpot van de truss onder een klik, of None. Recht = één lijn door het midden; een cirkel, hoek of raster = de lijn
     die door de vakjes loopt."""
     cells = truss_cells(scene, g, x, y)
-    if not cells:
-        return None
+    return None if not cells else HangSpot("truss", name, truss_path(cells))
+
+
+def truss_path(cells):
+    """Lijnen langs het midden van een aaneengesloten stuk truss, met de onderkant als hoogte."""
     C = HANG_CELL
     pts = [((i + 0.5) * C, (j + 0.5) * C, z[0]) for (i, j), z in cells.items()]
     every = len(pts)
@@ -8891,7 +8941,7 @@ def truss_spot(scene, g, x, y, name="Truss"):
             line = [at(min(t1, t0 + q + 0.5)) + (low[q],) for q in qs]
             if len(line) == 1:
                 line = [at(t0) + (low[qs[0]],), at(t1) + (low[qs[0]],)]
-        return HangSpot("truss", name, [line])
+        return [line]
     # geen recht stuk: middens van de vakjes in een straal, hooguit om de halve meter één
     grid = {(i, j): z[0] for (i, j), z in cells.items()}
     left, mids = set(grid), []
@@ -8902,18 +8952,17 @@ def truss_spot(scene, g, x, y, name="Truss"):
         left.difference_update(near)
         mids.append(((sum(q[0] for q in near) / len(near) + 0.5) * C, (sum(q[1] for q in near) / len(near) + 0.5) * C,
                      min(grid[q] for q in near)))
-    return HangSpot("truss", name, chain_points(mids, 1.2))
+    return [thin_line(q, 0.35) for q in chain_points(mids, 1.2)]
 
 
 def find_truss(scene, x, y, tol, name="Truss", skip=None):
     """De truss onder een klik -> (HangSpot of None, lengte van wat er te groot was of 0). Ligt er meer over elkaar, dan gaat een
-    laag of blok met truss in de naam voor, daarna wat het dichtst bij de klik ligt. Korter dan HANG_MIN_LEN is een los onderdeel
-    (lamp, takel), langer dan HANG_MAX_LEN het dak of de hele zaal; lager dan HANG_MIN_Z staat het op de grond."""
-    def named(g):
-        lay, path = scene.geo.groups[g]
-        return "truss" in (lay + " " + " ".join(path)).lower()
+    stuk truss voor, dan een laag of blok met truss in de naam, daarna wat het dichtst bij de klik ligt. Motoren tellen nooit.
+    Korter dan HANG_MIN_LEN is een los onderdeel (lamp, takel), langer dan HANG_MAX_LEN het dak of de hele zaal; lager dan
+    HANG_MIN_Z staat het op de grond."""
     big = 0.0
-    for g in sorted(scene.pick_layers(x, y, tol, skip), key=lambda q: not named(q)):
+    found = [(truss_rank(scene, g), n, g) for n, g in enumerate(scene.pick_layers(x, y, tol, skip, lambda q: truss_rank(scene, q)))]
+    for _rank, _n, g in sorted(q for q in found if q[0] is not None):
         spot = truss_spot(scene, g, x, y, name)
         n = 0.0 if spot is None else spot.length()
         if n > HANG_MAX_LEN:
@@ -8921,6 +8970,59 @@ def find_truss(scene, x, y, tol, name="Truss", skip=None):
         elif n >= HANG_MIN_LEN and spot.heights()[1] >= HANG_MIN_Z:
             return spot, 0.0
     return None, big
+
+
+def block_spot(scene, target, name="Blok"):
+    """Alles waar een camera kan hangen in een heel blok (of hele laag) -> HangSpot of None. Zitten er stukken truss in, dan zijn dat
+    alle trussen; anders de onderkant van het hele blok, om de meter."""
+    groups = scene.members(target)
+    ranks = {g: truss_rank(scene, g) for g in groups}
+    best = 0 if 0 in ranks.values() else 1                    # geen herkenbare stukken: dan wat op een trusslaag ligt
+    pieces = [g for g in groups if ranks[g] == best]
+    C, mine, path = HANG_CELL, set(pieces or groups), []
+    geo, seen = scene.geo, set()
+    if pieces:
+        for (a, b), g in zip(geo.segs, geo.seg_g):
+            if g in mine:
+                key = (math.floor(a[0] / C), math.floor(a[1] / C), math.floor(a[2] / C))
+                lay = geo.groups[g][0]
+                if (lay, key) in seen:
+                    continue
+                cells = truss_part(scene, lay, best == 0, key)
+                if (lay, id(cells)) not in seen:
+                    seen.add((lay, id(cells)))
+                    for line in truss_path(cells):
+                        if max(q[2] for q in line) >= HANG_MIN_Z and \
+                                HANG_MIN_LEN <= sum(math.dist(p[:2], q[:2]) for p, q in zip(line, line[1:])) <= HANG_MAX_LEN:
+                            path.append(line)
+                seen.add((lay, key))
+        return HangSpot("blok", name, path) if path else None
+    low = {}
+    step = 1.0
+    shapes = [(q, g) for q, g in zip(geo.segs, geo.seg_g) if g in mine] + [(q, g) for q, g in zip(geo.tris, geo.tri_g) if g in mine]
+    for q, _g in shapes:                                      # elk vak van 1 m dat het blok raakt, met de laagste hoogte daar
+        for a, b in zip(q, q[1:] + q[:1]):
+            n = int(math.dist(a, b) / 0.5) + 1
+            for k in range(n + 1):
+                f = k / n
+                x, y, z = a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f
+                key = (math.floor(x / step), math.floor(y / step))
+                old = low.get(key)
+                if old is None or z < old[2]:
+                    low[key] = (x, y, z)
+    path = [[q] for _k, q in sorted(low.items()) if q[2] >= HANG_MIN_Z]
+    return HangSpot("blok", name, path) if path else None
+
+
+def thin_line(pts, tol):
+    """Lijn met minder punten: wat minder dan tol meter van de rechte af ligt, valt weg (de lengte klopt dan weer)."""
+    if len(pts) < 3:
+        return pts
+    (x0, y0), (x1, y1) = pts[0][:2], pts[-1][:2]
+    far, k = max((_dist2_seg(q[0], q[1], x0, y0, x1, y1), n) for n, q in enumerate(pts[1:-1], 1))
+    if far <= tol * tol and math.dist(pts[0][:2], pts[-1][:2]) > tol:
+        return [pts[0], pts[-1]]
+    return thin_line(pts[:k + 1], tol)[:-1] + thin_line(pts[k:], tol)
 
 
 def chain_points(pts, gap):
@@ -8943,9 +9045,10 @@ def chain_points(pts, gap):
 class HangPlace:
     """Eén uitkomst: plek, richting en lens met de verdeling van de tracking area."""
 
-    def __init__(self, x, y, z, pan=0.0, tilt=0.0, lens="", split=None, angle=0.0, bad="", spot=None):
+    def __init__(self, x, y, z, pan=0.0, tilt=0.0, lens="", split=None, angle=0.0, bad="", spot=None, fill=0.0, room=0.0):
         self.x, self.y, self.z, self.pan, self.tilt, self.lens = x, y, z, pan, tilt, lens
         self.split, self.angle, self.bad, self.spot = split, angle, bad, spot
+        self.fill, self.room = fill, room                     # % van het beeld dat de tracking area vult; ruimte rondom (deel van het beeld)
 
     def usable(self):
         return self.split[0] + self.split[1]
@@ -8956,15 +9059,44 @@ class HangPlace:
         return cam
 
 
-def hang_best(places):
-    """De beste plek: eerst hoeveel er bruikbaar is (goed + matig), wie daarin hooguit SPLIT_NEAR onder de hoogste zit doet mee;
-    daarvan wint het meeste goed. Plat of steil kost HANG_ANGLE_COST, dus dat wint alleen als er weinig beters is.
-    Bij gelijke stand: de gunstigste inkijkhoek, dan de breedste lens (de volgspotter ziet meer eromheen)."""
-    worth = lambda p: p.usable() - (HANG_ANGLE_COST if p.bad else 0.0)
-    top = max(worth(p) for p in places)
-    near = [p for p in places if worth(p) >= top - SPLIT_NEAR - 1e-9]
-    return max(near, key=lambda p: (round(p.split[0] - (HANG_ANGLE_COST if p.bad else 0.0)), -round(abs(p.angle - HANG_BEST_ANGLE) / 5.0),
-                                    LENS_BY_NAME[p.lens].hfov if p.lens else 0.0))
+def hang_best(places, same=False):
+    """De beste plek (Fabian 27-12): eerst hoeveel er bruikbaar is (goed + matig), dan hoeveel daarvan goed is; wie hooguit
+    SPLIT_NEAR onder de hoogste zit doet mee. Daarvan wint wie de tracking area het grootst in beeld heeft, daarna de inkijkhoek.
+    same = lenzen op dezelfde plek: de langste lens met HANG_EDGE ruimte rondom. Tussen plekken onderling telt die ruimte zwaar mee,
+    maar niet als harde eis: anders hangt de camera helemaal achterin met een platte hoek (Disney).
+    Plat of steil kost HANG_ANGLE_COST, dus dat wint alleen als er weinig beters is."""
+    cost = lambda p: HANG_ANGLE_COST if p.bad else 0.0
+    for value in (lambda p: p.usable() - cost(p), lambda p: p.split[0] - cost(p)):
+        top = max(value(p) for p in places)
+        places = [p for p in places if value(p) >= top - SPLIT_NEAR - 1e-9]
+    if same:
+        places = [p for p in places if p.room >= HANG_EDGE - 0.005] or places
+    whole = lambda p: p.split[4] <= 1.0                       # valt er een stuk buiten beeld, dan telt een vol beeld bijna niet
+    frame = lambda p: p.fill * (0.5 + 0.5 * min(1.0, p.room / HANG_EDGE) if whole(p) else 0.2)
+    return max(places, key=lambda p: (round(frame(p) / HANG_FILL_STEP), -abs(p.angle - HANG_BEST_ANGLE)))
+
+
+def image_fill(posed, cells):
+    """(% van het beeld dat de tracking area vult, kleinste ruimte tot de rand als deel van het beeld). Valt er een plek buiten
+    beeld, dan is de ruimte 0."""
+    return samples_fill(posed, posed.sample_points(cells))
+
+
+def samples_fill(posed, samples):
+    """image_fill als de punten in beeld al bekend zijn."""
+    W, H = float(posed.W), float(posed.H)
+    pts, room = [], 0.5
+    for sm in samples:
+        if sm is None:
+            room = 0.0
+            continue
+        u, v = sm[0] / W, sm[1] / H
+        room = min(room, u, 1.0 - u, v, 1.0 - v)
+        pts.append((round(u, 4), round(v, 4)))
+    hull = hull2d(pts)
+    if len(hull) < 3:
+        return 0.0, room if pts else 0.0
+    return 50.0 * abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(hull, hull[1:] + hull[:1]))), room
 
 
 def hull2d(pts):
@@ -9084,7 +9216,8 @@ class HangSearch:
     cells = de plekken van de tracking area op doelhoogte; tris = OccTris (alles wat kan blokkeren) of leeg.
     spots leeg = de plek staat vast: alleen richting en lens, de voorstellen zijn dan verschillende lenzen."""
 
-    def __init__(self, cam, cells, res, spots=(), tris=None, most=3):
+    def __init__(self, cam, cells, res, spots=(), tris=None, most=3, lenses=None):
+        self.lenses = [l for l in LENSES if lenses is None or l.name in lenses]
         self.cam, self.res, self.spots, self.tris, self.most = cam, tuple(res), list(spots), tris, most
         self.cells = cells
         self.found, self.tried, self.back = [], 0, 0          # back = plekken overgeslagen omdat ze aan de achterkant liggen
@@ -9165,10 +9298,10 @@ class HangSearch:
         return tuple(100.0 * v / max(1, len(cells)) for v in n)
 
     # ---- richting ----
-    def aim(self, cam, cells, free, start=None):
+    def aim(self, cam, cells, free):
         """Beste richting voor deze plek en lens: cam.pan en cam.tilt worden gezet -> verdeling.
         Eerst het midden van alles wat hij kan zien; past dat niet in beeld, dan verder zoeken."""
-        seen = [c for c, ok in zip(cells, free) if ok] or cells
+        seen = cells                                          # de hele tracking area hoort in beeld, ook wat nu geblokkeerd is
         lens = cam.lens_obj()
         value = lambda sp: sp[0] * 1.1 + sp[1] + sp[2] * 0.001
 
@@ -9177,11 +9310,8 @@ class HangSearch:
             sp = self.split(cam, cells, free)
             return value(sp), cam.pan, cam.tilt, sp
 
-        if start is None:
-            n = len(seen)
-            cam.aim_at(sum(c[0] for c in seen) / n, sum(c[1] for c in seen) / n, sum(c[2] for c in seen) / n)
-        else:
-            cam.pan, cam.tilt = start
+        n = len(seen)
+        cam.aim_at(sum(c[0] for c in seen) / n, sum(c[1] for c in seen) / n, sum(c[2] for c in seen) / n)
         box = None
         for _ in range(3):                                    # midden van de uiterste hoeken, niet het zwaartepunt
             r, u, f = cam.basis()
@@ -9192,7 +9322,7 @@ class HangSearch:
                 hs.append(math.degrees(math.atan2(dx * r[0] + dy * r[1] + dz * r[2], c)))
                 vs.append(math.degrees(math.atan2(dx * u[0] + dy * u[1] + dz * u[2], c)))
             box = (min(hs), max(hs), min(vs), max(vs))
-            if start is not None or box[1] - box[0] > 200.0:
+            if box[1] - box[0] > 200.0:
                 break
             k = max(0.2, math.cos(math.radians(cam.tilt)))
             cam.pan = (cam.pan + (box[0] + box[1]) / 2.0 / k) % 360.0
@@ -9201,32 +9331,33 @@ class HangSearch:
         if best[3][4] > 0.0 or best[3][1] + best[3][2] > 0.0:
             p0, t0 = best[1], best[2]
             k = max(0.2, math.cos(math.radians(t0)))
-            if start is None and best[3][4] > 1.0:            # hij past er niet in: eerst grof rondkijken
+            if best[3][4] > 1.0:            # hij past er niet in: eerst grof rondkijken
                 w = max(0.0, (box[1] - box[0]) - lens.hfov * 0.6) / 2.0
                 h = max(0.0, (box[3] - box[2]) - lens.vfov * 0.6) / 2.0
                 nw, nh = min(3, int(w / (lens.hfov * 0.45)) + (w > 1.0)), min(2, int(h / (lens.vfov * 0.45)) + (h > 1.0))
                 for a in range(-nw, nw + 1):
                     for b in range(-nh, nh + 1):
                         if a or b:
-                            best = max(best, look(p0 + w * a / max(1, nw) / k, t0 + h * b / max(1, nh)), key=lambda q: q[0])
-            step = 0.2 if start is None else 0.08
+                            q = look(p0 + w * a / max(1, nw) / k, t0 + h * b / max(1, nh))
+                            best = q if q[0] > best[0] + 0.3 else best
+            step = 0.2
             while step > 0.02:                                # daarna steeds fijner bijstellen
                 old = best
                 k = max(0.2, math.cos(math.radians(best[2])))
                 for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     q = look(old[1] + a * step * lens.hfov / k, old[2] + b * step * lens.vfov)
-                    if q[0] > best[0] + 1e-6:
+                    if q[0] > best[0] + 0.3:                  # voor een kruimel winst blijft hij recht op het midden gericht
                         best = q
                 if best is old:
                     step *= 0.5
         cam.pan, cam.tilt = best[1], best[2]
         return best[3]
 
-    def place(self, x, y, z, lens, cells, free, spot=None, start=None):
+    def place(self, x, y, z, lens, cells, free, spot=None):
         """HangPlace voor deze plek en lens, met de beste richting."""
         cam = self.cam.copy()
         cam.x, cam.y, cam.z, cam.roll, cam.lens = x, y, z, 0.0, lens
-        sp = self.aim(cam, cells, free, start)
+        sp = self.aim(cam, cells, free)
         n = max(1, len(cells))
         flat = steep = 0
         for c in cells:
@@ -9234,14 +9365,15 @@ class HangSearch:
             flat += name == tx("an_flat")
             steep += name == tx("an_steep")
         flag = angle_flag({"angle_aim": -cam.tilt, "angle_flat": 100.0 * flat / n, "angle_steep": 100.0 * steep / n})
-        return HangPlace(x, y, z, cam.pan, cam.tilt, lens, sp, -cam.tilt, flag or "", spot)
+        fill, room = image_fill(PosedCamera(cam, self.res), cells)
+        return HangPlace(x, y, z, cam.pan, cam.tilt, lens, sp, -cam.tilt, flag or "", spot, fill, room)
 
     def at(self, tris, x, y, z, cells, spot=None):
         """Beste lens op één plek (generator; returnwaarde = {lens: HangPlace})."""
         free = yield from self.clear(tris, x, y, z, cells)
         out = {}
         if any(free):
-            for lens in LENSES:
+            for lens in self.lenses:
                 out[lens.name] = self.place(x, y, z, lens.name, cells, free, spot)
                 yield 0.0
         return out
@@ -9257,13 +9389,14 @@ class HangSearch:
             yield from self._fixed(few)
             return
         total = sum(s.length() for s in self.spots)
-        step = max(HANG_STEP, total / HANG_MAX)
-        every = [(x, y, z, s) for s in self.spots for x, y, z in s.points(step)]
+        most = HANG_MAX if len(self.spots) < 3 else HANG_MAX // 2
+        steps = {id(s): max(HANG_STEP, s.length() / most) for s in self.spots}      # per stuk: een groot blok maakt een truss niet grover
+        every = [(x, y, z, s) for s in self.spots for x, y, z in s.points(steps[id(s)])]
         todo = [q for q in every if not self.behind(q[0], q[1])]
         self.back = len(every) - len(todo)
         if not todo:
             return
-        gen = self.near_tris(todo)
+        gen = self.near_tris([q for s in self.spots for q in s.points(HANG_STEP)])
         tris = None
         while True:
             try:
@@ -9277,21 +9410,25 @@ class HangSearch:
             rows = yield from self._part(self.at(tris, x, y, z, few, s), 0.05 + 0.65 * k / len(todo))
             self.tried += 1
             if rows:
-                pool.append(hang_best(list(rows.values())))
+                pool.append(hang_best(list(rows.values()), True))
         pool = [p for p in pool if p.usable() > 0.5]
-        apart = max(HANG_APART, HANG_APART_PART * total)
+        apart = max(HANG_APART, min(HANG_APART_MAX, HANG_APART_PART * total))
         picks = self._spread(pool, apart)
-        # tweede ronde: rond de gekozen plekken om de 25 cm
+        # tweede ronde: rond de gekozen plekken steeds fijner, tot om de 25 cm (los blok: tot om de meter)
         fine = []
         for k, p in enumerate(picks):
-            near = [q for q in p.spot.points(HANG_FINE) if not self.behind(q[0], q[1]) and 0.05 < math.dist(q[:2], (p.x, p.y)) < step]
-            near = self.thin(near, 8)
-            group = [p]
-            for i, (x, y, z) in enumerate(near):
-                free = yield from self._part(self.clear(tris, x, y, z, few), 0.70 + 0.15 * (k + i / max(1, len(near))) / len(picks))
-                self.tried += 1
-                group.append(self.place(x, y, z, p.lens, few, free, p.spot, (p.pan, p.tilt)))
-            fine.append(hang_best(group))
+            step = steps[id(p.spot)]
+            around = [q for q in p.spot.points(HANG_FINE) if not self.behind(q[0], q[1])]
+            reach = [step] if step <= 2.0 else [step, 2.0] if not p.spot.loose() else [12.0, 4.0]
+            for m, far in enumerate(reach):
+                near = self.thin([q for q in around if 0.05 < math.dist(q[:2], (p.x, p.y)) < far], 8 if far <= 2.0 else 16)
+                group = [p]
+                for i, (x, y, z) in enumerate(near):
+                    free = yield from self._part(self.clear(tris, x, y, z, few), 0.70 + 0.15 * (k + (m + i / len(near)) / len(reach)) / len(picks))
+                    self.tried += 1
+                    group.append(self.place(x, y, z, p.lens, few, free, p.spot))
+                p = hang_best(group)
+            fine.append(p)
         yield from self._finish(fine, tris)
         self.found = self._spread(self.found, apart * 0.5)
 
@@ -9312,13 +9449,13 @@ class HangSearch:
         left = [p for p in rows.values() if p.usable() > 0.5]
         picks = []
         while left and len(picks) < self.most:
-            picks.append(hang_best(left))
+            picks.append(hang_best(left, True))
             left.remove(picks[-1])
         yield from self._finish(picks, tris)
         if self.found:
             order, left = [], self.found
             while left:
-                order.append(hang_best(left))
+                order.append(hang_best(left, True))
                 left = [p for p in left if p is not order[-1]]
             self.found = order
 
@@ -9329,7 +9466,7 @@ class HangSearch:
         for k, p in enumerate(picks):
             frac = 0.85 + 0.15 * k / len(picks)
             free = yield from self._part(self.clear(tris, p.x, p.y, p.z, mid), frac)
-            q = self.place(p.x, p.y, p.z, p.lens, mid, free, p.spot, (p.pan, p.tilt))
+            q = self.place(p.x, p.y, p.z, p.lens, mid, free, p.spot)
             free = yield from self._part(self.clear(tris, p.x, p.y, p.z, all_), frac)
             q.split = self.split(q.put(self.cam.copy()), all_, free)
             yield frac
@@ -11521,8 +11658,17 @@ class ClickTimer:
                 pass
 
 
-def best_split(rows, names):
-    """Naam met de beste verdeling: zie LensCompare.best."""
+def lens_names(settings):
+    """De lenzen waarmee gerekend wordt: alle, of alleen het pakket AFR (vinkje in Camerapositie zoeken en Lenzen vergelijken)."""
+    return [l.name for l in LENSES if not settings.get("afr") or l.name in LENS_PACK]
+
+
+def best_split(rows, names, fills=None):
+    """Naam met de beste verdeling: zie LensCompare.best. fills = {lens: (% van het beeld gevuld, ruimte rondom)}: dan geldt
+    dezelfde regel als bij Camerapositie zoeken (hang_best)."""
+    if fills is not None:
+        return hang_best([HangPlace(0.0, 0.0, 0.0, lens=n, split=rows[n], fill=fills[n][0], room=fills[n][1]) for n in names],
+                         same=True).lens
     rnd = lambda v: int(round(v))
     usable = {n: rows[n][0] + rows[n][1] for n in names}
     top = max(usable.values())
@@ -11716,23 +11862,32 @@ Slepen op de tekening kan ook. Weet je de maten precies, typ ze dan in. Met de p
 3. Klik een lens aan om hem te bekijken. Bij de aanrader staat **beste**.
 
 # Waarom
-Een langere lens maakt iemand groter, maar je ziet minder podium. Staat er **mist 30 %**, dan ziet de camera bijna een derde van zijn gebied niet. De beste lens laat eerst genoeg podium zien, en is daarna zo scherp mogelijk.
+Een langere lens maakt iemand groter, maar je ziet minder podium. Staat er **mist 30 %**, dan ziet de camera bijna een derde van zijn gebied niet. De **beste** lens laat eerst genoeg van de tracking area zien, en scherp genoeg. Zijn er meer goed, dan wint de lens die de tracking area het grootst in beeld brengt, met wat ruimte rondom. Zo kiest **Camerapositie zoeken** ook.
 """),
-    HelpTopic("hangplek", 2, "Beste hangplek zoeken", "Waar kan ik de camera het beste hangen?",
-              "hangplek hangpositie ophangen ophangplek hangen catwalk optimaal optimale beste plek positie zoeken voorstel advies waar",
+    HelpTopic("hangplek", 2, "Camerapositie zoeken", "Waar kan ik de camera het beste hangen?",
+              "hangplek hangpositie ophangen ophangplek hangen catwalk optimaal optimale beste plek positie zoeken voorstel advies waar camerapositie blok AFR lenspakket",
               "hangplek", ("ta", "opstellingen", "lens", "obstakel"), None, """
 Jij wijst aan waar de camera mag hangen. Het programma zoekt daar de beste plek, richting en lens voor zijn **tracking area**.
 
-1. Kies de camera en klik op **Beste hangplek zoeken…**
-2. Klik op **Truss aanklikken** en klik in de tekening op een truss. Staat er een catwalk, kies dan **Catwalk: 2 punten** en klik de twee einden aan. Meer plekken mag.
-3. Kijk of de **hoogte** klopt. Bij een truss is dat de onderkant uit de tekening. Bij een catwalk typ je hem zelf.
-4. Klik op **Zoeken**. Je krijgt hooguit drie voorstellen, op verschillende plekken.
-5. Klik een voorstel aan om het te bekijken. Met **Opstelling maken** bewaar je het als nieuwe opstelling. Je eigen camera blijft zoals hij was.
+1. Kies de camera en klik op **Camerapositie zoeken…**
+2. Kies bovenaan de **tracking area** die deze camera moet volgen. Zonder tracking area kan hij niet zoeken.
+3. Wijs aan waar de camera mag hangen. Meer plekken mag.
+- **Truss aanklikken**: de truss onder je muis licht geel op. Klik, en hij wordt paars.
+- **Blok aanklikken**: alle trussen in dat blok. Zitten er geen trussen in, dan het hele blok.
+- **Catwalk: 2 punten**: klik de twee einden aan.
+4. Kijk of de **hoogte** klopt. Bij een truss of blok is dat de onderkant uit de tekening. Bij een catwalk typ je hem zelf.
+5. Klik op **Zoeken**. Je krijgt hooguit drie voorstellen, op verschillende plekken.
+6. Klik een voorstel aan om het te bekijken. Met **Opstelling maken** bewaar je het als nieuwe opstelling. Je eigen camera blijft zoals hij was.
 
 Hangt de camera al vast? Zet dan **Plek staat vast** aan. Het programma zoekt dan alleen de richting en de lens.
 
+# Alleen AFR-lenzen
+Met dit vinkje rekent hij alleen met 2.3, 2.8, 4, 6 en 8 mm. Het vinkje staat ook in **Lenzen vergelijken** en geldt voor allebei.
+
 # Wat is de beste plek?
-Eerst telt hoeveel van de tracking area bruikbaar is (vanaf {slecht} px/m, met vrij zicht). Daarna telt hoeveel daarvan goed is (vanaf {goed} px/m). Een te platte of te steile inkijkhoek valt af als er iets beters is.
+Eerst telt hoeveel van de tracking area bruikbaar is (vanaf {slecht} px/m, met vrij zicht). Dan telt hoeveel daarvan goed is (vanaf {goed} px/m). Is dat bijna gelijk, dan wint de plek waar de tracking area het beeld het best vult, met wat ruimte rondom. Een te platte of te steile inkijkhoek valt af als er iets beters is.
+
+Alleen wat jij als obstakel hebt gekozen, telt als obstakel. Hangt er een truss in de weg, kies hem dan eerst als obstakel.
 
 Plekken aan de achterkant slaat hij over, want daar zie je de artiesten op de rug. Wil je het toch, zet de camera dan eerst zelf aan die kant.
 
@@ -12994,6 +13149,7 @@ class LensCompare:
         self.cam = app.cameras[self.i]
         self.start = self.shown = self.cam.lens
         self.rows = {}                   # lens -> verdeling (goed, matig, slecht, geblokkeerd, niet in beeld)
+        self.fills = {}                  # lens -> (% van het beeld dat de tracking area vult, ruimte rondom)
         self.exact = set()               # al doorgerekend door de gewone analyse (alle plekken)
         self.todo = [l.name for l in LENSES]
         self.wide = None                 # Analysis met de breedste lens, voor de zichtlijn
@@ -13019,6 +13175,8 @@ class LensCompare:
         ttk.Label(head, text=pdf_fit("%s  •  %s" % (self.cam.name, where), 9, 150), style="Muted.TLabel").pack(side="right")
         ttk.Label(inner, text="De camera blijft hangen en kijken zoals nu. Klik een lens aan om hem te bekijken.",
                   style="Muted.TLabel", wraplength=S(self.W), justify="left").pack(anchor="w", pady=(S(2), S(8)))
+        self.chk_afr = afr_check(app, inner, self.draw)
+        self.chk_afr.pack(anchor="w", pady=(0, S(6)))
         self.cv = app._themed(tk.Canvas(inner, width=S(self.W), height=S(self.ROW) * len(LENSES), highlightthickness=0,
                                         cursor="hand2"), background="card")
         self.cv.pack()
@@ -13067,6 +13225,11 @@ class LensCompare:
         win.focus_set()
         self._job = later(win, 10, self.tick)
 
+    def names(self):
+        """Lenzen in de tabel: alle of alleen AFR; de lens die nu op de camera zit en die je bekijkt staan er altijd bij."""
+        ok = lens_names(self.app.settings)
+        return [l.name for l in LENSES if l.name in ok or l.name in (self.start, self.shown)]
+
     LIMIT = 24000                    # zoveel plekken hooguit per lens; de gekozen lens komt altijd uit de hele analyse
 
     def hall(self):
@@ -13100,7 +13263,9 @@ class LensCompare:
         good, fair = quality_thresholds()
         state = self._state()
         n = [0, 0, 0, 0, 0]
-        pts = PosedCamera(self._posed(lens), an.res).sample_points([an.cells[k] for k in idx])
+        posed = PosedCamera(self._posed(lens), an.res)
+        pts = posed.sample_points([an.cells[k] for k in idx])
+        self.fills[lens] = samples_fill(posed, pts)
         for k, sm in zip(idx, pts):
             if sm is None:
                 n[4] += 1
@@ -13111,11 +13276,13 @@ class LensCompare:
         return tuple(100.0 * v / len(idx) for v in n)
 
     def best(self):
-        """Beste lens (v0.036): eerst telt hoeveel van de tracking area bruikbaar is (goed + matig). Lenzen die daarin
-        hooguit SPLIT_NEAR onder de hoogste zitten doen mee; daarvan wint de lens met het meeste goed."""
+        """Beste lens (v0.043.1): dezelfde regel als Camerapositie zoeken (hang_best): bruikbaar, dan goed, dan de lens die de
+        tracking area het grootst in beeld brengt met ruimte rondom. De hele zaal past nooit in beeld: dan telt alleen de
+        verdeling (v0.036)."""
+        names = lens_names(self.app.settings)
         if len(self.rows) < len(LENSES):
             return None
-        return best_split(self.rows, [l.name for l in LENSES])
+        return best_split(self.rows, names, None if self.hall() or any(n not in self.fills for n in names) else self.fills)
 
     def tick(self):
         """Eén stukje rekenwerk: eerst alle lenzen, dan de zichtlijn, dan de lenzen nog eens mét de obstakels."""
@@ -13163,7 +13330,10 @@ class LensCompare:
         cv.delete("all")
         h, w = S(self.ROW), S(self.W)
         best = self.best()
-        for k, l in enumerate(LENSES):
+        names = self.names()
+        if int(float(cv.cget("height"))) != h * len(names):
+            cv.configure(height=h * len(names))
+        for k, l in enumerate(LENS_BY_NAME[n] for n in names):
             y = k * h
             if l.name == self.shown:
                 cv.create_rectangle(1, y + 1, w - 1, y + h - 1, fill=THEME["sel"], outline=THEME["focus"], tags="gekozen")
@@ -13190,10 +13360,11 @@ class LensCompare:
         self.lbl.configure(text="%s: %s" % (self.shown, split_text(sp) if sp is not None else "…"))
 
     def click(self, y):
-        self.show(LENSES[min(len(LENSES) - 1, max(0, int(y // self.app.S(self.ROW))))].name)
+        names = self.names()
+        self.show(names[min(len(names) - 1, max(0, int(y // self.app.S(self.ROW))))])
 
     def move(self, step):
-        names = [l.name for l in LENSES]
+        names = self.names()
         self.show(names[min(len(names) - 1, max(0, names.index(self.shown) + step))])
 
     def show(self, lens):
@@ -13237,8 +13408,22 @@ class LensCompare:
             self.app._lens_win = None
 
 
+def afr_check(app, parent, changed):
+    """Vinkje 'Alleen AFR-lenzen': één instelling voor Camerapositie zoeken en Lenzen vergelijken; de laptop onthoudt hem."""
+    var = tk.BooleanVar(master=parent, value=bool(app.settings.get("afr")))
+
+    def flip():
+        app.settings["afr"] = bool(var.get())
+        save_settings(app.settings)
+        changed()
+    box = ttk.Checkbutton(parent, text="Alleen AFR-lenzen (%s mm)" % ", ".join(n.split()[0] for n in LENS_PACK), variable=var,
+                          style="Card.TCheckbutton", command=flip)
+    box._var = var
+    return box
+
+
 class HangWindow:
-    """Venster Beste hangplek zoeken (v0.043): aanwijzen waar de camera mag hangen, zoeken, en de voorstellen bekijken. Een voorstel
+    """Venster Camerapositie zoeken (v0.043): aanwijzen waar de camera mag hangen, zoeken, en de voorstellen bekijken. Een voorstel
     aanklikken is een voorbeeld (geen stap in Ctrl+Z); de knop maakt er een opstelling van, de camera zelf verandert nooit."""
     ROW, W = 50, 480                 # px bij 100 %
 
@@ -13249,6 +13434,7 @@ class HangWindow:
         self.hall = app.analysis.stats[self.i]["hall"]
         self.spots, self.found, self.exact = [], [], set()
         self.shown = None                # nummer van het voorstel dat bekeken wordt; None = de camera zoals hij hangt
+        self.over, self.blocks = None, {}    # wat er oplicht onder de muis; al uitgezochte blokken
         self.walk = []                   # punten van de catwalk die je aan het aanwijzen bent
         self.search = self._gen = self._job = self.failed = None
         self.frac = 0.0
@@ -13257,7 +13443,7 @@ class HangWindow:
         app.clicks.watch(win)
         win._hang = self
         win._help = "hangplek"
-        win.title("Beste hangplek zoeken – %s" % APP_NAME)
+        win.title("Camerapositie zoeken – %s" % APP_NAME)
         app._themed(win, background="bg")
         win.resizable(False, False)
         win.transient(app.root)
@@ -13266,20 +13452,29 @@ class HangWindow:
         outer.pack(fill="both", expand=True, padx=12, pady=12)
         head = ttk.Frame(inner, style="Inner.TFrame")
         head.pack(fill="x")
-        ttk.Label(head, text="Beste hangplek zoeken", style="Head.TLabel").pack(side="left")
-        where = ", ".join(self.cam.areas) if self.cam.areas else tx("ta_all")
-        ttk.Label(head, text=pdf_fit("%s  •  %s" % (self.cam.name, where), 9, 150), style="Muted.TLabel").pack(side="right")
-        ttk.Label(inner, text="Waar mag de camera hangen? Meer plekken mag.", style="Muted.TLabel").pack(anchor="w", pady=(S(2), S(8)))
+        ttk.Label(head, text="Camerapositie zoeken", style="Head.TLabel").pack(side="left")
+        ttk.Label(head, text=pdf_fit(self.cam.name, 9, 150), style="Muted.TLabel").pack(side="right")
+        af = ttk.Frame(inner, style="Inner.TFrame")
+        af.pack(fill="x", pady=(S(8), 0))
+        ttk.Label(af, text="Tracking area", style="Card.TLabel").pack(side="left")
+        self.cmb_area = ttk.Combobox(af, state="readonly", width=30)
+        self.cmb_area.pack(side="right")
+        self.cmb_area.bind("<<ComboboxSelected>>", lambda e: self.pick_area())
+        ttk.Label(inner, text="Waar mag de camera hangen? Meer plekken mag.", style="Muted.TLabel").pack(anchor="w", pady=(S(10), S(6)))
         bf = ttk.Frame(inner, style="Inner.TFrame")
         bf.pack(fill="x")
         self.btn_truss = ttk.Button(bf, text="Truss aanklikken", style="Soft.TButton", width=0, command=lambda: self.point("hang_truss"))
         self.btn_truss.pack(side="left")
+        self.btn_block = ttk.Button(bf, text="Blok aanklikken", style="Soft.TButton", width=0, command=lambda: self.point("hang_block"))
+        self.btn_block.pack(side="left", padx=(S(6), 0))
         self.btn_walk = ttk.Button(bf, text="Catwalk: 2 punten", style="Soft.TButton", width=0, command=lambda: self.point("hang_walk"))
         self.btn_walk.pack(side="left", padx=(S(6), 0))
         self.var_fixed = tk.BooleanVar(value=False)
         self.chk_fixed = ttk.Checkbutton(inner, text="Plek staat vast: zoek alleen richting en lens", variable=self.var_fixed,
                                          style="Card.TCheckbutton", command=self.on_fixed)
         self.chk_fixed.pack(anchor="w", pady=(S(8), 0))
+        self.chk_afr = afr_check(app, inner, self.on_afr)
+        self.chk_afr.pack(anchor="w", pady=(S(2), 0))
         ttk.Frame(inner, style="Inner.TFrame", width=S(self.W), height=1).pack()      # altijd even breed
         self.list = ttk.Frame(inner, style="Inner.TFrame")
         self.list.pack(fill="x", pady=(S(8), 0))
@@ -13309,6 +13504,7 @@ class HangWindow:
             self.var_fixed.set(memo["fixed"])
             if memo["sig"] == (self.sig, self.asked()):
                 self.found = memo["found"]
+        self.fill_areas()
         self.fill_list()
         self.draw()
         win.geometry("+%d+%d" % (app.root.winfo_rootx() + S(4), app.root.winfo_rooty() + S(50)))
@@ -13325,14 +13521,38 @@ class HangWindow:
     def asked(self):
         c = self.start
         if self.var_fixed.get():
-            return ("vast", round(c.x, 3), round(c.y, 3), round(c.z, 3))
-        return tuple((s.name, s.height, tuple(tuple(q) for q in s.path)) for s in self.spots)
+            return ("vast", round(c.x, 3), round(c.y, 3), round(c.z, 3), bool(self.app.settings.get("afr")))
+        return (bool(self.app.settings.get("afr")),) + tuple((s.name, s.height, tuple(tuple(q) for q in s.path)) for s in self.spots)
+
+    # ------------------------------------------------------------- tracking area en lenzen
+    def fill_areas(self):
+        """Keuze bovenaan: elk gebied, alle gebieden, en wat er nu staat als dat een combinatie is."""
+        names, cur = self.app.area_names(), list(self.cam.areas or [])
+        self.areas = [[n] for n in names] + ([list(names)] if len(names) > 1 else [])
+        now = cur or list(names)
+        if now and now not in self.areas:
+            self.areas.append(now)
+        text = lambda a: "Alle gebieden" if len(a) == len(names) and len(a) > 1 else ", ".join(a)
+        self.cmb_area.configure(values=[text(a) for a in self.areas])
+        self.cmb_area.set("Nog geen tracking area" if not now or (self.hall and len(names) < 2) else text(now))
+        self.cmb_area.state(["!disabled" if names else "disabled"])
+        self.area_sig = (tuple(names), tuple(cur))
+
+    def pick_area(self):
+        k = self.cmb_area.current()
+        if 0 <= k < len(self.areas):
+            self.look(None)
+            self.app.set_tracking_area(self.cam, self.areas[k])
+            self.app.root.after_idle(self.cmb_area.selection_clear)
+
+    def on_afr(self):
+        self.reset_found()
 
     def previewing(self):
         return self.shown is not None
 
     def ready(self):
-        return bool(self.var_fixed.get() or self.spots and all(s.ready() for s in self.spots))
+        return not self.hall and bool(self.var_fixed.get() or self.spots and all(s.ready() for s in self.spots))
 
     def reset_found(self):
         """Er is iets anders gevraagd: oude voorstellen weg."""
@@ -13352,7 +13572,7 @@ class HangWindow:
         self.buttons()
 
     def escape(self):
-        if self.app.mode in ("hang_truss", "hang_walk"):
+        if self.app.mode in HANG_MODES:
             self.app.set_mode(None)
             self.buttons()
         else:
@@ -13372,16 +13592,21 @@ class HangWindow:
                 app.status("Aanwijzen wordt voorbereid…")
                 app.root.update_idletasks()
             x, y = app.s2w(ev.x, ev.y)
-            spot, big = find_truss(app.scene, x, y, PICK_TOL_PX * 1.5 / max(app.view_s, 1e-9), self.free_name("Truss"), app._pick_skip())
+            spot, big = self.truss_at(x, y)
             if spot is None:
                 app.status("Dit is geen losse truss: het stuk is %s lang. Klik een truss aan, of gebruik Catwalk: 2 punten." % fmt(big, 0, "m")
                            if big else "Daar ligt geen truss. Klik op een lijn van de truss.  (Esc = stoppen)")
                 return
-            if any(s.path == spot.path for s in self.spots):
-                app.status("Deze truss staat al in de lijst.")
+            self.take(spot)
+            return
+        if app.mode == "hang_block":
+            t = self.block_at(ev)
+            spot = None if t is None else self.block_of(t)
+            if spot is None:
+                app.status("Daar ligt niets. Klik op een lijn van een blok.  (Esc = stoppen)" if t is None else
+                           "In %s kan geen camera hangen: alles staat op de grond." % t[1])
                 return
-            self.add(spot)
-            app.status("%s toegevoegd: %s lang. Klik er nog een aan, of druk op Zoeken.  (Esc = stoppen)" % (spot.name, fmt(spot.length(), 1, "m")))
+            self.take(spot)
             return
         p = self.snap(ev)
         if self.walk and math.dist(p, self.walk[0]) < 0.5:
@@ -13401,6 +13626,72 @@ class HangWindow:
         self.win.focus_force()
         self.entries[-1].focus_set()
 
+    def take(self, spot):
+        """Aangeklikte truss of blok in de lijst zetten."""
+        app = self.app
+        if any(s.path == spot.path for s in self.spots):
+            app.status("%s staat al in de lijst." % ("Dit blok" if spot.kind == "blok" else "Deze truss"))
+            return
+        spot = HangSpot(spot.kind, self.free_name("Blok" if spot.kind == "blok" else "Truss"), spot.path)
+        self.add(spot)
+        self.hover(None)
+        app.status("%s toegevoegd: %s. Klik er nog een aan, of druk op Zoeken.  (Esc = stoppen)" % (spot.name, self.size_text(spot)))
+
+    @staticmethod
+    def size_text(s):
+        return "%d plekken" % len(s.path) if s.loose() else "%s truss" % fmt(s.length(), 1, "m") if s.kind == "blok" else \
+            "%s lang" % fmt(s.length(), 1, "m")
+
+    def truss_at(self, x, y):
+        app = self.app
+        if not app.scene.pick_ready:
+            app.status("Aanwijzen wordt voorbereid…")
+            app.root.update_idletasks()
+        return find_truss(app.scene, x, y, PICK_TOL_PX * 1.5 / max(app.view_s, 1e-9), "Truss", app._pick_skip())
+
+    def block_at(self, ev):
+        """Het blok onder de muis ("B"/"L", naam). Een los stuk truss is zelf ook een blok: dan telt de hele laag."""
+        g, t = self.app._pick_at(ev.x, ev.y)
+        if t is not None and t[0] == "B" and TRUSS_PIECE.search(t[1]):
+            return self.app.scene.target(g, "layer")
+        return t
+
+    def block_of(self, t):
+        if t not in self.blocks:
+            self.blocks[t] = block_spot(self.app.scene, t)
+        return self.blocks[t]
+
+    def hover(self, what, ev=None):
+        """Oplichten onder de muis: what = HangSpot (truss), ("B"/"L", naam) (blok) of None."""
+        app, cv = self.app, self.app.canvas
+        key = None if what is None else what if isinstance(what, tuple) else tuple(what.path[0][0]) + tuple(what.path[-1][-1])
+        if key == self.over and (key is None or cv.find_withtag("hanghover")):
+            if ev is not None and key is not None:
+                app._canvas_tip_move(ev)
+            return
+        cv.delete("hanghover")
+        self.over = key
+        if what is None:
+            app._widget_tip_hide()
+            return
+        if isinstance(what, tuple):
+            app._draw_target_lines(what, PICK_HOVER, 3, "hanghover")
+            text = what[1]
+        else:
+            self.draw_path(what, PICK_HOVER, 7, "hanghover")
+            text = "Truss, %s, hoogte %s" % (self.size_text(what), fmt(what.heights()[0], 2, "m"))
+        if ev is not None:
+            app._canvas_tip(ev, text)
+
+    def draw_path(self, spot, color, width, tags):
+        app = self.app
+        for line in spot.path:
+            pts = [v for q in line for v in app.w2s(q[0], q[1])]
+            if len(pts) >= 4:
+                app.canvas.create_line(*pts, fill=color, width=width, capstyle="round", tags=tags)
+            else:
+                app.canvas.create_rectangle(pts[0] - 2, pts[1] - 2, pts[0] + 2, pts[1] + 2, fill=color, outline="", tags=tags)
+
     def snap(self, ev):
         """Punt op de plattegrond; vlak bij een echt punt uit de tekening klikt het daarop vast."""
         app = self.app
@@ -13412,7 +13703,11 @@ class HangWindow:
         app = self.app
         cv = app.canvas
         cv.delete("rubber")
-        if app.mode != "hang_walk":
+        if app.mode == "hang_truss":
+            self.hover(self.truss_at(*app.s2w(ev.x, ev.y))[0], ev)
+            return
+        if app.mode == "hang_block":
+            self.hover(self.block_at(ev), ev)
             return
         x, y = app.w2s(*self.snap(ev))
         if self.walk:
@@ -13433,7 +13728,7 @@ class HangWindow:
         self.app._draw_cameras()
 
     def on_fixed(self):
-        if self.app.mode in ("hang_truss", "hang_walk"):
+        if self.app.mode in HANG_MODES:
             self.app.set_mode(None)
         self.reset_found()
         self.fill_list()
@@ -13448,7 +13743,7 @@ class HangWindow:
         if not self.var_fixed.get():
             for r, s in enumerate(self.spots):
                 ttk.Label(self.list, text=s.name, style="Card.TLabel").grid(row=r, column=0, sticky="w", pady=S(2))
-                ttk.Label(self.list, text="%s lang" % fmt(s.length(), 1, "m"), style="Muted.TLabel").grid(row=r, column=1, sticky="w", padx=(S(12), 0))
+                ttk.Label(self.list, text=self.size_text(s), style="Muted.TLabel").grid(row=r, column=1, sticky="w", padx=(S(12), 0))
                 ttk.Label(self.list, text="hoogte (m)", style="Muted.TLabel").grid(row=r, column=2, sticky="e", padx=(S(12), S(6)))
                 var = tk.StringVar(value=self.height_text(s))
                 e = ttk.Entry(self.list, textvariable=var, width=14)
@@ -13461,6 +13756,7 @@ class HangWindow:
                 ttk.Button(self.list, text="✕", style="Compact.TButton", width=2, command=lambda sp=s: self.remove(sp)).grid(
                     row=r, column=4, padx=(S(6), 0))
             self.list.columnconfigure(1, weight=1)
+        self.keep_on_screen()
         if not self.list.winfo_children():
             c = self.start
             text = "%s hangt op X %s, Y %s, Z %s m." % (c.name, fmt(c.x, 2), fmt(c.y, 2), fmt(c.z, 2)) if self.var_fixed.get() else \
@@ -13495,6 +13791,9 @@ class HangWindow:
 
     def buttons(self):
         mode = self.app.mode
+        if mode not in HANG_MODES and self.over is not None:
+            self.hover(None)
+        self.btn_block.configure(style="Accent.TButton" if mode == "hang_block" else "Soft.TButton")
         self.btn_truss.configure(style="Accent.TButton" if mode == "hang_truss" else "Soft.TButton")
         self.btn_walk.configure(style="Accent.TButton" if mode == "hang_walk" else "Soft.TButton")
         busy = self._gen is not None
@@ -13506,10 +13805,11 @@ class HangWindow:
         self.btn_make.state(["!disabled" if self.previewing() else "disabled"])
         text = "Zoeken…  %d %%" % int(self.frac * 100) if busy else self.failed or ""
         if not text and not self.found:
-            if self.spots and not self.ready() and not self.var_fixed.get():
+            if self.hall:
+                text = "Kies eerst een tracking area." if len(self.areas) > 1 else \
+                    "Maak eerst een tracking area. Dat doe je links bij Tracking area."
+            elif self.spots and not self.ready() and not self.var_fixed.get():
                 text = "Typ eerst de hoogte van %s." % next(s.name for s in self.spots if not s.ready())
-            elif self.hall:
-                text = HALL_TIP
         if not text and self.found:
             text = "Dit is een voorbeeld: je eigen camera blijft zoals hij was." if self.previewing() else \
                 "Klik een voorstel aan om het te bekijken."
@@ -13532,7 +13832,8 @@ class HangWindow:
         cells = [c for k, c in enumerate(an.cells) if cnt is None or cnt[k]]
         tris = None if an.occ_sig is None else app.sightline._triangles(an)
         self.sig = self.key()
-        self.search = HangSearch(self.start, cells, an.res, () if self.var_fixed.get() else self.spots, tris)
+        self.search = HangSearch(self.start, cells, an.res, () if self.var_fixed.get() else self.spots, tris,
+                                 lenses=lens_names(app.settings))
         self._gen, self.frac = self.search.steps(), 0.0
         self.buttons()
 
@@ -13543,11 +13844,15 @@ class HangWindow:
         if self.i >= len(app.cameras) or app.cameras[self.i] is not self.cam or app.stage is None:
             self.close()                                       # camera weg, andere opstelling of ander project
             return
+        if self.area_sig != (tuple(app.area_names()), tuple(self.cam.areas or ())):
+            self.fill_areas()
         if app._loading or not app._analysis_usable() or an.grid.coarse:
             wait = 100
         elif not self.previewing() and self.key() != self.sig:
             self.start = self.cam.copy()                       # gebied, obstakel of doelhoogte veranderd
             self.sig = self.key()
+            self.now, self.hall = an.stats[self.i]["split"], an.stats[self.i]["hall"]
+            self.fill_areas()
             self.reset_found()
             self.fill_list()
         elif self._gen is not None:
@@ -13601,6 +13906,18 @@ class HangWindow:
 
     def draw(self):
         """Tabel met de voorstellen en de camera zoals hij nu hangt."""
+        self._draw()
+        self.keep_on_screen()
+
+    def keep_on_screen(self):
+        """Wordt het venster hoger dan het scherm (veel plekken, 150 %), dan schuift het omhoog."""
+        win = self.win
+        win.update_idletasks()
+        y, room = win.winfo_rooty(), win.winfo_screenheight() - self.app.S(48)
+        if win.winfo_ismapped() and y + win.winfo_reqheight() > room:
+            win.geometry("+%d+%d" % (win.winfo_x(), max(0, win.winfo_y() - (y + win.winfo_reqheight() - room))))
+
+    def _draw(self):
         cv, S = self.cv, self.app.S
         if not self.found:
             cv.pack_forget()
@@ -13635,7 +13952,8 @@ class HangWindow:
             text = "Nu: " + split_text(self.now)
         else:
             p = self.found[self.shown]
-            text = "X %s   Y %s   Z %s m   •   inkijkhoek %s\n%s" % (fmt(p.x, 2), fmt(p.y, 2), fmt(p.z, 2), fmt(p.angle, 0, "°"), split_text(p.split))
+            text = "X %s   Y %s   Z %s m   •   inkijkhoek %s\n%s" % (fmt(p.x, 2), fmt(p.y, 2), fmt(p.z, 2), fmt(p.angle, 0, "°"), split_text(p.split)) + \
+                "\nTracking area vult %s van het beeld" % fmt(p.fill, 0, "%")
         self.lbl.configure(text=text)
         self.buttons()
         self.app._draw_cameras()
@@ -13704,10 +14022,7 @@ class HangWindow:
             return
         if not self.var_fixed.get():
             for s in self.spots:
-                for line in s.path:
-                    pts = [v for q in line for v in app.w2s(q[0], q[1])]
-                    if len(pts) >= 4:
-                        cv.create_line(*pts, fill=HANG_COLOR, width=5, capstyle="round", tags=("hang", "hangline"))
+                self.draw_path(s, HANG_COLOR, 5, ("hang", "hangline"))
                 x, y = app.w2s(*max(s.path, key=len)[0][:2])
                 draw_name_tag(cv, x + 6, y - 14, s.name, HANG_COLOR, 9, tags=("hang", "hangname"))
             for p in self.walk:
@@ -13722,7 +14037,7 @@ class HangWindow:
     # ------------------------------------------------------------- sluiten
     def close(self):
         app = self.app
-        if app.mode in ("hang_truss", "hang_walk"):
+        if app.mode in HANG_MODES:
             app.set_mode(None)
         if self.i < len(app.cameras) and app.cameras[self.i] is self.cam:
             self.look(None)
@@ -13742,6 +14057,8 @@ class HangWindow:
                 self._job = None
             self.app._hang_win = None
             self.app.canvas.delete("hang")
+            self.app.canvas.delete("hanghover")
+            self.app._widget_tip_hide()
 
 
 class MulticamPanel:
@@ -14148,7 +14465,7 @@ class App:
         self.world_pending = None        # Layout die nog doorgerekend moet worden (er loopt er al een)
         self.world_sel = []              # gekozen lagen/blokken [("L"/"B", naam)] (Tracking area / Aanwijzen)
         self._pick_hover = None          # doel onder de muis in Aanwijzen
-        self._hang_win = None            # venster Beste hangplek zoeken (v0.043)
+        self._hang_win = None            # venster Camerapositie zoeken (v0.043)
         self._hang_memo = None           # wat daar het laatst is aangewezen en gevonden; alleen in het geheugen, nooit in het project
         self._lens_win = None            # venster Lenzen vergelijken; open = lens is een voorbeeld, geen stap in Ctrl+Z
         self._pick_level = "outer"       # wat een klik kiest: outer (buitenste blok), inner, layer
@@ -14655,7 +14972,7 @@ class App:
         self.btn_aim = ttk.Button(bf2, text="Richt op punt", style="Soft.TButton",
                                   command=lambda: self.set_mode("aim"))
         self.btn_aim.pack(side="left", fill="x", expand=True, padx=(6, 0))
-        self.btn_hang = ttk.Button(pr, text="Beste hangplek zoeken…", style="Soft.TButton", command=self.show_hang)
+        self.btn_hang = ttk.Button(pr, text="Camerapositie zoeken…", style="Soft.TButton", command=self.show_hang)
         self.btn_hang.grid(row=8, column=0, columnspan=6, sticky="ew", pady=(6, 0))
         bf3 = ttk.Frame(pr, style="Inner.TFrame")
         bf3.grid(row=9, column=0, columnspan=6, sticky="ew", pady=(6, 0))
@@ -15387,7 +15704,7 @@ class App:
         return self._lens_win is not None or (self._hang_win is not None and self._hang_win._hang.previewing())
 
     def show_hang(self):
-        """Venster Beste hangplek zoeken (v0.043)."""
+        """Venster Camerapositie zoeken (v0.043)."""
         if self._hang_win is not None:
             self._hang_win.lift()
             return
@@ -15396,7 +15713,7 @@ class App:
         self.apply_props()
         self.render_now()
         if not self._analysis_usable() or not self.analysis.cells:
-            self.status("Wijs eerst bij Tracking area aan wat de camera moet volgen.")
+            self.status("Maak eerst een tracking area. Dat doe je links bij Tracking area.")
             return
         self._hist_check(force=True)
         HangWindow(self)
@@ -17605,15 +17922,16 @@ class App:
                 self._on_left_tab()
             self._draw_world_sel()
             return
-        if mode in ("hang_truss", "hang_walk"):
+        if mode in HANG_MODES:
             if self.stage is None or self._hang_win is None:
                 return
             if self.view_mode() != "top":
                 self.var_view.set(VIEW_LABEL["top"])
                 self.on_view_change()
             self.mode = mode
-            self.canvas.configure(cursor="hand2" if mode == "hang_truss" else "crosshair")
+            self.canvas.configure(cursor="crosshair" if mode == "hang_walk" else "hand2")
             self.status("Klik een truss aan in de tekening. Meer mag.  (Esc = stoppen)" if mode == "hang_truss" else
+                        "Klik een blok aan. Alles waar de camera daarin kan hangen wordt doorzocht.  (Esc = stoppen)" if mode == "hang_block" else
                         "Klik het ene eind van de catwalk aan. Het punt klikt vast op de tekening.  (Esc = stoppen)")
             return
         if mode in ("draw_zone", "draw_obst"):
@@ -17716,7 +18034,7 @@ class App:
         if self.mode == "pick":
             self._pick_click(ev, add=bool(ev.state & 0x0001))
             return
-        if self.mode in ("hang_truss", "hang_walk") and self._hang_win is not None:
+        if self.mode in HANG_MODES and self._hang_win is not None:
             self._hang_win._hang.plan_click(ev)
             return
         wx, wy = self.s2w(ev.x, ev.y)
@@ -17955,7 +18273,7 @@ class App:
             return
         if self.mode == "pick":
             self._pick_motion(ev)
-        if self.mode == "hang_walk" and self._hang_win is not None:
+        if self.mode in HANG_MODES and self._hang_win is not None:
             self._hang_win._hang.plan_motion(ev)
         if self.mode == "draw_poly" and self._poly_pts:
             self._draw_poly_rubber(ev.x, ev.y)
@@ -19407,6 +19725,8 @@ class App:
         self._pick_menu(ev)
 
     def _pick_leave(self):
+        if self._hang_win is not None:
+            self._hang_win._hang.hover(None)
         if self._pick_hover is not None:
             self._pick_hover = None
             self._draw_pick_hover()
@@ -20276,6 +20596,8 @@ def clipped_widgets(top, scroll_areas=()):
             continue
         if w.winfo_toplevel() is not top:
             continue
+        if cls == "TLabel" and str(w.cget("text")).startswith("Zelftest stap"):
+            continue                                          # de voortgang van de zelftest zelf
         name = str(w.cget("text"))[:30] if cls != "Treeview" else "lijst"
         x0, y0 = w.winfo_rootx(), w.winfo_rooty()
         if x0 + w.winfo_width() > x_end + 1 or (y0 + w.winfo_height() > y_end + 1 and str(w) not in inside):
@@ -20619,9 +20941,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("beste hangplek zoeken", "opstellingen", "lenzen vergelijken en dekking", "camera's", "ongedaan maken (Ctrl+Z)", "help, wizard en melden",
-              "vensters snel open en dicht")
-ZT_ADVICE = ("volledig", "nieuw venster dat plek, richting en lens zoekt, met een eigen zichtlijnberekening")
+ZT_CHANGED = ("camerapositie zoeken", "lenzen vergelijken en dekking", "opstellingen", "help, wizard en melden", "vensters snel open en dicht",
+              "scrollwiel")
+ZT_ADVICE = ("gericht", "andere keuze van plek en lens, blok aanklikken, oplichten en het vinkje AFR; verder niets geraakt")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -20703,7 +21025,7 @@ class SelfTest:
                       ("snelheid: klikken in menu's", self.t_speed),
                       ("opslaan en openen", self.t_save_open), ("inkijkhoek", self.t_angle),
                       ("kwaliteitsgrenzen en ijking", self.t_quality),
-                      ("lenzen vergelijken en dekking", self.t_lenses), ("beste hangplek zoeken", self.t_hang),
+                      ("lenzen vergelijken en dekking", self.t_lenses), ("camerapositie zoeken", self.t_hang),
                       ("3D-solids en podium uit de tekening", self.t_solids),
                       ("opstellingen", self.t_setups), ("multicam en heatmap-modi", self.t_multicam), ("vensters snel open en dicht", self.t_timers),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
@@ -21166,7 +21488,7 @@ class SelfTest:
                  {k: v.get() for k, v in app.vars_num.items()})
         self.check("scrollen boven %d velden en %d keuzelijsten verandert niets" % (len(entries), len(combos)),
                    before == after, "" if before == after else "%s -> %s" % (before, after))
-        app.ent_target.focus_set()
+        app.ent_target.focus_force()                          # ook als je tijdens de zelftest in een ander programma typt
         self.root.update()
         t0 = app.var_target.get()
         wheel(app.ent_target, 120)
@@ -21342,7 +21664,7 @@ class SelfTest:
             self.check("thema %s: lay-out in orde (alle lijsten, eigenschappen, waarden)" % label, not bad,
                        "; ".join(bad)[:300])
             for opener, attr, title in ((app.show_settings, "_settings_win", "Instellingen"),
-                                        (app.show_hang, "_hang_win", "Beste hangplek zoeken"),
+                                        (app.show_hang, "_hang_win", "Camerapositie zoeken"),
                                         (app.show_lenses, "_lens_win", "Lenzen vergelijken")):
                 opener()
                 self.root.update()
@@ -24728,9 +25050,13 @@ class SelfTest:
                    len(app.history.undo_stack) == steps)
         use = {n: v[0] + v[1] for n, v in lc.rows.items()}
         near = [n for n in use if use[n] >= max(use.values()) - SPLIT_NEAR]
-        self.check("beste lens: bruikbaar (goed + matig) hooguit 5 onder de hoogste, daarvan het meeste goed (v0.036)",
-                   lc.best() in near and round(lc.rows[lc.best()][0]) == max(round(lc.rows[n][0]) for n in near),
-                   "%s, nu %s" % (lc.best(), lens0))
+        near = [n for n in near if lc.rows[n][0] >= max(lc.rows[m][0] for m in near) - SPLIT_NEAR]
+        roomy = [n for n in near if lc.fills[n][1] >= HANG_EDGE - 0.005]
+        top = lc.best()
+        self.check("beste lens: bruikbaar en goed hooguit 5 onder de hoogste, dan het grootst in beeld met ruimte rondom (v0.043.1)",
+                   top in near and (round(lc.rows[top][0]) == max(round(lc.rows[n][0]) for n in near) if lc.hall() else
+                                    not roomy or top in roomy and lc.fills[top][0] >= max(lc.fills[n][0] for n in roomy) - 2 * HANG_FILL_STEP),
+                   "%s, nu %s, vult %.0f %%, ruimte %.0f %%" % (top, lens0, lc.fills[top][0], 100 * lc.fills[top][1]))
         few = lambda n: miss_text(lc.rows[n], lc.hall())
         lc.draw()
         self.check("venster: 'mist x %' in het rood bij elke lens die veel mist, en alleen daar (v0.036)",
@@ -24798,6 +25124,10 @@ class SelfTest:
                    cover_short((0, 64, 36, 0, 0)) == "36 % slecht" and cover_short((0, 59, 35, 6, 0)) == "35 % slecht" and cover_short((99, 1, 0, 0, 0)) == "99 % goed")
         rows = {"a": (70, 0, 0, 0, 30), "b": (55, 38, 0, 7, 0), "c": (60, 31, 9, 0, 0), "d": (0, 20, 80, 0, 0)}
         self.check("beste lens: 70 % goed maar 30 % mist wint niet", best_split(rows, "abcd") == "c", best_split(rows, "abcd"))
+        rows = {"wijd": (97, 0, 0, 3, 0), "past": (96, 1, 0, 3, 0), "krap": (97, 0, 0, 3, 0), "te lang": (70, 0, 0, 3, 27)}
+        fills = {"wijd": (4.0, 0.4), "past": (35.0, 0.12), "krap": (60.0, 0.02), "te lang": (90.0, 0.0)}
+        self.check("beste lens: even goed, dan het grootst in beeld met ruimte rondom (v0.043.1)",
+                   best_split(rows, list(rows), fills) == "past", best_split(rows, list(rows), fills))
         cam = app.cameras[0]
         keep = (cam.lens, app.heat_mode())
         app.select(0)
@@ -24917,25 +25247,37 @@ class SelfTest:
         return b"".join(out)
 
     def t_hang(self):
-        """v0.043: beste hangplek zoeken: truss herkennen, zichtlijn gelijk aan de gewone, zoeken, venster, voorbeeld, opstelling."""
+        """v0.043: camerapositie zoeken: truss herkennen, zichtlijn gelijk aan de gewone, zoeken, venster, voorbeeld, opstelling."""
         app, root = self.app, self.root
         # ---- truss uit de tekening (zelf gemaakte DXF) ----
-        def box(layer, x0, x1, y0, y1, z0, z1):
+        blocks = {}
+
+        def box(layer, x0, x1, y0, y1, z0, z1, block=None):
             out = []
             for a, b in (((x0, y0, z0), (x1, y0, z0)), ((x0, y1, z0), (x1, y1, z0)), ((x0, y0, z1), (x1, y0, z1)), ((x0, y1, z1), (x1, y1, z1)),
                          ((x0, y0, z0), (x0, y1, z1)), ((x1, y0, z0), (x1, y1, z1))):
                 out += ["0", "LINE", "8", layer] + [q for k, v in zip(("10", "20", "30", "11", "21", "31"), a + b) for q in (k, str(v * 1000.0))]
-            return out
-        t = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"]
+            if block is None:
+                return out
+            name = "%s-%d" % (block, len(blocks)) if block in blocks else block      # elk blok op zijn eigen plek
+            blocks[name] = out
+            return ["0", "INSERT", "8", layer, "2", name, "10", "0", "20", "0", "30", "0"]
+        t = []
         for k in range(4):                                    # vier stukken van 3 m tegen elkaar, met een kier van 1 cm
             t += box("Rig-Truss", -6.0 + 3.0 * k, -3.01 + 3.0 * k, 2.0, 2.3, 7.5, 7.8)
         t += box("Rig-Truss", -6.0, 6.0, 9.0, 9.3, 7.5, 7.8)  # een andere truss op dezelfde laag
+        for k in range(4):                                    # stukken truss met een lange pijp eraan, en een motor ernaast
+            t += box("Rig-Truss", -6.0 + 3.0 * k, -3.0 + 3.0 * k, 15.0, 15.3, 7.5, 7.8, "h30v-l300-x")
+        t += box("Rig-Truss", -9.0, 9.0, 15.5, 15.6, 7.6, 7.7, "alupijp") + box("Motor (Pickup at Truss)", -6.0, 6.0, 19.0, 19.3, 7.5, 7.8)
         t += box("Lamp", 0.0, 0.3, 2.0, 2.3, 7.0, 7.5) + box("Vloer", -20.0, 20.0, 1.0, 3.5, 0.0, 0.1)
         for k in range(24):                                   # ronde truss, straal 3 m
             a, b = math.radians(15 * k), math.radians(15 * (k + 1))
             t += ["0", "LINE", "8", "Cirkeltruss", "10", str(20000 + 3000 * math.cos(a)), "20", str(3000 * math.sin(a)), "30", "6000",
                   "11", str(20000 + 3000 * math.cos(b)), "21", str(3000 * math.sin(b)), "31", "6000"]
-        t += ["0", "ENDSEC", "0", "EOF"]
+        head = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC", "0", "SECTION", "2", "BLOCKS"]
+        for name, lines in blocks.items():
+            head += ["0", "BLOCK", "8", "0", "2", name, "70", "0", "10", "0", "20", "0", "30", "0"] + lines + ["0", "ENDBLK", "8", "0"]
+        t = head + ["0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"] + t + ["0", "ENDSEC", "0", "EOF"]
         path = os.path.join(self.tmp, "zelftest truss.dxf")
         with open(path, "w", encoding="cp1252") as fh:
             fh.write("\n".join(t) + "\n")
@@ -24948,6 +25290,16 @@ class SelfTest:
         self.check("ronde truss: de lijn volgt de cirkel", ring is not None and 15.0 < ring.length() < 20.0 and
                    all(abs(math.hypot(q[0] - 20.0, q[1]) - 3.0) < 0.3 for l in ring.path for q in l),
                    None if ring is None else fmt(ring.length(), 1, "m"))
+        real, _b = find_truss(sc, 0.1, 15.0, 0.6)
+        self.check("truss van blokken: de lengte klopt, een langere pijp eraan telt niet mee", real is not None and abs(real.length() - 12.0) < 0.6,
+                   None if real is None else fmt(real.length(), 1, "m"))
+        self.check("een motor is geen truss, ook niet als de laag truss heet", find_truss(sc, 0.0, 19.0, 0.3)[0] is None)
+        whole = block_spot(sc, ("L", "Rig-Truss"))
+        self.check("blok aanklikken: alle stukken truss in dat blok", whole is not None and not whole.loose() and abs(whole.length() - 12.0) < 0.8,
+                   None if whole is None else HangWindow.size_text(whole))
+        lamp = block_spot(sc, ("L", "Lamp"))
+        self.check("blok zonder truss: de onderkant van het hele blok", lamp is not None and lamp.loose() and abs(lamp.heights()[0] - 7.0) < 0.01 and
+                   len(lamp.points(1.0)) == len(lamp.path) and block_spot(sc, ("L", "Vloer")) is None)
         self.check("wat op de grond ligt is geen truss", find_truss(sc, 15.0, 1.0, 0.3)[0] is None)
         self.check("catwalkpunt klikt vast op een echt punt", math.dist(sc.snap(-5.9, 9.1, 0.3) or (99, 99), (-6.0, 9.0)) < 1e-6 and sc.snap(0, 30, 0.3) is None)
         walk = HangSpot("catwalk", "Catwalk", [[(0.0, 0.0, None), (10.0, 0.0, None)]])
@@ -24959,9 +25311,16 @@ class SelfTest:
         P = lambda good, fair, bad="", ang=40.0: HangPlace(0, 0, 5, split=(good, fair, 0, 0, 100 - good - fair), angle=ang, bad=bad)
         a, b, d, e = P(50, 45), P(80, 12), P(95, 5, "flat", 10.0), P(20, 10)
         self.check("beste plek: eerst bruikbaar, dan goed", hang_best([a, b, e]) is b and hang_best([P(60, 0), P(30, 60)]).split[0] == 30)
-        h, w = P(95, 0), P(95, 0)
-        h.lens, w.lens = "16 mm", "4 mm"
-        self.check("gelijke stand: de breedste lens", hang_best([h, w]) is w)
+        def Q(fill, room, out=0.0, good=95.0, ang=40.0):
+            q = P(good, 0, "", ang)
+            q.split, q.fill, q.room = (good, 0.0, 0.0, 100.0 - good - out, out), fill, room
+            return q
+        wide, long_, tight = Q(3, 0.4), Q(29, 0.12), Q(49, 0.04)
+        self.check("zelfde plek: de lens die het beeld het best vult met 10 % ruimte rondom", hang_best([wide, long_, tight], True) is long_)
+        self.check("zelfde plek, nergens 10 % ruimte: dan toch de beste vulling", hang_best([Q(48, 0.03), Q(20, 0.05)], True).fill == 48)
+        self.check("andere plek: een vol beeld wint van een klein beeld achterin", hang_best([Q(19, 0.10, ang=18), Q(40, 0.04)]).fill == 40)
+        self.check("stuk van de tracking area buiten beeld: dan telt een vol beeld niet", hang_best([Q(72, 0.0, 4.0), Q(40, 0.04)]).fill == 40)
+        self.check("vulling is bijna gelijk: dan de inkijkhoek", hang_best([Q(30, 0.2, ang=20), Q(30.4, 0.2, ang=41)]).angle == 41)
         c0 = Camera(x=0.0, y=-20.0, z=10.0)
         area = [(x * 1.0, y * 1.0, 1.5) for x in range(-5, 6) for y in range(-3, 4)]
         both = HangSpot("catwalk", "C", [[(0.0, -25.0, None), (0.0, 25.0, None)]], 10.0)
@@ -24972,6 +25331,20 @@ class SelfTest:
         self.check("achterkant van de tracking area wordt overgeslagen", fb.found and all(q.y < 0.01 for q in fb.found) and fb.back > 0 and
                    not fr.found and fr.back > 0 and not fr.tried, "%d plekken overgeslagen, voorstellen op Y %s" % (
                        fb.back, ", ".join(fmt(q.y, 1) for q in fb.found)))
+        big = HangSpot("blok", "B", [[(x * 1.0, y * 1.0, 12.0)] for x in range(-30, 31) for y in range(-60, -4)])
+        few_ = HangSpot("truss", "T", [[(-6.0, -12.0, 10.0), (6.0, -12.0, 10.0)]])
+        fm = HangSearch(c0, area, (1920, 1080), [few_, big])
+        run_steps(fm.steps())
+        self.check("groot blok erbij: nog steeds drie voorstellen, en niet te veel rekenwerk", len(fm.found) == 3 and fm.tried < 400,
+                   "%d plekken bekeken" % fm.tried)
+        def off_centre(q):
+            """Hoe ver ligt het midden van de tracking area van het midden van het beeld (deel van het beeld)?"""
+            pc = PosedCamera(q.put(c0.copy()), (1920, 1080))
+            uv = [w for w in pc.sample_points(area) if w]
+            return max(abs((min(w[0] for w in uv) + max(w[0] for w in uv)) / 2.0 / pc.W - 0.5),
+                       abs((min(w[1] for w in uv) + max(w[1] for w in uv)) / 2.0 / pc.H - 0.5))
+        self.check("de tracking area staat midden in beeld", all(off_centre(q) < 0.08 for q in fm.found + fb.found),
+                   ", ".join("%.0f %%" % (100 * off_centre(q)) for q in fm.found + fb.found))
         c0.y = 20.0
         turn = HangSearch(c0, area, (1920, 1080), [rear])
         run_steps(turn.steps())
@@ -24983,6 +25356,29 @@ class SelfTest:
         app.nb_vals.select(TAB_PROPS)
         self.settle()
         an, cam = app.analysis, app.cameras[0]
+        afr = app.settings.pop("afr", None)
+        made = an.stats[0]["hall"]
+        if made:                                              # hele zaal zonder gebied: zoeken kan niet, daarna zelf een gebied maken
+            app.show_hang()
+            root.update()
+            hw = app._hang_win._hang
+            hw.chk_fixed.invoke()
+            self.check("zonder tracking area: Zoeken kan niet, en er staat waarom", hw.btn_go.instate(["disabled"]) and
+                       "tracking area" in str(hw.note.cget("text")), hw.note.cget("text"))
+            hw.chk_fixed.invoke()
+            hw.close()
+            app._hang_memo = None
+            app._hist_check(force=True)
+            x0, y0 = [sum(q[k] for q in an.cells) / len(an.cells) for k in (0, 1)]
+            app.areas.from_polygon([(x0 - 8, y0 - 5), (x0 + 8, y0 - 5), (x0 + 8, y0 + 5), (x0 - 8, y0 + 5)])
+            app.areas.var_name.set("Zelftestgebied")
+            app.areas.apply()
+            self.settle()
+            app.select(0)
+            app.show_section("cam")
+            app.nb_vals.select(TAB_PROPS)
+            self.settle()
+            an, cam = app.analysis, app.cameras[0]
         cnt = an.counts[0]
         cells = [q for k, q in enumerate(an.cells) if cnt is None or cnt[k]]
         tris = None if an.occ_sig is None else app.sightline._triangles(an)
@@ -25002,15 +25398,40 @@ class SelfTest:
         app._hist_check(force=True)
         before, steps, start = self.state(), len(app.history.undo_stack), cam.to_dict()
         now = an.stats[0]["split"]
-        self.check("Eigenschappen: knop Beste hangplek zoeken…, niets afgekapt", app.btn_hang.winfo_ismapped() and not clipped_widgets(app.cam_props),
+        self.check("Eigenschappen: knop Camerapositie zoeken…, niets afgekapt", app.btn_hang.winfo_ismapped() and not clipped_widgets(app.cam_props),
                    "; ".join(clipped_widgets(app.cam_props)[:3]))
         app.btn_hang.invoke()
         root.update()
         hw = app._hang_win._hang if app._hang_win is not None else None
-        self.check("venster Beste hangplek zoeken opent", hw is not None)
+        self.check("venster Camerapositie zoeken opent", hw is not None)
         if hw is None:
             return
         self.check("niets aangewezen: Zoeken kan nog niet", hw.btn_go.instate(["disabled"]) and not hw.btn_make.winfo_ismapped())
+        names = app.area_names()
+        self.check("tracking area bovenaan te kiezen", hw.cmb_area.winfo_ismapped() and all(n in hw.cmb_area.cget("values") for n in names) and
+                   hw.cmb_area.get() != "", "%s: %s" % (hw.cmb_area.get(), ", ".join(hw.cmb_area.cget("values"))))
+        if len(names) > 1:
+            keep_a = cam.areas
+            k = next(n for n, a in enumerate(hw.areas) if len(a) == 1 and a != keep_a)
+            hw.cmb_area.current(k)
+            hw.cmb_area.event_generate("<<ComboboxSelected>>")
+            self.settle()
+            self.wait(lambda: hw.sig == hw.key(), 10)
+            self.check("andere tracking area kiezen werkt meteen", cam.areas == hw.areas[k] and hw.cmb_area.get() == hw.areas[k][0], cam.areas)
+            app.undo()
+            self.settle()
+            cam = app.cameras[0]
+            if app._hang_win is None:                         # Ctrl+Z maakt nieuwe camera's: het venster sluit dan zelf
+                app.btn_hang.invoke()
+                root.update()
+            else:
+                self.wait(lambda: app._hang_win is None, 5)
+                app.btn_hang.invoke()
+                root.update()
+            hw = app._hang_win._hang
+            self.check("terug naar de oude tracking area", cam.areas == keep_a and self.state() == before)
+            app.history.redo_stack.clear()
+            steps = len(app.history.undo_stack)
         hw.chk_fixed.invoke()
         took, tick = [], hw.tick
 
@@ -25028,6 +25449,57 @@ class SelfTest:
         self.check("plek staat vast: niet minder bruikbaar dan met de hand", best is not None and
                    best.usable() >= now[0] + now[1] - SPLIT_NEAR - 1.0, "%s, was %s" % (None if best is None else split_text(best.split), split_text(now)))
         self.speed("zoeken: het programma blijft vlot (< 300 ms per keer)", slow < 0.3, "%.0f ms" % (slow * 1000))
+        # ---- AFR ----
+        hw.chk_afr.invoke()
+        root.update()
+        self.check("AFR-vinkje: oude voorstellen weg", app.settings.get("afr") is True and not hw.found)
+        hw.btn_go.invoke()
+        self.wait(lambda: hw._gen is None, 120)
+        self.check("AFR-vinkje: alleen lenzen uit het pakket", hw.found and all(q.lens in LENS_PACK for q in hw.found), [q.lens for q in hw.found])
+        hw.chk_afr.invoke()
+        self.check("AFR-vinkje weer uit", not app.settings.get("afr"))
+        # ---- truss en blok: oplichten en kiezen ----
+        app.fit_view()
+        root.update()
+        hw.chk_fixed.invoke()
+        seen = None
+        geo = app.scene.geo
+        for (a, b), g in list(zip(geo.segs, geo.seg_g)) + [(q[:2], g) for q, g in zip(geo.tris, geo.tri_g)]:
+            if truss_rank(app.scene, g) in (0, 1) and a[2] > 4.0 and (app._pick_skip() or (lambda q: False))(g) is False:
+                x, y = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
+                sx, sy = app.w2s(x, y)
+                if 20 < sx < app.canvas.winfo_width() - 20 and 20 < sy < app.canvas.winfo_height() - 20 and hw.truss_at(x, y)[0] is not None and \
+                        hw.block_of(hw.block_at(self.ev(x, y))) is not None:
+                    seen = (x, y)
+                    break
+        if seen is None:
+            self.check("geen truss in deze tekening: aanklikken overgeslagen", True)
+        else:
+            hw.btn_truss.invoke()
+            app.on_motion(self.ev(*seen))
+            root.update()
+            glow = app.canvas.find_withtag("hanghover")
+            self.check("truss onder de muis licht geel op, met de lengte erbij", glow and app._tip is not None and
+                       app.canvas.itemcget(glow[0], "fill").upper() == PICK_HOVER)
+            app.on_press(self.ev(*seen))
+            self.settle()
+            lines = app.canvas.find_withtag("hangline")
+            top = [app.canvas.gettags(q) for q in app.canvas.find_all()[-60:]]
+            self.check("aangeklikte truss is paars, bovenop de tekening", len(hw.spots) == 1 and lines and any("hangline" in q for q in top) and
+                       app.canvas.itemcget(lines[0], "fill") == HANG_COLOR, HangWindow.size_text(hw.spots[0]) if hw.spots else "")
+            hw.btn_block.invoke()
+            app.on_motion(self.ev(*seen))
+            root.update()
+            self.check("blok onder de muis licht geel op", app.mode == "hang_block" and bool(app.canvas.find_withtag("hanghover")))
+            app.on_press(self.ev(*seen))
+            root.update()
+            self.check("blok aanklikken zet het in de lijst", any(q.kind == "blok" for q in hw.spots), app.lbl_status.cget("text"))
+            hw.escape()
+            root.update()
+            self.check("stoppen met aanwijzen: niets licht meer op", app.mode is None and not app.canvas.find_withtag("hanghover"))
+            for q in list(hw.spots):
+                hw.remove(q)
+        hw.chk_fixed.invoke()
         # ---- venster: catwalk aanwijzen ----
         hw.chk_fixed.invoke()
         app.fit_view()
@@ -25065,8 +25537,8 @@ class SelfTest:
         hw.click(app.S(hw.ROW) * 1.5)
         self.settle()
         self.wait(lambda: 0 in hw.exact, 60)
-        self.shot("beste hangplek", None)
-        self.shot("venster Beste hangplek zoeken", hw.win)
+        self.shot("camerapositie", None)
+        self.shot("venster Camerapositie zoeken", hw.win)
         got = app.analysis.stats[0]["split"]
         self.check("aanklikken: plattegrond en Waarden volgen, tabel klopt binnen 1,5 %", hw.shown == 0 and hw.found[0].split == got and
                    max(abs(x - y) for x, y in zip(est, got)) <= 1.5, "%s / %s" % (split_text(est), split_text(got)))
@@ -25099,6 +25571,26 @@ class SelfTest:
         elif app._hang_win is not None:
             hw.close()
         app._hang_memo = None
+        # ---- AFR in Lenzen vergelijken ----
+        app.select(0)
+        app.show_lenses()
+        root.update()
+        lc = app._lens_win._compare
+        self.wait(lambda: lc.best() is not None and lc.wide_done or lc.best() is not None and app.analysis.occ_sig is None, 60)
+        lc.chk_afr.invoke()
+        root.update()
+        self.check("Lenzen vergelijken: vinkje AFR laat alleen het pakket zien, plus de lens die er nu op zit",
+                   set(lc.names()) == set(LENS_PACK) | {lc.start} and lc.best() in LENS_PACK and not clipped_widgets(lc.win), lc.names())
+        lc.chk_afr.invoke()
+        self.check("Lenzen vergelijken: vinkje uit = alle lenzen", len(lc.names()) == len(LENSES))
+        lc.cancel()
+        self.settle()
+        if afr:
+            app.settings["afr"] = afr
+        if made:
+            app.undo()
+            self.settle()
+        self.check("terug als eerst", self.state() == self.start)
 
     def t_solids(self):
         """v0.036: 3D-solids lezen, hoogste vloer, melding als iets niet gelezen is, podium uit alleen lijnen."""
