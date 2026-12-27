@@ -58,7 +58,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.043.3"
+VERSION = "v0.044"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -174,6 +174,8 @@ TEXTS = {
     "on": ("aan", None),
     "off": ("uit", None),
     # --- hoe lees je dit ---
+    "cv_live": ("Live show", None),
+    "cv_calib": ("Gekalibreerd", None),
     "hw_title": ("Hoe lees je dit", None),
     "hw_sub": ("Uitleg bij de begrippen, kleuren en tekeningen in deze lensstudie", None),
     "hw_pxm_h": ("Pixels per meter (px/m)", None),
@@ -2369,7 +2371,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.043.3"             # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.044"             # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -2732,6 +2734,7 @@ class Camera:
         self.mon = None         # plek van het scherm bij de volgspotters (v0.040): None = achteraan
         self.mc = mc            # hoort bij de multicam-groep
         self.areas = None if not areas else list(areas)   # tracking area (v0.029): None = alle gebieden
+        self.live = None        # gemeten uit een showbestand (v0.044): {"file", "path", "date", "error", "plan", "pose"}; dan staat hij op slot
         self.loose = False      # zijn enige gebied is gewist (v0.043.2): nog geen gebied, tot je er een kiest (in het bestand: [])
         self.flip = flip        # ondersteboven gemonteerd (Follow-Me: Mirror + Flip): lensmidden gespiegeld
         self.name = name
@@ -2754,6 +2757,8 @@ class Camera:
             out["areas"] = []
         if self.mon is not None:
             out["mon"] = self.mon                           # alleen als de volgorde van de schermen is gekozen
+        if self.live:
+            out["live"] = dict(self.live)
         return out
 
     @staticmethod
@@ -2771,12 +2776,27 @@ class Camera:
         ar = d.get("areas")
         c.areas = [str(a) for a in ar] if isinstance(ar, list) and ar else None
         c.loose = isinstance(ar, list) and not ar
+        lv = d.get("live")
+        c.live = dict(lv) if isinstance(lv, dict) and isinstance(lv.get("pose"), list) and len(lv["pose"]) == 8 else None
         if c.lens not in LENS_BY_NAME:
             c.lens = DEFAULT_LENS
         return c
 
     def copy(self):
         return Camera.from_dict(self.to_dict())
+
+    POSE = ("x", "y", "z", "pan", "tilt", "roll", "lens", "flip")
+
+    def pose(self):
+        return [getattr(self, k) for k in self.POSE]
+
+    def lock(self):
+        """Live camera: terug naar de gemeten stand (v0.044) -> True als er iets veranderd was."""
+        if not self.live or self.pose() == self.live["pose"]:
+            return False
+        for k, v in zip(self.POSE, self.live["pose"]):
+            setattr(self, k, v)
+        return True
 
     def no_area(self):
         """Volgt deze camera nog niets, omdat zijn enige gebied gewist is?"""
@@ -3174,12 +3194,12 @@ def fmd_read(path):
         for v in vals:
             if isinstance(v, str) and v.startswith("Camera last calibrated on "):
                 text = v
-    m = re.match(r"Camera last calibrated on (\d{1,2} \w{3,9} \d{4}) at [\d:]+ .*Camera and lens: (\w[\w ]*?) - ([\d.]+) ?mm",
+    m = re.match(r"Camera last calibrated on (\d{1,2} \w{3,9} \d{4}) at ([\d:]+) .*Camera and lens: (\w[\w ]*?) - ([\d.]+) ?mm",
                  text)
     if m is None:
         raise ShowfileError("In dit showbestand is de camera niet gekalibreerd.")
-    lens = "%s mm" % m.group(3)
-    if m.group(2) != "CV574" or lens not in {l.name for l in LENSES}:
+    lens = "%s mm" % m.group(4)
+    if m.group(3) != "CV574" or lens not in {l.name for l in LENSES}:
         raise ShowfileError("Deze camera of lens zit niet in het programma (alleen Marshall CV574).")
     points = []
     for vals in targets:
@@ -3189,7 +3209,7 @@ def fmd_read(path):
         if all(isinstance(q, (int, float)) and not isinstance(q, bool) and math.isfinite(q) for q in (u, v, x, y, z)):
             if 0.0 < u < 1.0 and 0.0 < v < 1.0 and max(abs(x), abs(y), abs(z)) < 1000.0:
                 points.append((float(x), float(y), float(z), float(u), float(v)))
-    return {"lens": lens, "date": m.group(1), "points": points}
+    return {"lens": lens, "date": m.group(1), "time": m.group(2), "points": points}
 
 
 def solve_linear(a, b):
@@ -5062,6 +5082,12 @@ class Analysis:
             self._colors[("mist", i)] = out
         return out
 
+    def area_share(self, i):
+        """Per gebied dat camera i volgt: % bruikbaar als getal -> {naam: 0..100}."""
+        px, areas, thr = self.per_cam[i], self.cameras[i].areas, self.overlap_min
+        return {name: 100.0 * sum(1 for k in idxs if px[k] is not None and px[k] >= thr) / len(idxs)
+                for name, idxs in self.grid.areas if idxs and (not areas or name in areas)}
+
     def area_usable(self, i):
         """Per gebied hoeveel camera i ervan groot genoeg ziet om te volgen (v0.040.2) -> [(naam, tekst)]: "98 %", "te klein"
         (wel in beeld), "niet in beeld", "geblokkeerd" of "–" (hoeft hij niet te volgen)."""
@@ -6778,13 +6804,13 @@ def _pdf_para(pdf, x, y, text, maxw, size=9.0, col=PDF_TEXT, bold=False):
     return y
 
 
-def _pdf_cover(pdf, show, info, author, export_date, analysis):
+def _pdf_cover(pdf, show, info, author, export_date, analysis, live=""):
     """Voorblad: logo, 'Lensstudie', Show, de ingevulde projectgegevens, opmerking en wie het programma maakte."""
     w = pdf.cur["w"]
     x0 = 56.0
     pdf.rect(0, 0, w, 6, fill=PDF_ACCENT)
     _pdf_logo(pdf, x0, 60, 64)
-    pdf.text(x0, 160, tx("pdf_doc").upper(), 12, True, PDF_MUTED)
+    pdf.text(x0, 160, tx("cv_live" if live else "pdf_doc").upper(), 12, True, PDF_MUTED)
     y = 196
     lines = pdf_wrap(show, 30, w - 2 * x0, True)[:2]
     for line in lines:
@@ -6801,7 +6827,7 @@ def _pdf_cover(pdf, show, info, author, export_date, analysis):
     fields = [(tx("cv_venue"), info.get("venue", "")), (tx("cv_client"), info.get("client", "")),
               (tx("cv_date"), info.get("showdate", "")), (tx("cv_author"), author),
               (tx("cv_rev"), tx("rev", info.get("revision", 1))), (tx("cv_export"), export_date),
-              (tx("cv_cams"), "%d  (%s)" % (len(analysis.cameras), ", ".join(lenses)) if analysis.cameras else "")]
+              (tx("cv_cams"), "%d  (%s)" % (len(analysis.cameras), ", ".join(lenses)) if analysis.cameras else ""), (tx("cv_calib"), live)]
     fields = [(k, str(v).strip()) for k, v in fields if str(v).strip()]
     colw = (w - 2 * x0) / 3.0
     for i, (lab, val) in enumerate(fields):
@@ -7336,7 +7362,7 @@ def _pdf_person_table(pdf, x, y, people, width, max_rows):
 
 
 def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None, parts=None, persons=(),
-               author="", occ=None, export_date=None, screens="naast"):
+               author="", occ=None, export_date=None, screens="naast", live=""):
     """Het PDF-pakket: voorblad, (hoe lees je dit), overzicht, (opstelling), (multicam), (per camera),
     (Follow-Me-instellingen), (operator view). De analyse moet compleet zijn.
     project = Show (projectnaam); info = projectgegevens (project_info); parts = onderdelen aan/uit (pdf_parts);
@@ -7344,7 +7370,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
     context: zaal en rig meetekenen. zones: gebieden met omtrek en naam op de plattegronden.
     -> lijst met paginatitels (in volgorde)."""
     info = project_info(info)
-    parts = pdf_parts(parts)
+    parts = pdf_parts(parts) if not live else {k: k in ("heat", "multicam", "fm") for k in PDF_PART_KEYS}
     show = (project or "").strip() or tx("pdf_doc")
     export_date = export_date or datetime.date.today().strftime("%d-%m-%Y")
     pdf = PdfWriter()
@@ -7556,7 +7582,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
         pdf.new_page()
         pdf.area_names = kind in ("multicam", "camera")          # op de andere pagina's geen namen van gebieden
         if title == "cover":
-            _pdf_cover(pdf, show, info, author, export_date, analysis)
+            _pdf_cover(pdf, show, info, author, export_date, analysis, live)
             titles.append(("cover", tx("pdf_doc")))
             continue
         _pdf_header(pdf, title, sub, show, info)
@@ -7888,16 +7914,20 @@ def setup_style(root, scale=1.0):
     def chk_img(key, on, col_box, col_mark=None):
         k = "%s_%s_%d" % (tag, key, ck)
         if k not in imgs:
-            prims = [(col_box, ("rf" if on else "r", 1.5, 3.5, 17.0, 17.0, 4.0))]
-            if on:
+            round_ = key.startswith("rad")
+            prims = [(col_box, ("rf" if on else "r", 1.5, 2.5 if round_ else 3.5, 17.0, 17.0, 8.4 if round_ else 4.0))]
+            if on and round_:
+                prims.append((col_mark, ("rf", 6.4, 7.4, 7.2, 7.2, 3.6)))
+            elif on:
                 prims.append((col_mark, ("pl", [(5.5, 12.0), (8.8, 15.4), (14.8, 8.4)])))
             imgs[k] = tk.PhotoImage(master=root, data=base64.b64encode(draw_png(prims, ck, sw=2.2)).decode("ascii"))
         return imgs[k]
-    for st_name, bg in (("Card.TCheckbutton", COL_CARD), ("Status.TCheckbutton", t["menu"])):
-        ind = element("chk%s.ind" % st_name[:4], chk_img("chk_off", False, COL_MUTED),
-                      ("disabled selected", chk_img("chk_dis_on", True, COL_DISABLED, bg)),
-                      ("disabled", chk_img("chk_dis", False, COL_DISABLED)),
-                      ("selected", chk_img("chk_on", True, t["chk_on"], t["chk_mark"])), sticky="")
+    for st_name, bg in (("Card.TCheckbutton", COL_CARD), ("Card.TRadiobutton", COL_CARD), ("Status.TCheckbutton", t["menu"])):
+        kind = "rad" if "Radio" in st_name else "chk"                       # keuzerondje: zelfde stijl, maar rond (v0.044)
+        ind = element("%s%s.ind" % (kind, st_name[:4]), chk_img(kind + "_off", False, COL_MUTED),
+                      ("disabled selected", chk_img(kind + "_dis_on", True, COL_DISABLED, bg)),
+                      ("disabled", chk_img(kind + "_dis", False, COL_DISABLED)),
+                      ("selected", chk_img(kind + "_on", True, t["chk_on"], t["chk_mark"])), sticky="")
         style.layout(st_name, [("Checkbutton.padding", {"sticky": "nswe", "children": [
             (ind, {"side": "left", "sticky": ""}),
             ("Checkbutton.label", {"side": "left", "sticky": "nswe"})]})])
@@ -9652,16 +9682,30 @@ class Setup:
 
     def __init__(self, name, cameras=(), multicam=False, screens="naast"):
         self.name, self.cameras, self.multicam, self.screens = name, list(cameras), bool(multicam), screens
+        self.live, self.against = False, ""              # Live show (v0.044): gemeten camera's; against = met welke opstelling vergelijken
         self.sel = 0 if self.cameras else None
 
     def to_dict(self):
-        return {"name": self.name, "cameras": [c.to_dict() for c in self.cameras], "multicam": self.multicam, "monitors": self.screens}
+        return {"name": self.name, "cameras": [c.to_dict() for c in self.cameras], "multicam": self.multicam, "monitors": self.screens,
+                **self.live_dict()}
+
+    def live_dict(self):
+        return {"live": True, "against": self.against} if self.live else {}
+
+    def read_live(self, d):
+        self.live, self.against = bool(d.get("live")), str(d.get("against") or "")
+        return self
 
     @staticmethod
     def from_dict(d):
         scr = d.get("monitors")
         return Setup(str(d.get("name") or "Opstelling"), [Camera.from_dict(c) for c in d.get("cameras", []) if isinstance(c, dict)],
-                     d.get("multicam", False), scr if scr in MONITOR_LABEL else "naast")
+                     d.get("multicam", False), scr if scr in MONITOR_LABEL else "naast").read_live(d)
+
+
+def plan_count(setups):
+    """Zoveel eigen opstellingen; de Live show telt niet mee voor het maximum (v0.044)."""
+    return sum(1 for q in setups if not q.live)
 
 
 def free_setup_name(used):
@@ -9673,11 +9717,12 @@ def read_setups(data, active):
     open opstelling staat in de lijst alleen de naam. Project van voor v0.041: één opstelling."""
     out, at = [], None
     for d in data.get("setups") or []:
-        if not isinstance(d, dict) or len(out) >= SETUP_MAX:
+        if not isinstance(d, dict) or (any(q.live for q in out) if d.get("live") else plan_count(out) >= SETUP_MAX):
             continue
         if d.get("active") and at is None:
             at = len(out)
             active.name = str(d.get("name") or active.name)
+            active.read_live(d)
             out.append(active)
         else:
             out.append(Setup.from_dict(d))
@@ -9700,7 +9745,7 @@ def setup_changed(a, b, now=0):
 def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, obstacles=(),
                     obst_layers=(), obst_blocks=(), multicam=False, floor_layers=(), floor_blocks=(), zones=(),
                     context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=(), quality=None, fm_origin=None,
-                    area_parts=(), names=None, auto=True, screens="naast", setups=(), setup=0):
+                    area_parts=(), names=None, auto=True, screens="naast", setups=(), setup=0, result=None):
     return {
         "app": APP_NAME,
         "version": VERSION,
@@ -9731,7 +9776,8 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "quality": None if quality is None else list(quality),     # v0.033: eigen grenzen [Goed, Matig]; None = ijking
         "fm_origin": list(valid_origin(fm_origin)),                # v0.034: nulpunt van Follow-Me in de tekening
         "monitors": screens,                                       # v0.040: schermen naast of boven elkaar
-        "setups": [{"name": s.name, "active": True} if k == setup else s.to_dict() for k, s in enumerate(setups)],     # v0.041
+        "setups": [{"name": s.name, "active": True, **s.live_dict()} if k == setup else s.to_dict() for k, s in enumerate(setups)],     # v0.041
+        **({"result": result} if result else {}),                  # v0.044: antwoorden van Show afronden
     }
 
 
@@ -9787,6 +9833,7 @@ def project_from_dict(data):
         "quality": valid_thresholds(data.get("quality")),    # v0.033; oud bestand: de ijking
         "fm_origin": valid_origin(data.get("fm_origin")),    # v0.034; oud bestand: zelfde nulpunt
         "screens": screens,
+        "result": data.get("result") if isinstance(data.get("result"), dict) else None,      # v0.044
     }
 
 
@@ -11614,6 +11661,8 @@ def hist_label(before, after):
         b = json.loads(after)
     except (TypeError, ValueError):
         return "Wijziging", None, None
+    if a.get("result") != b.get("result") and {k: v for k, v in a.items() if k != "result"} == {k: v for k, v in b.items() if k != "result"}:
+        return "Show afronden", "result", None
     sa, sb = a.get("setups", []), b.get("setups", [])
     if len(sa) != len(sb):
         k = next((i for i in range(min(len(sa), len(sb))) if sa[i] != sb[i]), min(len(sa), len(sb)))
@@ -11859,7 +11908,7 @@ def help_values():
     good, fair = DEFAULT_THRESHOLDS
     return {"goed": fmt(good, 0), "slecht": fmt(fair, 0), "persoon": fmt(good * PERSON_HEIGHT, 0), "plat": fmt(ANGLE_FLAT, 0),
             "steil": fmt(ANGLE_STEEP, 0), "vrij": fmt(MIN_HEADROOM, 0), "mist": fmt(MISS_MIN, 0), "shows": IJKING_SHOWS,
-            "opstellingen": SETUP_MAX, "minuten": AUTOSAVE_S // 60, "dagen": AUTOSAVE_DAYS, "lenzen": len(LENSES), "kier": fmt(PART_GAP, 0), "versie": VERSION}
+            "opstellingen": SETUP_MAX, "live": fmt(LIVE_WARN, 0), "minuten": AUTOSAVE_S // 60, "dagen": AUTOSAVE_DAYS, "lenzen": len(LENSES), "kier": fmt(PART_GAP, 0), "versie": VERSION}
 
 
 HELP = [
@@ -12215,6 +12264,22 @@ Een opstelling is één manier om je camera's op te hangen: plek, richting, lens
 Met **Vergelijken…** zie je ze naast elkaar: lens, px/m, inkijkhoek en hoeveel elke camera per gebied **bruikbaar** ziet. Klik daar op een naam om die opstelling te openen.
 
 In de PDF komt alleen de opstelling die openstaat. Je kunt er {opstellingen} in een project hebben.
+"""),
+    HelpTopic("liveshow", 5, "Live show", "Hangt de camera net zo goed als in het plan?",
+              "live show showbestand fmdshow gekalibreerd kalibratie werkelijkheid echt opbouw koppelen plan verschil afronden evaluatie na de show zip operators oordeel",
+              "liveshow", ("followme", "opstellingen", "hangplek", "nulpunt"), None, """
+Met **Live show…** leg je de gekalibreerde camera's naast je plan. Zo zie je op de opbouwdag of de camera goed genoeg hangt. Na de show leg je vast hoe het ging. De drie stappen staan los van elkaar.
+
+**1  Koppelen**
+Klik op **Showbestand toevoegen…** en kies per camera het **.fmdShow**-bestand. Wat duidelijk bij elkaar hoort, wordt vanzelf gekoppeld. Klopt het niet? Sleep de live camera naar de goede regel. Klik op het lijntje om hem los te maken. Met **Live show maken** krijg je een eigen opstelling. Die staat op slot, want dat is gemeten. Iets proberen doe je in een kopie.
+
+**2  Plan en live**
+Per camera zie je plek, richting en lens van het plan en van live. Een andere plek is niet erg. Je krijgt alleen een melding als een gebied minstens {live} procentpunt minder **bruikbaar** is. Klik dan op **Wat kan beter?**. De camera blijft hangen waar hij hangt, en je krijgt advies over richting en lens.
+
+**3  Show afronden**
+Vul na de show in hoe het volgen ging, samen met de operators. De cijfers zijn dan even weg, zodat ze je oordeel niet sturen. **Zip maken…** zet het project, de showbestanden en je antwoorden bij elkaar.
+
+!Showbestanden bevatten de inlog van de camera. Stuur de zip daarom alleen naar iemand die dat mag zien.
 """),
     # ------------------------------------------------------------------ multicam
     HelpTopic("multicam", 5, "Multicam", "Hoe laat ik camera's samenwerken?",
@@ -14166,7 +14231,7 @@ class HangWindow:
         app = self.app
         if self.shown is None:
             return
-        if len(app.setups) >= SETUP_MAX:
+        if plan_count(app.setups) >= SETUP_MAX:
             self.failed = "Je hebt al %d opstellingen. Wis er eerst een bij Camera's." % SETUP_MAX
             self.found_note()
             return
@@ -14346,8 +14411,12 @@ class SetupPanel:
         self.tree.bind("<Double-Button-1>", lambda e: (self.rename(), "break")[1])
         self.tree.bind("<F2>", lambda e: self.rename())
         self.tree.bind("<Delete>", lambda e: self.delete())
-        self.btn_copy = ttk.Button(fr, text="Kopie als opstelling", style="Soft.TButton", width=0, command=self.copy)
-        self.btn_copy.pack(fill="x", pady=(S(6), 0))
+        top = ttk.Frame(fr, style="Inner.TFrame")
+        top.pack(fill="x", pady=(S(6), 0))
+        self.btn_live = ttk.Button(top, text="Live show…", style="Soft.TButton", width=0, command=app.show_live)
+        self.btn_live.pack(side="right", padx=(S(6), 0))
+        self.btn_copy = ttk.Button(top, text="Kopie als opstelling", style="Soft.TButton", width=0, command=self.copy)
+        self.btn_copy.pack(side="left", fill="x", expand=True)
         row = ttk.Frame(fr, style="Inner.TFrame")
         row.pack(fill="x", pady=(S(6), 0))
         row.columnconfigure(0, weight=1, uniform="o")
@@ -14393,7 +14462,7 @@ class SetupPanel:
         finally:
             app.root.after_idle(self._loud)
         many = len(rows) > 1
-        for b, on in ((self.btn_copy, app.stage is not None and len(rows) < SETUP_MAX), (self.btn_cmp, app.stage is not None and many), (self.btn_del, many)):
+        for b, on in ((self.btn_copy, app.stage is not None and plan_count(app.setups) < SETUP_MAX), (self.btn_cmp, app.stage is not None and many), (self.btn_del, many and not (app.is_live() is False and plan_count(app.setups) < 2)), (self.btn_live, app.stage is not None)):
             b.state(["!disabled"] if on else ["disabled"])
 
     def _loud(self):
@@ -14422,19 +14491,53 @@ class SetupPanel:
 
     def delete(self):
         app = self.app
-        if len(app.setups) < 2 or app._loading:
+        if len(app.setups) < 2 or app._loading or not app.is_live() and plan_count(app.setups) < 2:
             return
         if messagebox.askyesno(APP_NAME, "Opstelling '%s' verwijderen?" % app.setups[app.setup].name, parent=app.root):
             app.del_setup()
 
 
-class SetupCompare:
+class SetupStats:
+    """Cijfers per opstelling, stukje voor stukje gerekend (tick van het venster roept step). Voor Opstellingen vergelijken (v0.041) en
+    Plan en live (v0.044): stats[k] = [(waarden, tekst per gebied)], share[k] = [{gebied: % bruikbaar}] per camera."""
+
+    def __init__(self, app):
+        self.app, self.stats, self.share, self.keys, self.an = app, {}, {}, {}, None
+
+    def ready(self, k):
+        return self.keys.get(k) == (self.key(k), True)
+
+    def key(self, k):
+        """Waar de cijfers van opstelling k van afhangen (namen en kleuren niet)."""
+        app, an = self.app, self.app.analysis
+        return (tuple((camera_key(c, an.target_h, an.res), None if not c.areas else tuple(c.areas)) for c in app.setups[k].cameras), an.grid.sig,
+                tuple(n for n, _i in an.grid.areas), an.occ_sig, an.quality)
+
+    def step(self, k):
+        app, an, key = self.app, self.app.analysis, self.key(k)
+        if self.an is None or self.an[0] != (k, key):
+            self.an = ((k, key), Analysis(app.stage, app.setups[k].cameras, an.target_h, an.res, previous=an, obstacles=app.obstacles,
+                                          masks=app.sightline.masks, grid=an.grid))
+        own = self.an[1]
+        if not own.complete and app.var_auto.get() and app.sightline.step(own) == "nieuw":
+            self.an = None
+            return
+        if own.complete or self.keys.get(k, (None,))[0] != key:
+            self.stats[k] = [(st, own.area_usable(i)) for i, st in enumerate(own.stats)]
+            self.share[k] = [own.area_share(i) for i in range(len(own.stats))]
+            self.keys[k] = (key, own.complete or not app.var_auto.get())
+            if own.complete:
+                self.an = None
+
+
+class SetupCompare(SetupStats):
     """Venster Opstellingen vergelijken (v0.041): alle opstellingen naast elkaar, per camera lens, px/m, inkijkhoek en per gebied
     hoeveel hij bruikbaar ziet. Geen eindcijfer: de keuze is aan de gebruiker. Komt nooit in de PDF."""
 
     def __init__(self, app):
         S = app.S
-        self.app, self.stats, self.keys, self.an, self.sig, self._job = app, {}, {}, None, None, None
+        SetupStats.__init__(self, app)
+        self.sig, self._job = None, None
         win = self.win = app._setup_win = tk.Toplevel(app.root)
         app.clicks.watch(win)
         win._compare = self
@@ -14474,12 +14577,6 @@ class SetupCompare:
     def alive(self):
         return bool(self.win.winfo_exists())
 
-    def key(self, k):
-        """Waar de cijfers van opstelling k van afhangen (namen en kleuren niet)."""
-        app, an = self.app, self.app.analysis
-        return (tuple((camera_key(c, an.target_h, an.res), None if not c.areas else tuple(c.areas)) for c in app.setups[k].cameras), an.grid.sig,
-                tuple(n for n, _i in an.grid.areas), an.occ_sig, an.quality)
-
     def tick(self):
         """Eén stukje rekenwerk: opstelling voor opstelling, met de obstakels erbij."""
         self._job = None
@@ -14496,21 +14593,6 @@ class SetupCompare:
             if str(self.note.cget("text")) != text:
                 self.note.configure(text=text)
         self._job = later(self.win, wait, self.tick)
-
-    def step(self, k):
-        app, an, key = self.app, self.app.analysis, self.key(k)
-        if self.an is None or self.an[0] != (k, key):
-            self.an = ((k, key), Analysis(app.stage, app.setups[k].cameras, an.target_h, an.res, previous=an, obstacles=app.obstacles,
-                                          masks=app.sightline.masks, grid=an.grid))
-        own = self.an[1]
-        if not own.complete and app.var_auto.get() and app.sightline.step(own) == "nieuw":
-            self.an = None
-            return
-        if own.complete or self.keys.get(k, (None,))[0] != key:
-            self.stats[k] = [(st, own.area_usable(i)) for i, st in enumerate(own.stats)]
-            self.keys[k] = (key, own.complete or not app.var_auto.get())
-            if own.complete:
-                self.an = None
 
     def rows(self):
         """[(kop, [(camera, waarde)])] per opstelling, voor de tabel en de zelftest: {opstelling: {kop: [waarde per camera]}}."""
@@ -14572,6 +14654,859 @@ class SetupCompare:
             self.hsb.pack_forget()
 
 
+# ===========================================================================
+#  LIVE SHOW (v0.044): showbestanden aan het plan koppelen, plan en live naast elkaar, show afronden
+# ===========================================================================
+
+LIVE_WARN = 5.0            # procentpunt; zoveel minder bruikbaar in een gebied = waarschuwing (Fabian 27-12)
+LIVE_NEAR = 6.0            # m; verder weg koppelt het programma niet vanzelf
+LIVE_LENS = 2.0            # m; een andere lens telt bij het koppelen als zoveel verder weg
+VERDICTS = ("Goed", "Matig", "Slecht", "Weet ik niet")
+TROUBLES = ("te klein in beeld", "te donker of te fel", "rook", "iets in de weg", "verkeerde hoek", "buiten beeld",
+            "artiesten te dicht bij elkaar", "te snel bewogen", "niets", "anders")
+MONTHS = {m: k + 1 for k, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"))}
+
+
+def fmd_when(show):
+    """Kalibratiemoment uit een showbestand -> datetime, of None ('27 Dec 2026' + '14:10:05')."""
+    m = re.match(r"(\d{1,2}) (\w{3})\w* (\d{4})$", str(show.get("date", "")))
+    if m is None or m.group(2) not in MONTHS:
+        return None
+    t = [int(q) for q in str(show.get("time", "0:0")).split(":")[:2] if q.isdigit()] + [0, 0]
+    try:
+        return datetime.datetime(int(m.group(3)), MONTHS[m.group(2)], int(m.group(1)), t[0], t[1])
+    except ValueError:
+        return None
+
+
+def auto_link(plan, live):
+    """Welke live camera hoort bij welke uit het plan? plan = [(x, y, z, lens)], live = idem -> {live-nummer: plan-nummer}. Steeds de
+    dichtstbijzijnde twee; verder dan LIVE_NEAR blijft los, dat kiest de gebruiker."""
+    cost = sorted((math.dist(a[:3], b[:3]) + (0.0 if a[3] == b[3] else LIVE_LENS), i, k)
+                  for i, a in enumerate(live) for k, b in enumerate(plan))
+    out = {}
+    for c, i, k in cost:
+        if c <= LIVE_NEAR and i not in out and k not in out.values():
+            out[i] = k
+    return out
+
+
+def and_list(words):
+    """['a', 'b', 'c'] -> 'a, b en c'."""
+    return " en ".join([q for q in (", ".join(words[:-1]), words[-1] if words else "") if q])
+
+
+def turn_text(cam, p):
+    """Wat moet er anders aan een camera om op HangPlace p uit te komen -> zin."""
+    d = (p.pan - cam.pan + 180.0) % 360.0 - 180.0
+    out = []
+    if abs(d) >= 0.5:
+        out.append("draai %s naar %s" % (fmt(abs(d), 1, "°"), "rechts" if d > 0 else "links"))
+    if abs(p.tilt - cam.tilt) >= 0.5:
+        out.append("kantel %s %s" % (fmt(abs(p.tilt - cam.tilt), 1, "°"), "omhoog" if p.tilt > cam.tilt else "omlaag"))
+    if abs(p.roll - cam.roll) >= 0.5:
+        out.append("zet roll op %s" % fmt(p.roll, 1, "°"))
+    if p.lens != cam.lens:
+        out.append("neem %s in plaats van %s" % (p.lens, cam.lens))
+    text = and_list(out)
+    return text[:1].upper() + text[1:]
+
+
+def fit_end(root, text, width, font):
+    """Tekst passend op zoveel schermpunten: het begin eraf, want bij showbestanden zegt het einde welke camera het is."""
+    meas = tkfont.Font(root=root, font=font).measure
+    if meas(text) <= width:
+        return text
+    while len(text) > 4 and meas("…" + text) > width:
+        text = text[1:].lstrip()
+    return "…" + text
+
+
+def file_camera_name(name):
+    """Korte cameranaam uit een showbestand: 'Unlimited ZD2026 - BACKUP 2 - 11122026.fmdShow' -> 'BACKUP 2'."""
+    parts = [q.strip() for q in re.split(r"\s+-\s+", os.path.splitext(name)[0]) if q.strip()]
+    keep = [q for q in parts if not re.fullmatch(r"[\d.\-_ ]{6,}", q)]
+    hit = next((q for q in keep if re.search(r"main|backup|cam", q, re.I)), keep[-1] if keep else name)
+    m = re.search(r"(?:^|[ _])((?:main|backup|cam).*)$", hit, re.I) if len(hit) > 16 else None
+    return pdf_fit(m.group(1) if m else hit, 9, 100)
+
+
+class LiveWindow(SetupStats):
+    """Venster Live show: 1 Koppelen, 2 Plan en live, 3 Show afronden. De stappen zijn los van elkaar te doen."""
+    W, ROW, CARD = 690, 76, 268
+
+    def __init__(self, app):
+        S = app.S
+        SetupStats.__init__(self, app)
+        self._job = self.sel = self._drag = None
+        self.sig, self.busy, self.tips, self.page = None, None, {}, 0
+        self.items = []                          # [{"file", "path", "show", "res", "err", "link"}]; res in de tekening, link = naam uit het plan
+        win = self.win = app._live_win = tk.Toplevel(app.root)
+        win._live = self
+        app.clicks.watch(win)
+        win._help = "liveshow"
+        win.title("Live show – %s" % APP_NAME)
+        app._themed(win, background="bg")
+        win.transient(app.root)
+        win.resizable(False, False)
+        set_window_icon(win)
+        outer, inner = app._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        head = ttk.Frame(inner, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, S(10)))
+        self.tabs = []
+        for k, text in enumerate(("1  Koppelen", "2  Plan en live", "3  Show afronden")):
+            b = ttk.Button(head, text=text, style="Soft.TButton", width=0, command=lambda k=k: self.show(k))
+            b.pack(side="left", padx=(0, S(6)))
+            self.tabs.append(b)
+        self.foot = ttk.Frame(inner, style="Inner.TFrame")
+        self.foot.pack(side="bottom", fill="x", pady=(S(10), 0))
+        self.note = ttk.Label(self.foot, text="", style="Muted.TLabel", wraplength=S(300), justify="left")
+        self.note.pack(side="left")
+        ttk.Button(self.foot, text="Sluiten", style="Soft.TButton", width=0, command=self.close).pack(side="right")
+        self.btns = ttk.Frame(self.foot, style="Inner.TFrame")
+        self.btns.pack(side="right", padx=(0, S(8)))
+        self.body = ttk.Frame(inner, style="Inner.TFrame")
+        self.body.pack(fill="both", expand=True)
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        win.bind("<Escape>", lambda e: self.close())
+        self.from_project()
+        self.show(1 if app.live_index() is not None else 0)
+        win.geometry("+%d+%d" % (app.root.winfo_rootx() + S(420), app.root.winfo_rooty() + S(60)))
+        self.tick()
+
+    def alive(self):
+        return bool(self.win.winfo_exists())
+
+    def close(self):
+        if self._job is not None:
+            self.app.root.after_cancel(self._job)
+            self._job = None
+        if self.page == 2:
+            self.keep_answers()
+        self.app._live_win = None
+        self.app.set_blind(False)
+        self.win.destroy()
+
+    # ------------------------------------------------------------- gegevens
+    def from_project(self):
+        """Wat er al gekoppeld is, terug in de lijst."""
+        k = self.app.live_index()
+        self.items = []
+        for c in self.app.setups[k].cameras if k is not None else ():
+            res = dict(zip(Camera.POSE, c.live["pose"]))
+            res.update(error=c.live.get("error"), warn="", flip_sure=True)
+            self.items.append({"file": c.live.get("file", c.name), "path": c.live.get("path", ""), "show": None, "res": res, "err": "",
+                               "when": c.live.get("date", ""), "link": c.live.get("plan") or None})
+
+    def plan_index(self):
+        """De opstelling waarmee vergeleken wordt: gekozen, anders die open staat, anders de eerste eigen opstelling."""
+        app = self.app
+        app.store_setup()
+        k = app.live_index()
+        name = getattr(self, "against", "") or (app.setups[k].against if k is not None else "")
+        own = [q for q, s in enumerate(app.setups) if not s.live]
+        return next((q for q in own if app.setups[q].name == name), app.setup if app.setup in own else own[0])
+
+    def plan_cams(self):
+        return self.app.setups[self.plan_index()].cameras
+
+    def pick_against(self):
+        self.against = self.cmb.get()
+        k = self.app.live_index()
+        if k is not None:
+            self.app.setups[k].against = self.against
+            self.app._hist_soon(force=True)
+        self.tips, self.sig = {}, None
+        self.show(self.page)
+
+    def show(self, page):
+        S, app = self.app.S, self.app
+        if self.page == 2 and page != 2:
+            self.keep_answers()
+        self.page, self.sig = page, None
+        app.set_blind(page == 2)
+        for k, b in enumerate(self.tabs):
+            b.configure(style="Accent.TButton" if k == page else "Soft.TButton")
+        for w in list(self.body.winfo_children()) + list(self.btns.winfo_children()):
+            w.destroy()
+        self.note.configure(text="")
+        if page < 2:
+            row = ttk.Frame(self.body, style="Inner.TFrame")
+            row.pack(fill="x", pady=(0, S(8)))
+            ttk.Label(row, text="Plan", style="Muted.TLabel").pack(side="left")
+            own = [s.name for s in app.setups if not s.live]
+            self.cmb = ttk.Combobox(row, values=own, state="readonly", width=22)
+            self.cmb.set(app.setups[self.plan_index()].name)
+            self.cmb.pack(side="left", padx=(S(8), 0))
+            self.cmb.bind("<<ComboboxSelected>>", lambda e: self.pick_against())
+        (self.build_link, self.build_compare, self.build_finish)[page]()
+        self.win.update_idletasks()
+        y, room = self.win.winfo_rooty(), self.win.winfo_screenheight() - S(48)
+        if self.win.winfo_ismapped() and y + self.win.winfo_reqheight() > room:
+            self.win.geometry("+%d+%d" % (self.win.winfo_x(), max(0, self.win.winfo_y() - (y + self.win.winfo_reqheight() - room))))
+
+    def scroller(self, height):
+        """Schuifbaar vlak -> frame waar de inhoud in komt; na vullen fit() aanroepen."""
+        app, S = self.app, self.app.S
+        box = ttk.Frame(self.body, style="Inner.TFrame")
+        box.pack(fill="both", expand=True)
+        self.cv = app._themed(tk.Canvas(box, highlightthickness=0, width=S(self.W), height=S(height)), background="card")
+        self.sb = ttk.Scrollbar(box, orient="vertical", command=self.cv.yview)
+        self.cv.configure(yscrollcommand=self.sb.set)
+        self.cv.pack(side="left", fill="both", expand=True)
+        fr = ttk.Frame(self.cv, style="Inner.TFrame")
+        self.cv.create_window(0, 0, anchor="nw", window=fr, width=S(self.W) - S(4))
+        self.inside = fr
+        return fr
+
+    def fit(self, most):
+        """Hoogte naar de inhoud, tot het scherm vol is; dan komt er een schuifbalk."""
+        self.inside.update_idletasks()
+        S, need = self.app.S, self.inside.winfo_reqheight()
+        h = min(need, S(most), self.win.winfo_screenheight() - S(270))
+        self.cv.configure(height=h, scrollregion=(0, 0, S(self.W), need))
+        if need > h + 2:
+            self.sb.pack(side="right", fill="y")
+        else:
+            self.sb.pack_forget()
+
+        def wheel(w):
+            for q in [w] + w.winfo_children():
+                if not isinstance(q, (tk.Text, ttk.Combobox)):
+                    q.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-1 if e.delta > 0 else 1, "units") if self.sb.winfo_manager() else None)
+                if q is not w:
+                    wheel(q)
+        wheel(self.inside)
+
+    # ------------------------------------------------------------- stap 1: koppelen
+    def build_link(self):
+        S, app = self.app.S, self.app
+        ttk.Label(self.body, text="Voeg per camera het showbestand van Follow-Me toe. Het programma koppelt wat duidelijk bij elkaar hoort. "
+                  "Klopt het niet? Sleep de live camera naar de goede regel, of klik eerst op de ene en dan op de andere.",
+                  style="Muted.TLabel", wraplength=S(self.W), justify="left").pack(anchor="w", pady=(0, S(8)))
+        self.board = app._themed(tk.Canvas(self.body, width=S(self.W), height=S(100), highlightthickness=0), background="card")
+        self.board.pack()
+        self.board.bind("<ButtonPress-1>", self.press)
+        self.board.bind("<B1-Motion>", self.motion)
+        self.board.bind("<ButtonRelease-1>", self.release)
+        self.btn_make = ttk.Button(self.btns, text="Live show maken", style="Accent.TButton", width=0, command=self.make)
+        self.btn_make.pack(side="right")
+        self.btn_add = ttk.Button(self.btns, text="Showbestand toevoegen…", style="Soft.TButton", width=0, command=self.add_files)
+        self.btn_add.pack(side="right", padx=(0, S(8)))
+        self.draw_board()
+
+    def add_files(self):
+        paths = self.app._ask_showfiles(self.win)
+        if paths:
+            self.read_files(paths)
+
+    def read_files(self, paths, done=None):
+        self.note.configure(text="Showbestanden lezen…")
+
+        def work(_report):
+            out = []
+            for p in paths:
+                it = {"file": os.path.basename(p), "path": p, "show": None, "res": None, "err": "", "when": "", "link": None}
+                try:
+                    it["show"] = fmd_read(p)
+                    it["raw"] = fmd_camera(it["show"])
+                except ShowfileError as exc:
+                    it["err"] = str(exc)
+                except Exception:               # nooit inhoud van het bestand in een melding of crash.log
+                    it["err"] = "Het showbestand kan niet worden verwerkt."
+                out.append(it)
+            return out
+
+        def ready(rows, _err):
+            if not self.alive():
+                return
+            for it in rows or []:
+                self.place_item(it)
+                self.items = [q for q in self.items if q["file"] != it["file"]] + [it]        # opnieuw gekalibreerd: de nieuwe telt
+            self.link_all()
+            self.note.configure(text="")
+            if self.page == 0:
+                self.draw_board()
+            if done is not None:
+                done()
+        run_in_background(self.app.root, work, ready, log_errors=False)
+
+    def place_item(self, it):
+        if it["err"]:
+            return
+        it["res"] = fm_pose_to_world(it["raw"], FM_ORIGIN[0])
+        t = fmd_when(it["show"])
+        it["when"] = t.strftime("%d-%m-%Y %H:%M") if t is not None else it["show"]["date"]
+        it["warn"] = origin_warning(it["show"]["points"], self.app.stage.bbox, FM_ORIGIN[0])
+
+    def turn(self, it):
+        """Rechtop of ondersteboven omzetten, als het uit het bestand niet zeker te halen is."""
+        try:
+            it["raw"] = fmd_camera(it["show"], not it["raw"]["flip"])
+        except ShowfileError as exc:
+            messagebox.showinfo(APP_NAME, str(exc), parent=self.win)
+            return
+        self.place_item(it)
+        self.draw_board()
+
+    def link_all(self):
+        """Wat nog los is automatisch koppelen; wat al gekoppeld is, blijft zo."""
+        cams = self.plan_cams()
+        names = [c.name for c in cams]
+        for it in self.items:
+            if it["link"] not in names:
+                it["link"] = None
+        taken = {it["link"] for it in self.items if it["link"]}
+        free = [c for c in cams if c.name not in taken]
+        todo = [it for it in self.items if it["res"] is not None and it["link"] is None]
+        pose = lambda q: (q["x"], q["y"], q["z"], q["lens"])
+        for i, k in auto_link([(c.x, c.y, c.z, c.lens) for c in free], [pose(it["res"]) for it in todo]).items():
+            todo[i]["link"] = free[k].name
+
+    def set_link(self, it, name):
+        for q in self.items:
+            if q["link"] == name and q is not it:
+                q["link"] = None
+        it["link"], self.sel = name, None
+        self.draw_board()
+
+    def board_rows(self):
+        """[(camera uit het plan, live of None)] en daaronder wat los is of niet te lezen."""
+        cams = self.plan_cams()
+        by = {it["link"]: it for it in self.items if it["link"] and it["res"] is not None}
+        rows = [(c, by.get(c.name)) for c in cams]
+        used = [id(it) for _c, it in rows if it is not None]
+        return rows, [it for it in self.items if id(it) not in used]
+
+    def draw_board(self):
+        cv, S = self.board, self.app.S
+        cv.delete("all")
+        rows, loose = self.board_rows()
+        w, h, card, x1 = S(self.W), S(self.ROW), S(self.CARD), S(self.W) - S(self.CARD) - 2
+        self.spots, self.cards = [], []
+        cv.create_text(2, S(8), text="Plan", anchor="w", fill=COL_MUTED, font=(FONT_FAMILY, 9, "bold"))
+        cv.create_text(x1, S(8), text="Live, uit het showbestand", anchor="w", fill=COL_MUTED, font=(FONT_FAMILY, 9, "bold"))
+        y = S(22)
+        font, bold = (FONT_FAMILY, 9), (FONT_FAMILY, 10, "bold")
+        cut = lambda t, room, f: fit_end(self.app.root, t, S(room), f)
+        for c, it in rows:
+            cv.create_rectangle(1, y, card, y + h - S(8), outline=THEME["border"], fill=THEME["card2"], tags="plan")
+            cv.create_rectangle(1, y, S(5), y + h - S(8), outline="", fill=c.color)
+            cv.create_text(S(14), y + S(14), text=cut(c.name, 170, bold), anchor="w", fill=COL_TEXT, font=bold, tags="naam")
+            cv.create_text(card - S(8), y + S(14), text=c.lens, anchor="e", fill=COL_TEXT, font=font)
+            cv.create_text(S(14), y + S(33), text=self.xyz(c.x, c.y, c.z), anchor="w", fill=COL_TEXT, font=font, tags="xyz")
+            cv.create_text(S(14), y + S(52), text=cut(self.app.ta_text(c), 190, font), anchor="w", fill=COL_MUTED, font=font)
+            self.spots.append((y, y + h, c.name))
+            mid = (card + x1) / 2.0
+            if it is not None:
+                cv.create_line(card, y + S(34), x1, y + S(34), fill=THEME["accent"], width=S(2), tags="lijn")
+                d = math.dist((c.x, c.y, c.z), (it["res"]["x"], it["res"]["y"], it["res"]["z"]))
+                cv.create_text(mid, y + S(22), text=fmt(d, 1, "m") + " verschil", fill=COL_TEXT, font=font, tags="verschil")
+                if it["res"]["lens"] != c.lens:
+                    cv.create_text(mid, y + S(46), text="andere lens", fill=THEME["miss"], font=font, tags="lens")
+                self.draw_live(it, x1, y)
+            else:
+                cv.create_rectangle(x1, y, w - 2, y + h - S(8), outline=COL_MUTED, dash=(4, 3), fill="")
+                cv.create_text(x1 + card / 2.0, y + S(34), text="Nog geen live camera", fill=COL_MUTED, font=font, tags="leeg")
+            y += h
+        if loose:
+            y += S(4)
+            cv.create_text(x1, y + S(6), text="Nog niet gekoppeld", anchor="w", fill=COL_MUTED, font=(FONT_FAMILY, 9, "bold"), tags="los")
+            y += S(18)
+            for it in loose:
+                self.draw_live(it, x1, y)
+                y += h
+        if not self.items:
+            cv.create_text(2, y + S(10), text="Nog geen showbestanden. Klik op Showbestand toevoegen… (.fmdShow).", anchor="w", fill=COL_MUTED, font=font)
+            y += S(24)
+        cv.configure(height=y)
+        ok = any(it["res"] is not None for it in self.items)
+        self.btn_make.state(["!disabled" if ok else "disabled"])
+        self.btn_make.configure(text="Live show bijwerken" if self.app.live_index() is not None else "Live show maken")
+
+    @staticmethod
+    def xyz(x, y, z):
+        return "X %s   Y %s   Z %s" % (fmt(x, 2), fmt(y, 2), fmt(z, 2))
+
+    def draw_live(self, it, x, y):
+        cv, S = self.board, self.app.S
+        w, h = S(self.CARD), S(self.ROW) - S(8)
+        tag = "live%d" % len(self.cards)
+        on = self.sel is it
+        font = (FONT_FAMILY, 9)
+        cv.create_rectangle(x, y, x + w, y + h, outline=THEME["accent"] if on else THEME["border"], width=2 if on else 1, fill=THEME["card2"], tags=(tag, "live"))
+        cv.create_text(x + S(10), y + S(14), text=fit_end(self.app.root, os.path.splitext(it["file"])[0], w - S(40), (FONT_FAMILY, 9, "bold")),
+                       anchor="w", fill=COL_TEXT, font=(FONT_FAMILY, 9, "bold"), tags=(tag, "bestand"))
+        cv.create_text(x + w - S(12), y + S(14), text="✕", fill=COL_MUTED, font=font, tags=(tag, "weg"))
+        if it["res"] is None:
+            cv.create_text(x + S(10), y + S(24), text=it["err"], anchor="nw", width=w - S(20), fill=THEME["miss"], font=(FONT_FAMILY, 8), tags=(tag, "fout"))
+        else:
+            q = it["res"]
+            cv.create_text(x + S(10), y + S(33), text=self.xyz(q["x"], q["y"], q["z"]), anchor="w", fill=COL_TEXT, font=font, tags=(tag, "xyz"))
+            line, col = "%s  •  %s" % (q["lens"], it["when"]), COL_MUTED
+            if not q.get("flip_sure", True):
+                line, col = "%s  •  %s: klik hier als dat niet klopt" % (q["lens"], "ondersteboven" if q["flip"] else "rechtop"), THEME["miss"]
+            elif it.get("warn"):
+                line, col = "nulpunt past niet bij de tekening", THEME["miss"]
+            cv.create_text(x + S(10), y + S(52), text=line, anchor="w", fill=col, font=font, tags=(tag, "regel"))
+        self.cards.append((x, y, x + w, y + h, it, tag))
+
+    def card_at(self, x, y):
+        return next((q for q in self.cards if q[0] <= x <= q[2] and q[1] <= y <= q[3]), None)
+
+    def spot_at(self, y):
+        return next((n for y0, y1, n in self.spots if y0 <= y < y1), None)
+
+    def press(self, ev):
+        S, q = self.app.S, self.card_at(ev.x, ev.y)
+        self._drag = None
+        if q is None:
+            name = self.spot_at(ev.y)
+            if self.sel is not None and name is not None:
+                self.set_link(self.sel, name)
+            elif S(self.CARD) < ev.x < S(self.W) - S(self.CARD) and name is not None:          # op het lijntje: los
+                it = next((t for t in self.items if t["link"] == name), None)
+                if it is not None:
+                    it["link"] = None
+                    self.draw_board()
+            return
+        it = q[4]
+        if ev.x > q[2] - S(24) and ev.y < q[1] + S(26):
+            self.items = [t for t in self.items if t is not it]
+            self.sel = None
+            self.draw_board()
+        elif it["res"] is not None and it["show"] is not None and not it["res"].get("flip_sure", True) and ev.y > q[1] + S(42):
+            self.turn(it)
+        elif it["res"] is not None:
+            self._drag = [it, q[5], ev.x, ev.y, ev.x, ev.y]
+
+    def motion(self, ev):
+        d = self._drag
+        if d is None:
+            return
+        self.board.tag_raise(d[1])
+        self.board.move(d[1], ev.x - d[4], ev.y - d[5])
+        d[4], d[5] = ev.x, ev.y
+
+    def release(self, ev):
+        d, self._drag = self._drag, None
+        if d is None:
+            return
+        it = d[0]
+        if abs(ev.x - d[2]) + abs(ev.y - d[3]) < self.app.S(8):              # alleen geklikt: kiezen
+            self.sel = None if self.sel is it else it
+            self.draw_board()
+            return
+        name = self.spot_at(ev.y)
+        if name is None:
+            it["link"] = None
+            self.draw_board()
+        else:
+            self.set_link(it, name)
+
+    def make(self):
+        """De Live show als eigen opstelling, op slot. Een nieuwe kalibratie vervangt de oude, na een vraag."""
+        app = self.app
+        rows, loose = self.board_rows()
+        old = app.live_index()
+        if old is not None and not messagebox.askyesno(APP_NAME, "Er is al een Live show ('%s'). Vervangen door deze?" % app.setups[old].name, parent=self.win):
+            return
+        plan = app.setups[self.plan_index()]
+        app.apply_props()
+        app._hist_check(force=True)
+        cams, whens = [], []
+
+        def add(it, c):
+            q = it["res"]
+            if c is None:
+                c = Camera(file_camera_name(it["file"]), color=CAMERA_COLORS[(len(plan.cameras) + len(cams)) % len(CAMERA_COLORS)], mc=False)
+                fresh.append(c)
+            else:
+                c = c.copy()
+            for k in Camera.POSE:
+                setattr(c, k, q[k])
+            c.live = {"file": it["file"], "path": it["path"], "date": it["when"], "error": None if q.get("error") is None else round(q["error"], 2),
+                      "plan": it["link"] or "", "pose": c.pose()}
+            cams.append(c)
+            whens.append(it["when"])
+        fresh = []
+        for c, it in rows:
+            if it is not None:
+                add(it, c)
+        for it in loose:
+            if it["res"] is not None:
+                add(it, None)
+        if not cams:
+            return
+        if len(app.area_names()) > 1:
+            for c in fresh:
+                c.areas = [app.aim_area(c)]
+        day = max(whens, key=lambda t: (t[6:10], t[3:5], t[:2], t[11:]))[:5]
+        new = Setup("Live show %s" % day, cams, plan.multicam and sum(1 for c in cams if c.mc) > 1, plan.screens)
+        new.live, new.against = True, plan.name
+        if old is None:
+            app.setups.append(new)
+            old = len(app.setups) - 1
+        else:
+            app.setups[old] = new
+        app._open_setup(old)
+        app._hist_check(force=True)
+        app.status("%s gemaakt met %d camera%s." % (new.name, len(cams), "" if len(cams) == 1 else "'s"))
+        self.tips = {}
+        self.show(1)
+
+    # ------------------------------------------------------------- stap 2: plan en live
+    def build_compare(self):
+        S = self.app.S
+        if self.app.live_index() is None:
+            ttk.Label(self.body, text="Er is nog geen Live show. Koppel eerst je showbestanden in stap 1.", style="Card.TLabel").pack(anchor="w", pady=S(20))
+            return
+        self.scroller(300)
+        self.btn_pdf = ttk.Button(self.btns, text="PDF van de Live show…", style="Soft.TButton", width=0, command=self.app.export_live_pdf)
+        self.btn_pdf.pack(side="right")
+        self.btn_open = ttk.Button(self.btns, text="", style="Soft.TButton", width=0, command=self.swap)
+        self.btn_open.pack(side="right", padx=(0, S(8)))
+        self.draw_compare()
+
+    def swap(self):
+        """In de tekening wisselen tussen het plan en de Live show."""
+        app = self.app
+        app.use_setup(self.plan_index() if app.is_live() else app.live_index())
+        self.sig = None
+
+    def pairs(self):
+        """[(live camera, nummer, plan-camera of None, nummer)]."""
+        app = self.app
+        live, plan = app.setups[app.live_index()].cameras, self.plan_cams()
+        out = []
+        for i, c in enumerate(live):
+            k = next((q for q, p in enumerate(plan) if p.name == c.live.get("plan")), None)
+            out.append((c, i, None if k is None else plan[k], k))
+        return out
+
+    def worse(self, i, k):
+        """Gebieden waar live merkbaar minder bruikbaar is -> [(naam, plan %, live %)]."""
+        a, b = self.share.get(self.plan_index()), self.share.get(self.app.live_index())
+        if k is None or a is None or b is None or k >= len(a) or i >= len(b):
+            return []
+        return [(n, a[k][n], v) for n, v in b[i].items() if n in a[k] and v <= a[k][n] - LIVE_WARN + 1e-9]
+
+    def draw_compare(self):
+        app, S = self.app, self.app.S
+        kl, kp = app.live_index(), self.plan_index()
+        self.btn_open.configure(text="Plan tonen" if app.is_live() else "Live show tonen")
+        data = [self.share.get(kl), self.share.get(kp)]
+        sig = json.dumps([data, [(c.name, c.color, c.pose(), None if p is None else (p.name, p.pose())) for c, _i, p, _k in self.pairs()],
+                          {str(k): str(v) for k, v in self.tips.items()}, THEME_KEY[0], app.is_live()], default=str)
+        if sig == self.sig:
+            return
+        self.sig = sig
+        fr = self.inside
+        for w in fr.winfo_children():
+            w.destroy()
+        self.lines, self.better = {}, {}
+        for c, i, p, k in self.pairs():
+            box = ttk.Frame(fr, style="Inner.TFrame")
+            box.pack(fill="x", pady=(0, S(14)))
+            for q, w in enumerate((190, 165, 165, 150)):
+                box.columnconfigure(q, minsize=S(w), weight=0)
+            ttk.Label(box, text=c.name, style="Head.TLabel", foreground=c.color).grid(row=0, column=0, sticky="w")
+            for q, t in enumerate(("Plan", "Live", "Verschil"), start=1):
+                ttk.Label(box, text=t, style="Muted.TLabel").grid(row=0, column=q, sticky="w")
+            rows = []
+            tri = lambda q, a: " / ".join(fmt(getattr(q, n), nd) for n, nd in a)
+            pos, ang = (("x", 2), ("y", 2), ("z", 2)), (("pan", 1), ("tilt", 1), ("roll", 1))
+            if p is None:
+                rows += [("X / Y / Z (m)", "–", tri(c, pos), ""), ("Pan / tilt / roll (°)", "–", tri(c, ang), ""), ("Lens", "–", c.lens, "")]
+            else:
+                d = math.dist((c.x, c.y, c.z), (p.x, p.y, p.z))
+                turn = [(c.pan - p.pan + 180.0) % 360.0 - 180.0, c.tilt - p.tilt, c.roll - p.roll]
+                rows += [("X / Y / Z (m)", tri(p, pos), tri(c, pos), fmt(d, 2, "m")),
+                         ("Pan / tilt / roll (°)", tri(p, ang), tri(c, ang), " / ".join(("+" if v >= 0.05 else "") + fmt(v, 1) for v in turn)),
+                         ("Lens", p.lens, c.lens, "zelfde" if p.lens == c.lens else "anders")]
+            bad = {n for n, _a, _b in self.worse(i, k)}
+            a, b = data[1], data[0]
+            for n in (b[i] if b is not None and i < len(b) else {}):
+                was = None if a is None or k is None or k >= len(a) else a[k].get(n)
+                now = b[i][n]
+                rows.append(("%s, bruikbaar" % n, "–" if was is None else fmt(was, 0, "%"), fmt(now, 0, "%"),
+                             "" if was is None else "gelijk" if round(now) == round(was) else "%+d punt" % (round(now) - round(was))))
+            for r, (lab, *vals) in enumerate(rows, start=1):
+                red = lab.endswith(", bruikbaar") and lab[:-11] in bad
+                ttk.Label(box, text=pdf_fit(lab, 9, 150), style="Muted.TLabel").grid(row=r, column=0, sticky="w", pady=1)
+                for q, v in enumerate(vals, start=1):
+                    ttk.Label(box, text=v, style="Warn.TLabel" if red and q > 1 else "Small.TLabel").grid(row=r, column=q, sticky="w", pady=1)
+            ready = self.ready(kl) and self.ready(kp)
+            if p is None:
+                text = "Deze camera stond niet in het plan."
+            elif not ready:
+                text = "Wordt nog doorgerekend…"
+            elif bad:
+                text = "Let op. " + ".  ".join("%s: %s werd %s" % (n, fmt(x, 0, "%"), fmt(y, 0, "%")) for n, x, y in self.worse(i, k)) + "."
+            else:
+                text = "Het beeld is net zo goed als in het plan."
+            r = len(rows) + 1
+            lab = ttk.Label(box, text=text, style="Warn.TLabel" if bad else "Card.TLabel", wraplength=S(500), justify="left")
+            lab.grid(row=r, column=0, columnspan=3, sticky="w", pady=(S(4), 0))
+            self.lines[i] = lab
+            tip = self.tips.get(i)
+            if bad and tip is None:
+                b_ = ttk.Button(box, text="Wat kan beter?", style="Compact.TButton", width=0, command=lambda i=i: self.ask(i))
+                b_.grid(row=r, column=3, sticky="e", pady=(S(4), 0))
+                self.better[i] = b_
+            if tip is not None:
+                ttk.Label(box, text=tip["text"], style="Card.TLabel", wraplength=S(500), justify="left").grid(row=r + 1, column=0, columnspan=3, sticky="w", pady=(S(4), 0))
+                if tip.get("place") is not None:
+                    b_ = ttk.Button(box, text="Als opstelling", style="Compact.TButton", width=0, command=lambda i=i: self.try_out(i))
+                    b_.grid(row=r + 1, column=3, sticky="e", pady=(S(4), 0))
+                    self.better[i] = b_
+        done = {c.live.get("plan") for c, _i, _p, _k in self.pairs()}
+        rest = [c.name for c in self.plan_cams() if c.name not in done]
+        if rest:
+            ttk.Label(fr, text="Nog zonder showbestand: %s." % and_list(rest), style="Muted.TLabel", wraplength=S(660), justify="left").pack(anchor="w")
+        self.fit(620)
+
+    def ask(self, i):
+        """Wat kan beter? De camera blijft hangen waar hij hangt: alleen richting en lens (zoals Plek staat vast)."""
+        self.tips[i] = {"text": "Zoeken…"}
+        self.busy = (i, None, None)
+
+    def search_step(self):
+        """Een stukje zoeken (hooguit 30 ms), dan is het venster weer aan de beurt."""
+        i, hs, gen = self.busy
+        app = self.app
+        cam = app.setups[app.live_index()].cameras[i]
+        if hs is None:
+            an = app.analysis
+            cnt = tracking_cells_cached(an.grid, cam.areas)
+            cells = [q for k, q in enumerate(an.cells) if cnt is None or cnt[k]]
+            tris = None if an.occ_sig is None else app.sightline._triangles(an)
+            hs = HangSearch(cam, cells, an.res, (), tris, most=len(LENSES), lenses=set(lens_names(app.settings)) | {cam.lens})
+            self.busy = (i, hs, hs.steps())
+            return
+        t0 = time.perf_counter()
+        try:
+            while time.perf_counter() - t0 < 0.03:
+                next(gen)
+        except StopIteration:
+            self.busy = None
+            self.tips[i] = self.advice(i, cam, hs)
+
+    def advice(self, i, cam, hs):
+        """Zelfde lens is het makkelijkst: een andere lens alleen als die merkbaar meer oplevert."""
+        now = self.share[self.app.live_index()][i]
+        areas = {n: len(ix) for n, ix in self.app.analysis.grid.areas if n in now}
+        total = float(sum(areas.values()) or 1)
+        was = sum(now[n] * areas[n] for n in areas) / total
+        if not hs.found:
+            return {"text": "Vanaf deze plek is niets beters te vinden. Alleen verplaatsen helpt."}
+        top = max(hs.found, key=lambda p: p.usable())
+        same = next((p for p in hs.found if p.lens == cam.lens), None)
+        best = same if same is not None and same.usable() >= top.usable() - 2.0 else hang_best([p for p in hs.found if p.usable() >= top.usable() - 2.0], True)
+        if best.usable() < was + 2.0:
+            return {"text": "Beter dan dit wordt het op deze plek niet. Alleen verplaatsen helpt.", "place": None}
+        text = "%s. Dan ga je van %s naar %s bruikbaar." % (turn_text(cam, best) or "Richt hem iets anders", fmt(was, 0, "%"), fmt(best.usable(), 0, "%"))
+        if best.split[4] >= 1.0:
+            text += " Wel valt er dan %s buiten beeld." % fmt(best.split[4], 0, "%")
+        return {"text": text, "place": best}
+
+    def try_out(self, i):
+        """Het advies als gewone opstelling: de Live show blijft zoals gemeten."""
+        app, p = self.app, self.tips[i]["place"]
+        if plan_count(app.setups) >= SETUP_MAX:
+            messagebox.showinfo(APP_NAME, "Je hebt al %d opstellingen. Wis er eerst een bij Camera's." % SETUP_MAX, parent=self.win)
+            return
+        if not app.is_live():
+            app.use_setup(app.live_index())
+        app.add_setup(lambda s: p.put(s.cameras[i]))
+        app.status("%s gemaakt met het advies voor %s." % (app.setups[app.setup].name, app.cameras[i].name))
+        self.sig = None
+
+    # ------------------------------------------------------------- stap 3: show afronden
+    def finish_cams(self):
+        """[(camera, gemeten?)]: de Live show, anders het plan."""
+        k = self.app.live_index()
+        cams = self.plan_cams() if k is None else self.app.setups[k].cameras
+        return [(c, k is not None) for c in cams]
+
+    def build_finish(self):
+        app, S = self.app, self.app.S
+        old = app.result or {}
+        cams = self.finish_cams()
+        fr = self.scroller(400)
+        text = "Vul dit in zoals jij en de operators het beleefd hebben. Je ziet hier bewust geen cijfers: die sturen je oordeel."
+        if cams and not cams[0][1]:
+            text += " Er is geen Live show, dus dit gaat over het plan (niet gemeten). Met showbestanden leren we meer: die voeg je toe in stap 1."
+        ttk.Label(fr, text=text, style="Muted.TLabel", wraplength=S(660), justify="left").pack(anchor="w", pady=(0, S(8)))
+        self.form = {"cams": [], "trouble": {}}
+        for c, _live in cams:
+            was = next((q for q in old.get("cameras", []) if q.get("name") == c.name), {})
+            box = ttk.Frame(fr, style="Inner.TFrame")
+            box.pack(fill="x", pady=(0, S(10)))
+            ttk.Label(box, text=c.name, style="Head.TLabel", foreground=c.color).grid(row=0, column=0, columnspan=5, sticky="w")
+            got, r = {}, 1
+            for n in (c.areas or app.area_names()):
+                v = got[n] = tk.StringVar(master=self.win, value=was.get("areas", {}).get(n, ""))
+                ttk.Label(box, text=pdf_fit("Volgen op %s" % n, 9, 190), style="Card.TLabel").grid(row=r, column=0, sticky="w", padx=(0, S(12)))
+                for q, t in enumerate(VERDICTS, start=1):
+                    ttk.Radiobutton(box, text=t, value=t, variable=v, style="Card.TRadiobutton").grid(row=r, column=q, sticky="w", padx=(0, S(10)))
+                r += 1
+            again = tk.StringVar(master=self.win, value=was.get("again", ""))
+            ttk.Label(box, text="Volgende keer weer zo hangen?", style="Card.TLabel").grid(row=r, column=0, sticky="w", padx=(0, S(12)))
+            for q, t in enumerate(("Ja", "Nee"), start=1):
+                ttk.Radiobutton(box, text=t, value=t, variable=again, style="Card.TRadiobutton").grid(row=r, column=q, sticky="w")
+            ttk.Label(box, text="Zo niet, wat anders?", style="Card.TLabel").grid(row=r + 1, column=0, sticky="w")
+            other = tk.StringVar(master=self.win, value=was.get("other", ""))
+            ttk.Entry(box, textvariable=other, width=48).grid(row=r + 1, column=1, columnspan=4, sticky="ew", pady=(S(3), 0))
+            self.form["cams"].append((c, got, again, other))
+        ttk.Label(fr, text="Wat ging er mis?", style="Head.TLabel").pack(anchor="w", pady=(S(4), S(2)))
+        grid = ttk.Frame(fr, style="Inner.TFrame")
+        grid.pack(anchor="w")
+        for q, t in enumerate(TROUBLES):
+            v = self.form["trouble"][t] = tk.BooleanVar(master=self.win, value=t in old.get("trouble", []))
+            ttk.Checkbutton(grid, text=t[:1].upper() + t[1:], variable=v, style="Card.TCheckbutton").grid(row=q // 3, column=q % 3, sticky="w", padx=(0, S(18)))
+        for key, lab in (("what", "Vertel kort wat er gebeurde"), ("operators", "Opmerkingen van de operators")):
+            ttk.Label(fr, text=lab, style="Head.TLabel").pack(anchor="w", pady=(S(10), S(2)))
+            t = app._themed(tk.Text(fr, height=3, width=70, wrap="word", font=(FONT_FAMILY, 10), relief="flat", highlightthickness=1), background="field",
+                            foreground="text", insertbackground="text", highlightbackground="border", highlightcolor="focus")
+            t.insert("1.0", old.get(key, ""))
+            t.pack(anchor="w", fill="x")
+            self.form[key] = t
+        row = ttk.Frame(fr, style="Inner.TFrame")
+        row.pack(fill="x", pady=(S(10), 0))
+        ttk.Label(row, text="Ingevuld door", style="Card.TLabel").pack(side="left")
+        self.form["who"] = tk.StringVar(master=self.win, value=old.get("who") or app.author())
+        ttk.Entry(row, textvariable=self.form["who"], width=28).pack(side="left", padx=(S(8), 0))
+        self.var_dxf = tk.BooleanVar(master=self.win, value=True)
+        ttk.Checkbutton(fr, text="Tekening (DXF) meesturen in de zip", variable=self.var_dxf, style="Card.TCheckbutton").pack(anchor="w", pady=(S(8), 0))
+        self.btn_zip = ttk.Button(self.btns, text="Zip maken…", style="Accent.TButton", width=0, command=self.make_zip)
+        self.btn_zip.pack(side="right")
+        self.fit(640)
+
+    def answers(self):
+        f = self.form
+        get = lambda t: t.get("1.0", "end-1c").strip()
+        out = {"who": f["who"].get().strip(), "trouble": [t for t in TROUBLES if f["trouble"][t].get()], "what": get(f["what"]), "operators": get(f["operators"]),
+               "cameras": []}
+        for (c, got, again, other), (_c, live) in zip(f["cams"], self.finish_cams()):
+            out["cameras"].append({"name": c.name, "measured": live, "pose": c.pose(), "areas": {n: v.get() for n, v in got.items() if v.get()},
+                                   "again": again.get(), "other": other.get().strip()})
+        return out
+
+    def keep_answers(self):
+        """Antwoorden bij het project bewaren, als er iets ingevuld is."""
+        if not getattr(self, "form", None):
+            return
+        try:
+            a = self.answers()
+        except tk.TclError:
+            return
+        self.form = None
+        filled = a["trouble"] or a["what"] or a["operators"] or any(q["areas"] or q["again"] or q["other"] for q in a["cameras"])
+        if filled or self.app.result:
+            self.app.result = a if filled else None
+            self.app._hist_soon(force=True)
+
+    def make_zip(self):
+        app = self.app
+        a = self.answers()
+        todo = sum(1 for (c, _l), q in zip(self.finish_cams(), a["cameras"]) for n in (c.areas or app.area_names()) if n not in q["areas"])
+        if todo and not messagebox.askyesno(APP_NAME, "Bij %d gebied%s heb je nog geen oordeel gegeven. Toch de zip maken?" % (todo, "" if todo == 1 else "en"),
+                                            parent=self.win):
+            return
+        app.result = a
+        app._hist_soon(force=True)
+        files = []
+        k = app.live_index()
+        for c in app.setups[k].cameras if k is not None else ():
+            p = c.live.get("path", "")
+            if not os.path.isfile(p):
+                if messagebox.askyesno(APP_NAME, "Het showbestand '%s' staat niet meer op zijn plek. Zelf aanwijzen?" % c.live.get("file", ""), parent=self.win):
+                    p = (app._ask_showfiles(self.win, many=False) or [""])[0]
+                    if p:
+                        c.live["path"] = p
+            if os.path.isfile(p):
+                files.append(p)
+        show = app.var_project.get().strip()
+        path = filedialog.asksaveasfilename(parent=self.win, title="Show afronden", defaultextension=".zip", initialdir=app.settings.get("last_dir", ""),
+                                            initialfile=finish_name(show), filetypes=[("Zip", "*.zip")])
+        if not path:
+            return
+        try:
+            write_finish(path, app.project_data(), a, files, app.dxf_path if self.var_dxf.get() else None)
+        except OSError as exc:
+            messagebox.showerror(APP_NAME, "Zip opslaan mislukt:\n%s" % exc, parent=self.win)
+            return
+        self.note.configure(text="Zip gemaakt. Geef hem aan Fabian.")
+        app.status("Show afgerond: %s" % path)
+
+    # ------------------------------------------------------------- klok
+    def tick(self):
+        self._job = None
+        app, an, wait = self.app, self.app.analysis, 200
+        if app.stage is None or not app.setups:
+            self.close()
+            return
+        ok = not app._loading and app._analysis_usable() and not an.grid.coarse and app.drag is None
+        if self.page == 1 and hasattr(self, "inside") and app.live_index() is None:
+            self.show(1)                                   # Live show gewist of Ctrl+Z
+        elif self.page == 1 and app.live_index() is not None:
+            if not hasattr(self, "btn_open") or not self.btn_open.winfo_exists():
+                self.show(1)
+            if ok:
+                app.store_setup()
+                todo = next((k for k in (app.live_index(), self.plan_index()) if not self.ready(k)), None)
+                if todo is not None and (an.complete or not app.var_auto.get()):
+                    if self.busy is None:
+                        self.tips = {}
+                    wait = 1
+                    self.step(todo)
+                elif self.busy is not None:
+                    wait = 1
+                    self.search_step()
+                self.draw_compare()
+        self._job = later(self.win, wait, self.tick)
+
+
+def finish_name(show):
+    clean = re.sub(r'[<>:"/\\|?*]', "", show).strip() or "Show"
+    return "%s - show afgerond %s.zip" % (clean, datetime.date.today().strftime("%d-%m-%Y"))
+
+
+def finish_text(show, a):
+    """De antwoorden van Show afronden als leesbare tekst."""
+    out = ["Show afgerond: %s" % show, "Ingevuld door: %s" % (a["who"] or "–"), "Programma: %s" % VERSION, ""]
+    for q in a["cameras"]:
+        x, y, z, pan, tilt, roll, lens, flip = q["pose"]
+        out += ["%s (%s)" % (q["name"], "gemeten" if q["measured"] else "niet gemeten, uit het plan"),
+                "  X %s  Y %s  Z %s  pan %s  tilt %s  roll %s  %s%s" % (fmt(x, 2), fmt(y, 2), fmt(z, 2), fmt(pan, 1), fmt(tilt, 1), fmt(roll, 1), lens,
+                                                                         "  ondersteboven" if flip else "")]
+        out += ["  %s: %s" % (n, v) for n, v in q["areas"].items()]
+        out += ["  Weer zo hangen: %s%s" % (q["again"] or "–", "  •  " + q["other"] if q["other"] else ""), ""]
+    out += ["Wat ging er mis: %s" % (", ".join(a["trouble"]) or "–"), "", "Wat er gebeurde:", a["what"] or "–", "", "Operators:", a["operators"] or "–", ""]
+    return "\r\n".join(out)
+
+
+def write_finish(path, project, answers, showfiles=(), dxf=None):
+    """Zip van Show afronden: project, antwoorden (tekst en json), showbestanden en eventueel de tekening."""
+    d = json.loads(json.dumps(project))
+    d["dxf"] = re.split(r"[\\/]", d.get("dxf") or "")[-1]                        # in de zip staan ze naast elkaar, zonder mappen
+    for s in [d] + list(d.get("setups", [])):
+        for c in s.get("cameras", []):
+            if c.get("live"):
+                c["live"]["path"] = c["live"].get("file", "")
+    d["result"] = answers
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("antwoorden.txt", finish_text(str(d.get("project", "")).strip(), answers))
+        z.writestr("antwoorden.json", json.dumps(answers, indent=2, ensure_ascii=False))
+        z.writestr("project" + PROJECT_EXT, json.dumps(d, indent=2, ensure_ascii=False))
+        for p in sorted(set(showfiles)):
+            z.write(p, os.path.basename(p))
+        if dxf and os.path.isfile(dxf):
+            z.write(dxf, os.path.basename(dxf))
+
+
 class App:
     def __init__(self, root, check_updates=True):
         self.root = root
@@ -14594,6 +15529,9 @@ class App:
         self._quality_shown = DEFAULT_THRESHOLDS       # grenzen waarmee legenda en heatmap het laatst getekend zijn
         self.setups, self.setup = [Setup("Opstelling 1")], 0       # opstellingen, en welke openstaat (v0.041)
         self._setup_win = None
+        self._live_win = None                          # venster Live show (v0.044)
+        self._blind = False                            # formulier Show afronden open: geen cijfers tonen
+        self.result = None                             # antwoorden van Show afronden, horen bij het project
         self._cad_names = False                        # na openen: gebieden die nog als een laag of blok heten een gewone naam geven
         self.mc_screens = "naast"                      # multicam: opstelling van de schermen (v0.040)
         self.own_quality = None                        # eigen grenzen van dit project (Goed, Matig) of None = de ijking
@@ -15182,6 +16120,9 @@ class App:
         self.lbl_cam_ta.pack(side="left", padx=(10, 0))
         self.lbl_cam_ta.configure(cursor="hand2")
         self.lbl_cam_ta.bind("<Button-1>", lambda e: self.show_section("track"))
+        self.lbl_live = ttk.Label(pr, text="Live show: gemeten en op slot. Iets proberen? Klik op Kopie als opstelling.", style="Muted.TLabel",
+                                  wraplength=self.S(330), justify="left")
+        self._props_locked = False
         self.part_props = PartProps(self, prc)
         self.blocks.build_props(prc)
         self.areas.build_props(prc)
@@ -15722,6 +16663,7 @@ class App:
             "multicam": (sec("cam"), lambda: [self.chk_multicam]),
             "overlap": (none, lambda: [self.cmb_heat] if self.var_multicam.get() else [self.chk_multicam]),
             "opstellingen": (sec("cam"), lambda: [self.setup_panel.btn_copy]),
+            "liveshow": (sec("cam"), lambda: [self.setup_panel.btn_live]),
             "schermen": (mc, lambda: [self.mc_panel.cmb_screens] if self.var_multicam.get() else [self.chk_multicam]),
             "opslaan": (none, lambda: [self.btn_save, self.btn_openp]),
             "kopie": (self.show_settings, lambda: [self._settings_win._chk_copy, self._settings_win._btn_copy]),
@@ -16102,7 +17044,7 @@ class App:
 
     def add_from_showfiles(self):
         """Camera's > Uit showbestand…: per bestand één camera (bij multicam heeft elke camera een eigen bestand)."""
-        if self.stage is None:
+        if self.stage is None or self.live_blocked():
             return
         paths = self._ask_showfiles(self.root)
         if len(paths) > SHOWFILES_MAX:
@@ -16898,6 +17840,8 @@ class App:
         self.var_project.set(os.path.splitext(os.path.basename(path))[0])
         FM_ORIGIN[0] = valid_origin(None)
         self.setups, self.setup = [Setup("Opstelling 1")], 0
+        self.close_live()
+        self.result = None
         self.set_screens()
         self.set_own_quality(None)                       # nieuw project begint altijd op de ijking (v0.033)
         self.set_project_info(None)                      # nieuw project: revisie 1, rest leeg, alle onderdelen aan
@@ -17072,7 +18016,7 @@ class App:
                                self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
                                self.floor_max, self.var_zones_pdf.get(), self.persons.items,
                                self.project_info(), self.pdf_parts, self.hidden, self.own_quality,
-                               FM_ORIGIN[0], self.parts, self.names, self.floor_auto, self.mc_screens, self.setups, self.setup)
+                               FM_ORIGIN[0], self.parts, self.names, self.floor_auto, self.mc_screens, self.setups, self.setup, self.result)
 
     def remember_project(self):
         """Onthouden voor de startvraag: met welk project was je bezig, en wanneer."""
@@ -17144,6 +18088,7 @@ class App:
             save_settings(self.settings)
         self.var_project.set(proj["project"])
         self.remember_project()
+        self.close_live()
         self.set_project_info(proj["info"], proj["pdf_parts"])
         self.set_own_quality(proj["quality"])
         self.set_screens(proj["screens"])
@@ -17155,6 +18100,7 @@ class App:
         self.cameras = []                                # komen terug zodra de DXF geladen is
         self.sel = None
         self.setups, self.setup = proj["setups"], proj["setup"]
+        self.result = proj["result"]
         self.obstacles = proj["obstacles"]
         self.osel = 0 if self.obstacles else None
         self.obst_layers = proj["obst_layers"]
@@ -17205,7 +18151,7 @@ class App:
         return RESOLUTIONS.get(self.var_res.get(), (1920, 1080))
 
     def add_camera(self, initial=False):
-        if self.stage is None:
+        if self.stage is None or self.live_blocked():
             return
         st = self.stage
         cx = (st.area_bbox[0] + st.area_bbox[2]) / 2.0
@@ -17234,7 +18180,7 @@ class App:
             cam.areas = [self.aim_area(cam)]
 
     def dup_camera(self):
-        if self.sel is None:
+        if self.sel is None or self.live_blocked():
             return
         src = self.cameras[self.sel]
         cam = Camera.from_dict(src.to_dict())
@@ -17247,7 +18193,7 @@ class App:
         self.invalidate("analysis")
 
     def del_camera(self):
-        if self.sel is None:
+        if self.sel is None or self.live_blocked():
             return
         cam = self.cameras[self.sel]
         if not messagebox.askyesno(APP_NAME, "Camera '%s' verwijderen?" % cam.name):
@@ -17294,6 +18240,8 @@ class App:
             cov = cover_short(st["split"], st["hall"]) if st is not None and len(an.grid) else ""      # niets gekozen: leeg
             if c.no_area():
                 st, cov = None, "geen gebied"
+            if self._blind:
+                st, cov, an = None, "", None
             tags = ("mist",) if c.no_area() or st is not None and miss_text(st["split"], st["hall"]) else ()
             vals = ("✓" if c.mc else "–", c.lens, cov)
             flag = angle_flag(st) if st is not None else None                  # inkijkhoek plat/steil (v0.032)
@@ -17388,6 +18336,15 @@ class App:
                 self.vars_num[key].set(fmt(getattr(c, key), nd))
         self._loading_props = False
         self._show_ta()
+        lock = self.is_live()
+        if lock != self._props_locked:                       # Live show: gemeten waarden zie je, maar wijzig je niet
+            self._props_locked = lock
+            for w in list(self.num_entries.values()) + [self.cmb_lens, self.btn_lenses, self.btn_place, self.btn_aim, self.btn_hang, self.chk_flip, self.btn_fm]:
+                w.state(["disabled"] if lock else ["!disabled"])
+            if lock:
+                self.lbl_live.grid(row=11, column=0, columnspan=6, sticky="w", pady=(self.S(10), 0))
+            else:
+                self.lbl_live.grid_remove()
 
     def apply_props(self, reload=True):
         if self._loading_props or self.sel is None or self.sel >= len(self.cameras):
@@ -17576,13 +18533,16 @@ class App:
 
     def add_setup(self, edit=None):
         """Kopie van de open opstelling, en die meteen openen. edit(nieuwe Setup) = nog iets aanpassen, samen één stap in Ctrl+Z."""
-        if self.stage is None or len(self.setups) >= SETUP_MAX or self._loading:
+        if self.stage is None or plan_count(self.setups) >= SETUP_MAX or self._loading:
             return
         self.apply_props()
         self._hist_check(force=True)
         self.store_setup()
         new = Setup.from_dict(self.setups[self.setup].to_dict())
         new.name, new.sel = free_setup_name({s.name for s in self.setups}), self.sel
+        new.live, new.against = False, ""                # een kopie van de Live show is een gewone opstelling: daar mag je alles proberen
+        for c in new.cameras:
+            c.live = None
         if edit is not None:
             edit(new)
         self.setups.append(new)
@@ -17603,9 +18563,29 @@ class App:
         if not name or any(s.name == name for k, s in enumerate(self.setups) if k != self.setup):
             self.status("Er is al een opstelling '%s'." % name if name else "Geef de opstelling een naam.")
             return
+        for s in self.setups:
+            if s.live and s.against == self.setups[self.setup].name:
+                s.against = name
         self.setups[self.setup].name = name
         self.setup_panel.refresh()
         self._hist_check(force=True)
+
+    def close_live(self):
+        """Venster Live show dicht (ander project): anders komen de antwoorden bij de verkeerde show."""
+        if self._live_win is not None and self._live_win.winfo_exists():
+            self._live_win._live.close()
+
+    def show_live(self):
+        """Venster Live show (v0.044)."""
+        if self._live_win is not None and self._live_win.winfo_exists():
+            self._live_win.lift()
+            return
+        if self.stage is None or self._loading or not any(s.cameras for s in self.setups):
+            self.status("Maak eerst een plan met minstens één camera.")
+            return
+        self.apply_props()
+        self.render_now()
+        LiveWindow(self)
 
     def show_setups(self):
         """Venster Opstellingen vergelijken."""
@@ -17739,7 +18719,18 @@ class App:
         """Wordt er nu iets versleept dat de heatmap verandert (camera, blok, gebied of greep)?"""
         return self.drag is not None and self.drag[0] in ("cam", "obst", "zone", "handle")
 
+    def set_blind(self, on):
+        """Show afronden: eerst jouw oordeel, zonder cijfers of heatmap van het programma (v0.044)."""
+        if on != self._blind:
+            self._blind = on
+            if on:
+                self.nb_vals.select(TAB_PROPS)
+            self._build_legend()
+            self.invalidate("heat", "tree", "view", "cameras")
+
     def heat_mode(self):
+        if self._blind:
+            return "off"
         mode = HEAT_KEY.get(self.var_heat.get(), "selected")
         if mode in HEAT_MULTICAM and not self.var_multicam.get():
             return "selected"
@@ -17782,7 +18773,34 @@ class App:
         finally:
             self.clicks.done()
 
+    def is_live(self):
+        """Staat de Live show open? Dan zijn plek, richting en lens gemeten en op slot."""
+        return self.setups[self.setup].live
+
+    def live_index(self):
+        return next((k for k, s in enumerate(self.setups) if s.live), None)
+
+    LIVE_LOCK = "Live show staat op slot: zo hing het echt. Klik op Kopie als opstelling om iets te proberen."
+
+    def lock_live(self):
+        """Na elke wijziging: in de Live show gaan plek, richting en lens terug naar wat gemeten is -> True als er iets terugging."""
+        if not self.is_live() or self.previewing():
+            return False
+        if not any([c.lock() for c in self.cameras]):
+            return False
+        self.status(self.LIVE_LOCK)
+        self.load_props()
+        return True
+
+    def live_blocked(self):
+        """Camera toevoegen, kopiëren of wissen kan niet in de Live show."""
+        if self.is_live():
+            self.status(self.LIVE_LOCK)
+        return self.is_live()
+
     def _render_parts(self, d):
+        if self.lock_live():
+            d = set(d) | {"analysis", "cameras", "tree", "view", "values"}
         self._hist_soon()                    # v0.031: na elke wijziging kijken of het project anders is
         t0 = time.perf_counter()
         if "analysis" in d:
@@ -18658,7 +19676,7 @@ class App:
                 self.root.update_idletasks()
                 self._perf_log("camerabeeld", rekenen=t1 - t0, tekenen=time.perf_counter() - t1)
             return
-        key = (id(self.stage), an.view_key(self.sel), self.var_context.get(), angle)   # sleutel uit de getekende analyse
+        key = (id(self.stage), an.view_key(self.sel), self.var_context.get(), self._blind, angle)   # sleutel uit de getekende analyse
         if key == self._view_key:
             if self._view_gen is not None and self._view_job is None:
                 self._view_job = self.root.after(1, self._view_tick)     # opbouw hervatten
@@ -18677,14 +19695,14 @@ class App:
         mask = an.masks[self.sel]
         acol = an.angle_colors(self.sel) if angle else None
         dots = []
-        for idx, sm in enumerate(an.samples(self.sel)):
+        for idx, sm in enumerate(() if self._blind else an.samples(self.sel)):
             if sm is not None:
                 dots.append((sm[0] * sxv, sm[1] * syv,
                              VIEW_BLOCKED_DOT if (mask is not None and mask[idx]) else
                              acol[idx] if acol else quality_color(sm[2])))
         self._show_view(dots_ppm(dots, w, h, COL_VIEW_BG), lens, False)
         self._view_gen = (key, lens, view_image_steps(self.stage, an, self.sel, w, h, self.var_context.get(),
-                                                      angle=angle))
+                                                      dots=not self._blind, angle=angle))
         self._view_job = self.root.after(1, self._view_tick)
 
     def _view_tick(self):
@@ -20360,6 +21378,40 @@ class App:
             except OSError:
                 pass
 
+    def export_live_pdf(self):
+        """Korte PDF van de Live show: hoe het er echt hing. Geen vergelijking met het plan (Fabian)."""
+        k = self.live_index()
+        if k is None or self.stage is None:
+            return
+        win = self._live_win if self._live_win is not None else self.root
+        back = self.setup
+        if back != k:
+            self.use_setup(k)
+        try:
+            self.render_now()
+            self.finish_occlusion()
+            show, info = self.var_project.get().strip(), self.project_info()
+            path = filedialog.asksaveasfilename(parent=win, title="PDF van de Live show", defaultextension=".pdf", initialdir=self.settings.get("last_dir", ""),
+                                                initialfile=pdf_file_name(show, info["revision"], "Live show"), filetypes=[("PDF", "*.pdf")])
+            if not path:
+                return
+            dates = sorted({c.live["date"] for c in self.cameras if c.live}, key=lambda t: (t[6:10], t[3:5], t[:2], t[11:]))
+            try:
+                self._pdf_pages = export_pdf(path, show, self.stage, self.analysis, self.var_context.get(), self.zones if self.var_zones_pdf.get() else None,
+                                             info, None, (), self.author(), None, screens=self.mc_screens, live=dates[-1] if dates else "–")
+            except OSError as exc:
+                messagebox.showerror(APP_NAME, "PDF opslaan mislukt:\n%s\n\nIs het bestand nog open in een PDF-lezer?" % exc, parent=win)
+                return
+            self.status("PDF opgeslagen: %s" % path)
+            if sys.platform.startswith("win"):
+                try:
+                    os.startfile(path)
+                except OSError:
+                    pass
+        finally:
+            if back != k:
+                self.use_setup(back)
+
     # ------------------------------------------------------------- auto-update
     def fetch_latest(self, on_done):
         """Haalt version.json op GitHub op (achtergrond) en roept on_done(versie, fout) aan."""
@@ -20576,7 +21628,7 @@ class App:
              "zones": [z.to_dict() for z in self.zones], "persons": [p.to_dict() for p in self.persons.items],
              "layout": [lay.heat_layers, lay.heat_blocks, lay.obst_layers, lay.obst_blocks,
                         [list(h) for h in lay.hidden], lay.floor_max, lay.auto],
-             "parts": [p.to_dict() for p in parts], "names": self.names}
+             "parts": [p.to_dict() for p in parts], "names": self.names, "result": self.result}
         return json.dumps(d, sort_keys=True, ensure_ascii=False, default=str)
 
     def _hist_soon(self, force=False):
@@ -20619,6 +21671,7 @@ class App:
             return                            # slepen/tekenen: pas bij loslaten één stap
         if not force and self._focus_class() in TEXT_CLASSES:
             return                            # typen in een veld: pas bij Enter/verlaten
+        self.lock_live()
         self._sync_tracking_areas()           # nieuw gebied en zijn rondjes: samen één stap (v0.037)
         st = self.hist_state()
         if st == self.history.cur:
@@ -20719,6 +21772,7 @@ class App:
         try:
             self.setup = setup_changed(json.loads(before)["setups"], d["setups"], self.setup)     # eerst naar de opstelling die verandert
             self.setups = [Setup.from_dict(s) for s in d["setups"]]
+            self.result = d.get("result")
             now = self.setups[self.setup]
             self.var_project.set(d["project"])
             self.set_project_info(d["info"], d["pdf_parts"])
@@ -21235,9 +22289,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("PDF", "PDF-pakket", "multicam en heatmap-modi", "scrollwiel", "resolutie en doelhoogte", "lay-out", "lenzen vergelijken en dekking",
-              "3D-solids en podium uit de tekening", "opstellingen", "thema licht en donker", "help, wizard en melden")
-ZT_ADVICE = ("gericht", "PDF-overzicht met alle camera's, pagina Heatmap per camera, multicam vanaf twee camera's en de doelhoogte; verder niets geraakt")
+ZT_CHANGED = ("live show", "opstellingen", "showbestand inlezen", "PDF", "PDF-pakket", "camerapositie zoeken", "ongedaan maken (Ctrl+Z)", "thema licht en donker",
+              "help, wizard en melden")
+ZT_ADVICE = ("volledig", "Live show is nieuw en raakt opstellingen, camera's, opslaan en de PDF; de laatste volledige test was bij v0.043")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -21322,7 +22376,7 @@ class SelfTest:
                       ("kwaliteitsgrenzen en ijking", self.t_quality),
                       ("lenzen vergelijken en dekking", self.t_lenses), ("camerapositie zoeken", self.t_hang),
                       ("3D-solids en podium uit de tekening", self.t_solids),
-                      ("opstellingen", self.t_setups), ("multicam en heatmap-modi", self.t_multicam), ("vensters snel open en dicht", self.t_timers),
+                      ("opstellingen", self.t_setups), ("live show", self.t_live), ("multicam en heatmap-modi", self.t_multicam), ("vensters snel open en dicht", self.t_timers),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
                       ("aanwijzen, lagen en blokken", self.t_world), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
@@ -24498,6 +25552,225 @@ class SelfTest:
             app.undo()
         self.settle()
         self.check("met Ctrl+Z helemaal terug", app.hist_state() == s_start and len(app.setups) == n0, rows())
+        app.project_path = pp
+
+    def t_live(self):
+        """v0.044: Live show: koppelen, op slot, plan en live, advies, afronden met zip, korte PDF, opslaan en Ctrl+Z."""
+        app, h = self.app, self.app.history
+        self.tab("cam")
+        app._hist_check(force=True)
+        s_start, n0, pp = app.hist_state(), len(app.setups), app.project_path
+        # ---- losse rekenstukken ----
+        self.check("koppelen: dichtstbijzijnde eerst, te ver blijft los, andere lens telt mee",
+                   auto_link([(0, 0, 10, "4 mm"), (5, 0, 10, "4 mm")], [(4.5, 0, 10, "4 mm"), (0.4, 0, 10, "4 mm"), (40, 0, 10, "4 mm")]) == {0: 1, 1: 0} and
+                   auto_link([(0, 0, 10, "4 mm"), (1, 0, 10, "6 mm")], [(0.4, 0, 10, "6 mm")]) == {0: 1} and auto_link([], [(0, 0, 0, "4 mm")]) == {})
+        t = fmd_when({"date": "10 Dec 2026", "time": "16:35:12"})
+        self.check("kalibratiedatum uit het showbestand", t is not None and t.strftime("%d-%m-%Y %H:%M") == "10-12-2026 16:35" and fmd_when({"date": "?"}) is None, t)
+        self.check("korte cameranaam uit de bestandsnaam", [file_camera_name(q) for q in ("Show X - BACKUP 2 - 11122026.fmdShow", "Show Y 2026 - 19122026_MAIN_BBB.fmdShow", "Rang.fmdShow")]
+                   == ["BACKUP 2", "MAIN_BBB", "Rang"], file_camera_name("Show X - BACKUP 2 - 11122026.fmdShow"))
+        # ---- plan van twee camera's; live hangt de eerste goed en kijkt de tweede de verkeerde kant op ----
+        app.add_setup()
+        app.use_setup(n0)
+        app.rename_setup("Zelftest plan")
+        while len(app.cameras) > 2:
+            app.select(len(app.cameras) - 1)
+            app.del_camera()
+        if len(app.cameras) < 2:
+            app.dup_camera()
+            app.cameras[1].name = "Zelftest twee"
+            app.cameras[1].x += 8.0
+        app.invalidate("analysis", "tree")
+        self.settle()
+        a, b = app.cameras[:2]
+        zt = app.analysis.grid.cells if hasattr(app.analysis.grid, "cells") else app.analysis.cells
+        mid = [sum(q[k] for q in zt) / len(zt) for k in range(3)]
+        pts = [(mid[0] + x * 3.0, mid[1] + y * 3.0, mid[2] + (x % 2) * 0.8) for x in range(-5, 6) for y in range(-5, 6)]
+        ca, cb = a.copy(), b.copy()
+        ca.x += 0.3
+        for c in (ca, cb):
+            c.lens = "4 mm"
+            dx, dy, dz = mid[0] - c.x, mid[1] - c.y, mid[2] - c.z
+            c.pan, c.tilt, c.roll = c.pan, math.degrees(math.atan2(dz, max(0.5, math.hypot(dx, dy)))), 2.0
+        cb.pan = b.pan + 25.0
+        paths = [os.path.join(self.tmp, "Zelftest - %s.fmdShow" % q) for q in ("MAIN 1", "BACKUP 2")]
+        for p, c in zip(paths, (ca, cb)):
+            fake_showfile(p, c, pts)
+        junk = os.path.join(self.tmp, "Zelftest kapot.fmdShow")
+        with open(junk, "wb") as fh:
+            fh.write(b"geen show")
+        # ---- stap 1 ----
+        app.setup_panel.btn_live.invoke()
+        self.root.update()
+        lw = app._live_win._live
+        self.check("Live show…: venster open bij Koppelen, nog niets te maken", lw.page == 0 and lw.btn_make.instate(["disabled"]) and
+                   lw.cmb.get() == "Zelftest plan", lw.cmb.get())
+        got = []
+        lw.read_files(paths + [junk], done=lambda: got.append(1))
+        self.wait(lambda: got, 60)
+        self.root.update()
+        res = [q["res"] is not None for q in lw.items]
+        self.check("showbestanden gelezen, kapot bestand met uitleg", res == [True, True, False] and bool(lw.items[2]["err"]), [q["err"] for q in lw.items])
+        texts = [lw.board.itemcget(i, "text") for i in lw.board.find_all() if lw.board.type(i) == "text"]
+        self.check("inlog staat nergens in beeld", not any(q in x for q in FAKE_SECRETS for x in texts))
+        self.check("X, Y en Z van plan en live in beeld", len(lw.board.find_withtag("xyz")) == 4, len(lw.board.find_withtag("xyz")))
+        if not all(res[:2]):
+            lw.close()
+            return
+        lw.items[0]["link"] = lw.items[1]["link"] = None
+        lw.draw_board()
+        card = next(q for q in lw.cards if q[4] is lw.items[0])
+        spot = next(q for q in lw.spots if q[2] == a.name)
+        ev = lambda x, y: SelfTestEvent(x, y)
+        x, y = (card[0] + card[2]) / 2, card[1] + app.S(20)
+        lw.press(ev(x, y))
+        lw.motion(ev(x - 20, y - 20))
+        lw.release(ev(x - 20, (spot[0] + spot[1]) / 2))
+        self.check("slepen koppelt", lw.items[0]["link"] == a.name, lw.items[0]["link"])
+        card = next(q for q in lw.cards if q[4] is lw.items[1])
+        x, y = (card[0] + card[2]) / 2, card[1] + app.S(20)
+        lw.press(ev(x, y))
+        lw.release(ev(x, y))
+        spot = next(q for q in lw.spots if q[2] == b.name)
+        lw.press(ev(app.S(60), (spot[0] + spot[1]) / 2))
+        self.check("klikken op de een en dan op de ander koppelt ook", lw.items[1]["link"] == b.name, lw.items[1]["link"])
+        spot = next(q for q in lw.spots if q[2] == a.name)
+        lw.press(ev(app.S(lw.W) / 2, (spot[0] + spot[1]) / 2))
+        off = lw.items[0]["link"] is None
+        lw.link_all()
+        lw.draw_board()
+        self.check("klik op het lijntje maakt los; automatisch koppelen laat de rest staan", off and lw.items[1]["link"] == b.name, [q["link"] for q in lw.items])
+        lw.set_link(lw.items[0], a.name)
+        card = next(q for q in lw.cards if q[4] is lw.items[2])
+        lw.press(ev(card[2] - 5, card[1] + 5))
+        self.check("kruisje haalt een bestand weg", len(lw.items) == 2, len(lw.items))
+        self.root.update()
+        bad = clipped_widgets(app._live_win)
+        self.check("Koppelen: niets valt weg", not bad, bad)
+        self.shot("live show koppelen", app._live_win)
+        lw.make()
+        self.settle()
+        k = app.live_index()
+        cams = app.setups[k].cameras if k is not None else []
+        self.check("Live show is een eigen opstelling met de namen en gebieden van het plan", len(app.setups) == n0 + 2 and app.setup == k and
+                   [(c.name, c.areas) for c in cams] == [(a.name, a.areas), (b.name, b.areas)] and app.setups[k].name == "Live show 01-12", app.setups[-1].name)
+        self.check("live positie is die uit het showbestand", all(math.dist((c.x, c.y, c.z), (q.x, q.y, q.z)) < 0.02 for c, q in zip(cams, (ca, cb))))
+        # ---- op slot ----
+        pose = cams[0].pose()
+        app.select(0)
+        app.cameras[0].x += 2.0
+        app.invalidate("analysis")
+        self.settle()
+        n = len(app.cameras)
+        app.add_camera()
+        app.dup_camera()
+        app.del_camera()
+        self.check("Live show staat op slot", app.cameras[0].pose() == pose and len(app.cameras) == n and app.cmb_lens.instate(["disabled"]) and
+                   app.num_entries["x"].instate(["disabled"]), app.cameras[0].pose()[:3])
+        # ---- stap 2 ----
+        self.check("na maken staat Plan en live open", lw.page == 1, lw.page)
+        self.wait(lambda: lw.ready(app.live_index()) and lw.ready(lw.plan_index()) and lw.sig is not None and "doorgerekend" not in "".join(
+            str(q.cget("text")) for q in lw.lines.values()), 120)
+        self.root.update()
+        w0, w1 = lw.worse(0, 0), lw.worse(1, 1)
+        pa, li = lw.share[lw.plan_index()][1], lw.share[app.live_index()][1]
+        want = [q for q in li if q in pa and li[q] <= pa[q] - LIVE_WARN + 1e-9]
+        self.check("waarschuwing alleen bij minstens %s punten minder" % fmt(LIVE_WARN, 0), [q[0] for q in w1] == want and
+                   all(("Let op" in str(lw.lines[i].cget("text"))) == bool(q) for i, q in enumerate((w0, w1))), "%s | %s" % (w0, w1))
+        self.check("het plan bleef zoals het was", app.setups[n0].cameras[0].pose() == a.pose() and not app.setups[n0].live)
+        i = 1 if w1 else 0
+        lw.ask(i)
+        self.wait(lambda: lw.busy is None and "Zoeken" not in lw.tips.get(i, {"text": "Zoeken"})["text"], 180)
+        lw.sig = None
+        lw.draw_compare()
+        self.root.update()
+        tip = lw.tips.get(i, {})
+        self.check("Wat kan beter?: advies in gewone taal", bool(tip.get("text")) and "None" not in tip["text"], tip.get("text"))
+        bad = clipped_widgets(app._live_win)
+        self.check("Plan en live: niets valt weg", not bad, bad)
+        self.shot("live show plan en live", app._live_win)
+        if tip.get("place") is not None:
+            now, p = cams[i], tip["place"]
+            self.check("advies laat de camera hangen", math.dist((now.x, now.y, now.z), (p.x, p.y, p.z)) < 0.01, (p.x, p.y, p.z))
+            if plan_count(app.setups) < SETUP_MAX:
+                old = lw.share[app.live_index()][i]
+                lw.try_out(i)
+                self.settle()
+                app.finish_occlusion()
+                new = app.analysis.area_share(i)
+                cells = {q: len(ix) for q, ix in app.analysis.grid.areas if q in new}
+                mean = lambda d: sum(d[q] * cells[q] for q in cells) / float(sum(cells.values()) or 1)
+                self.check("advies als opstelling: niet op slot, echt beter dan live", not app.is_live() and app.cameras[i].live is None and
+                           mean(new) > mean(old), "%.1f -> %.1f, beloofd %.1f" % (mean(old), mean(new), p.usable()))
+                app.use_setup(app.live_index())
+        # ---- PDF ----
+        tmp, asked = os.path.join(self.tmp, "live.pdf"), {}
+        filedialog.asksaveasfilename = lambda **q: (asked.update(q), tmp)[1]
+        app.export_live_pdf()
+        txt = pdf_text(tmp)[1] if os.path.exists(tmp) else b""
+        keys = [q[0] for q in app._pdf_pages]
+        self.check("PDF Live show: vaste onderdelen, kalibratiedatum, geen vergelijking met het plan", keys[:3] == ["cover", "overview", "heat"] and keys[-1] == "fm" and
+                   set(keys) <= {"cover", "overview", "heat", "multicam", "fm"} and b"01-12-2026" in txt and b"Zelftest plan" not in txt and
+                   "Live show" in asked.get("initialfile", ""), "%s, %s" % (keys, asked.get("initialfile")))
+        # ---- stap 3 ----
+        lw.show(2)
+        self.root.update()
+        self.check("Show afronden: geen cijfers in beeld", app.heat_mode() == "off" and not any(
+            "%" in str(q) for it in app.tree.get_children() for q in app.tree.item(it, "values")), app.heat_mode())
+        first = next(iter(lw.form["cams"][0][1].values()))
+        first.set("Matig")
+        lw.form["trouble"]["rook"].set(True)
+        lw.form["what"].insert("1.0", "Zelftest: veel rook")
+        self.root.update()
+        bad = clipped_widgets(app._live_win)
+        self.check("Show afronden: niets valt weg", not bad, bad)
+        self.shot("live show afronden", app._live_win)
+        zp = os.path.join(self.tmp, "afgerond.zip")
+        filedialog.asksaveasfilename = lambda **q: (asked.update(q), zp)[1]
+        lw.var_dxf.set(False)
+        ask = messagebox.askyesno
+        try:
+            messagebox.askyesno = lambda *q, **kw: True
+            lw.make_zip()
+        finally:
+            messagebox.askyesno = ask
+        with zipfile.ZipFile(zp) as z:
+            names = sorted(z.namelist())
+            ans, proj = json.loads(z.read("antwoorden.json").decode("utf-8")), z.read("project" + PROJECT_EXT).decode("utf-8")
+            tekst = z.read("antwoorden.txt").decode("utf-8")
+        self.check("zip: project, antwoorden en showbestanden", names == sorted(["antwoorden.txt", "antwoorden.json", "project" + PROJECT_EXT] + [os.path.basename(q) for q in paths]), names)
+        self.check("zip: antwoorden kloppen, gemeten camera's", ans["trouble"] == ["rook"] and "Matig" in ans["cameras"][0]["areas"].values() and
+                   ans["cameras"][0]["measured"] and "veel rook" in tekst, ans["trouble"])
+        self.check("zip: project zonder mappen van deze computer en zonder inlog", self.tmp not in proj and self.tmp.replace("\\", "\\\\") not in proj and
+                   not any(q in proj + tekst for q in FAKE_SECRETS))
+        self.check("project opent weer met Live show en antwoorden", (lambda d: d["result"] == ans and sum(1 for q in d["setups"] if q.live) == 1)(project_from_dict(json.loads(proj))))
+        self.check("projectbestand bevat geen inlog", not any(q in json.dumps(app.project_data()) for q in FAKE_SECRETS))
+        lw.close()
+        self.settle()
+        self.check("venster dicht: cijfers terug", not app._blind and app._live_win is None and app.result["trouble"] == ["rook"], app.heat_mode())
+        # ---- opnieuw kalibreren vervangt, na een vraag ----
+        app.show_live()
+        lw = app._live_win._live
+        n = len(app.setups)
+        lw.show(0)
+        self.root.update()
+        try:
+            messagebox.askyesno = lambda *q, **kw: False
+            before = app.setups[app.live_index()]
+            lw.make()
+            same = app.setups[app.live_index()] is before
+            messagebox.askyesno = lambda *q, **kw: True
+            lw.make()
+        finally:
+            messagebox.askyesno = ask
+        self.settle()
+        self.check("nieuwe kalibratie vervangt de oude, na een vraag", same and len(app.setups) == n and app.setups[app.live_index()] is not before)
+        app.close_live()
+        for _ in range(80):
+            if app.hist_state() == s_start or not h.can_undo:
+                break
+            app.undo()
+        self.settle()
+        self.check("met Ctrl+Z helemaal terug", app.hist_state() == s_start and len(app.setups) == n0 and app.result is None, [q.name for q in app.setups])
         app.project_path = pp
 
     def t_timers(self):
