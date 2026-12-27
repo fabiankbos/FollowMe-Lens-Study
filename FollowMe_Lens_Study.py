@@ -58,7 +58,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.043.2"
+VERSION = "v0.043.3"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -150,7 +150,7 @@ TEXTS = {
     "lg_pdf_two": ("Overlap, op beide bruikbaar", None),
     "lg_pdf_small_n": ("Overlap, op minder dan 2 bruikbaar", None),
     "lg_pdf_two_n": ("Overlap, op minstens 2 bruikbaar", None),
-    "lg_note1": ("Gemeten op %s boven het podium,", None),
+    "lg_note1": ("Gemeten op %s boven de vloer,", None),
     "lg_note2": ("beeldresolutie %s, px/m op horizontale resolutie.", None),
     "lg_note3": ("Persoon 1,80 m = px/m x 1,8 pixels hoog.", None),
     "lg_shared": ("Legenda gedeeld", None),
@@ -196,7 +196,7 @@ TEXTS = {
     "hw_mc_h": ("Multicam", None),
     "hw_mc0": ("Meerdere camera's werken samen voor het beste resultaat. Elke camera neemt een deel van de tracking area "
                "voor zijn rekening.", None),
-    "hw_mc1": ("Gedeeld: de beeldkwaliteit van de beste camera op elke plek.", None),
+    "hw_mc1": ("Gedeeld: de beeldkwaliteit van de beste camera uit de groep op elke plek.", None),
     "hw_mc2": ("Overlap: plekken die twee camera's zien. Gearceerd: niet op beide bruikbaar.", None),
     "hw_mc2_n": ("Overlap: plekken die meerdere camera's zien. Gearceerd: op minder dan twee bruikbaar.", None),
     "hw_cam_h": ("Het camerabeeld lezen", None),
@@ -212,7 +212,8 @@ TEXTS = {
                None),
     "hw_prj_h": ("Dit project", None),
     "hw_prj_target": ("Doelhoogte", None),
-    "hw_prj_target_v": ("%s boven het podium", None),
+    "hw_prj_target_v": ("%s boven de vloer", None),
+    "hw_prj_chest": ("(borsthoogte)", None),
     "hw_prj_res": ("Beeldresolutie", None),
     "hw_prj_model": ("Camera", None),
     "hw_prj_overlap": ("Bruikbaar vanaf", None),
@@ -279,9 +280,12 @@ TEXTS = {
     "op_mon": ("Monitor %d – %s  •  %s", None),
     # --- overzicht ---
     "ov_title": ("Overzicht", None),
-    "ov_setup": ("Opstelling", None),
-    "ov_setup1": ("Posities en beeldkaders van alle camera's.", None),
-    "ov_setup2": ("De heatmap per camera staat op de camerapagina's.", None),
+    "ov_all1": ("Alle camera's van deze opstelling.", None),
+    "ov_all2": ("De kleur hoort bij de beste camera op die plek.", None),
+    "ov_mc": ("Multicam", None),
+    "ov_more": ("… en nog %d: zie de camerapagina's", None),
+    "ht_title": ("Heatmap per camera", None),
+    "ht_sub": ("Wat elke camera zelf ziet", None),
     "ov_obst": ("Obstakels: %s, %d uit de DXF (lagen/DXF-blokken)", None),
     "n_block": ("%d eigen blok", None),
     "n_blocks": ("%d eigen blokken", None),
@@ -307,7 +311,7 @@ TEXTS = {
     "mc_title": ("Multicam", None),
     "mc_sub": ("%d camera's die samen de tracking area in beeld brengen", None),
     "mc_shared": ("Gedeeld", None),
-    "mc_shared_x": ("– beeldkwaliteit van de beste camera op elke plek", None),
+    "mc_shared_x": ("– de beste camera uit de groep op elke plek", None),
     "mc_overlap": ("Overlap", None),
     "mc_overlap_x": ("– waar de camerabeelden elkaar overlappen", None),
     "mc_use_x": ("– deel van het gebied met vrij zicht en minstens %d px/m", None),
@@ -2365,7 +2369,7 @@ RESOLUTIONS = {
 IJKING = 3
 DEFAULT_THRESHOLDS = (40.0, 27.0)       # Goed vanaf, Slecht onder (px/m); ertussen = Matig
 IJKING_SHOWS = 5                        # aantal shows waar de ijking op rust
-IJKING_CHECKED = "v0.043.2"             # laatst nagelopen in deze versie
+IJKING_CHECKED = "v0.043.3"             # laatst nagelopen in deze versie
 IJKING_MAX_AGE = 10                     # na zoveel versies: melding in de zelftest dat nalopen nodig is
 QUALITY_STYLE = [(tx("q_good"), "#4FA84F"), (tx("q_fair"), "#F2B632"), (tx("q_poor"), "#E0533D")]
 QUALITY_CLASSES = []
@@ -4327,6 +4331,7 @@ class Sightline:
 #  ANALYSE: heatmap en waarden per camera
 # ===========================================================================
 
+DEFAULT_TARGET = 1.5   # m boven de vloer: borsthoogte
 GRID_RES = 0.25   # m; resolutie heatmap
 COARSE_MAX = 15000   # zoveel cellen hooguit tijdens slepen (grof raster)
 RIGHT_GROWTH = 0.7      # rechterkolom groeit voor 70 % mee met de Windows-schaal (meer ruimte voor de plattegrond)
@@ -4954,9 +4959,20 @@ class Analysis:
             if k in keep:
                 self._raw.setdefault(k, v)
         self.complete = all(self.occ_ok)
-        self._gaps = None
+        self._gaps = {}
         # multicam: samenwerkende groep
         self.group = [i for i, c in enumerate(self.cameras) if c.mc] if self.multicam else []
+        self._every = None
+        best, usable, best_all, seen, both, counted = self._merge(self.group)
+        self.shared = best
+        self.usable = usable
+        self.shared_all = best_all
+        self.seen = seen
+        self.both = both
+        self.counted = counted
+
+    def _merge(self, idxs):
+        """Per plek de beste van deze camera's -> (beste, aantal bruikbaar, beste zonder tracking area, in beeld, groot genoeg, telt mee)."""
         n = len(self.cells)
         best = [None] * n
         usable = [0] * n
@@ -4965,7 +4981,7 @@ class Analysis:
         seen = [0] * n                                   # hoeveel camera's van de groep hebben de plek in beeld (v0.040.1)
         counted = bytearray(n)               # 1 = minstens één camera van de groep telt deze plek (v0.029)
         thr = self.overlap_min
-        for i in self.group:
+        for i in idxs:
             cnt = self.counts[i]
             for idx, q in enumerate(self.per_cam[i]):
                 mine = cnt is None or cnt[idx]
@@ -4983,12 +4999,13 @@ class Analysis:
                         best[idx] = q
                     if q >= thr:
                         usable[idx] += 1
-        self.shared = best
-        self.usable = usable
-        self.shared_all = best_all
-        self.seen = seen
-        self.both = both
-        self.counted = counted
+        return best, usable, best_all, seen, both, counted
+
+    def every(self):
+        """Hetzelfde als de multicam-groep, maar met alle camera's (heatmap Alle camera's, v0.043.3); pas rekenen als het nodig is."""
+        if self._every is None:
+            self._every = self._merge(range(len(self.cameras)))
+        return self._every
 
     def key(self, i):
         return self.keys[i]
@@ -5137,9 +5154,11 @@ class Analysis:
         if mode == "overlap":
             kinds = [OVERLAP_COLORS[0 if not s else 1 if s < 2 else 2 if b < 2 else 3] for s, b in zip(self.seen, self.both)]
             return [q if c else faded(q) for q, c in zip(kinds, self.counted)]
-        if mode == "shared":
+        if mode in HEAT_BEST:
+            shared, shared_all, counted = (self.shared, self.shared_all, self.counted) if mode == "shared" else \
+                (self.every()[0], self.every()[2], self.every()[5])
             blocked = bytearray(n)                   # 1 = minstens één camera uit de groep geblokkeerd
-            for i in self.group:
+            for i in self.group if mode == "shared" else range(len(self.cameras)):
                 mask = self.masks[i]
                 if mask is None:
                     continue
@@ -5148,7 +5167,7 @@ class Analysis:
                         blocked[idx] = 1
             qc = {}
             out = []
-            for q, qa, c, b in zip(self.shared, self.shared_all, self.counted, blocked):
+            for q, qa, c, b in zip(shared, shared_all, counted, blocked):
                 qq = q if c else qa
                 if qq is not None:
                     col = qc.get(qq)
@@ -5178,21 +5197,22 @@ class Analysis:
             out = [col if c else faded(col) for col, c in zip(out, cnt)]
         return out
 
-    def gaps(self):
-        """Cellen waar geen enkele camera uit de groep bruikbaar is (multicam) -> lijst bool per cel.
+    def gaps(self, every=False):
+        """Cellen waar geen enkele camera uit de groep bruikbaar is (multicam; every = van alle camera's) -> lijst bool per cel.
         Losse stukjes kleiner dan GAP_MIN_AREA tellen niet (ruis aan randen)."""
         n = len(self.cells)
-        if not self.group:
+        if not (self.cameras if every else self.group):
             return [False] * n
-        if self._gaps is not None:
-            return self._gaps
+        if every in self._gaps:
+            return self._gaps[every]
+        usable, counted = (self.every()[1], self.every()[5]) if every else (self.usable, self.counted)
         grid = self.grid
         nx = grid.nx
         flat = grid_flat_index(grid)                 # celindex k -> i + j * nx
         size = nx * grid.ny
         cand = [-1] * size                          # vlakke plek -> celindex van een gat-kandidaat (v0.030)
         starts = []
-        for k, (u, c) in enumerate(zip(self.usable, self.counted)):
+        for k, (u, c) in enumerate(zip(usable, counted)):
             if u == 0 and c:                         # buiten elke tracking area: geen gat
                 cand[flat[k]] = k                    # zelfde plek twee keer (onderste vloer): de laatste telt
                 starts.append(flat[k])
@@ -5215,7 +5235,7 @@ class Analysis:
             if len(comp) >= min_cells:
                 for k in comp:
                     out[k] = True
-        self._gaps = out
+        self._gaps[every] = out
         return out
 
     def _stats(self, pc, raw, eff, plane_z, count=None):
@@ -5309,8 +5329,9 @@ class Analysis:
 # ===========================================================================
 
 # Heatmapmodi: vaste sleutel + label (het label is alleen tekst, nooit de identiteit)
-HEAT_MODES = [("selected", "Geselecteerde camera"), ("angle", "Inkijkhoek"), ("shared", "Gedeeld"), ("overlap", "Overlap"), ("off", "Uit")]
+HEAT_MODES = [("selected", "Geselecteerde camera"), ("angle", "Inkijkhoek"), ("all", "Alle camera's"), ("shared", "Gedeeld"), ("overlap", "Overlap"), ("off", "Uit")]
 HEAT_MULTICAM = ("shared", "overlap")        # alleen met multicam aan
+HEAT_BEST = ("all", "shared")                 # per plek de beste: van alle camera's, of van de multicam-groep
 HEAT_SINGLE = ("selected", "angle")          # gaat over de gekozen camera (tracking area, knop daarvoor)
 HEAT_LABEL = dict(HEAT_MODES)
 HEAT_KEY = {label: key for key, label in HEAT_MODES}
@@ -5350,7 +5371,7 @@ def legend_items(mode, compact=False):
         prev = th
     items.append((COLOR_NOT_VISIBLE, tx("not_visible")))
     items.append((COLOR_BLOCKED, tx("blocked")))
-    if compact and mode == "shared":
+    if compact and mode in HEAT_BEST:
         items.append((GAP_COLOR, tx("lg_gap_short")))
     if compact and own_thresholds():
         items.append((None, "(%s)" % tx("own_short").lower()))
@@ -6452,11 +6473,11 @@ OBST_FILL = "#AEB7C4"        # handmatig obstakel op de plattegrond
 OBST_LINE = "#3D4756"        # obstakels (rand en DXF-lijnen) op de plattegrond
 
 
-def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=True):
+def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=True, fit=None, tags=True):
     """Plattegrond met heatmap, stagelijnen, obstakels en camera's in rechthoek box=(x, y, w, h)."""
     bx, by, bw, bh = box
     cam_idx = pdf_plan_cams(analysis, mode, only_cam)
-    x0, y0, x1, y1 = pdf_plan_extent(stage, analysis, cam_idx, show_cams)
+    x0, y0, x1, y1 = fit or pdf_plan_extent(stage, analysis, cam_idx, show_cams)      # fit = vaste uitsnede: dan zijn kaarten te vergelijken
     s = min(bw / (x1 - x0), bh / (y1 - y0))
     ox = bx + (bw - (x1 - x0) * s) / 2.0
     oy = by + (bh - (y1 - y0) * s) / 2.0
@@ -6512,14 +6533,15 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
             pdf.text(c[0], c[1] + 3, zn.name, 7.0, True, "#14703F", "center")
     for o in analysis.obstacles:
         pdf.polygon([P(x, y) for x, y in o.corners()], fill=OBST_FILL, stroke=OBST_LINE, lw=0.8)
-    if mode in HEAT_MULTICAM:
-        gaps = analysis.gaps() if mode == "shared" else analysis.weak_overlap()
+    if mode in HEAT_MULTICAM + HEAT_BEST:
+        gaps = analysis.gaps(mode == "all") if mode in HEAT_BEST else analysis.weak_overlap()
         for rx0, ry0, rx1, ry1, col in heat_runs(analysis.grid, ["g" if gp else "-" for gp in gaps]):
             if col == "g":
                 a = P(rx0, ry1)
                 b = P(rx1, ry0)
-                _pdf_hatch(pdf, a[0], a[1], b[0] - a[0], b[1] - a[1], GAP_COLOR if mode == "shared" else OVERLAP_HATCH)
+                _pdf_hatch(pdf, a[0], a[1], b[0] - a[0], b[1] - a[1], GAP_COLOR if mode in HEAT_BEST else OVERLAP_HATCH)
     if show_cams:
+        marks = []
         for ci in cam_idx:
             cam = analysis.cameras[ci]
             g = camera_glyph(cam, analysis.plane_zs[ci], analysis.res)
@@ -6530,7 +6552,10 @@ def _pdf_plan(pdf, box, stage, analysis, mode, sel, only_cam=None, show_cams=Tru
             pdf.circle(c[0], c[1], 5.4, fill=PDF_TEXT)
             pdf.circle(c[0], c[1], 4.4, fill="#FFFFFF")
             pdf.circle(c[0], c[1], 3.2, fill=g["color"])
-            _pdf_tag(pdf, c[0] + 8, c[1] - 9, g["name"], 7.5, g["color"], "#FFFFFF", bold=True, where="right")
+            marks.append((c[0] + 8, c[1] - 9, g["name"], g["color"]))
+        marks.sort(key=lambda q: q[1])                         # van boven naar beneden: elk bordje blijft bij zijn eigen camera
+        for (x, y, text, shift), m in zip(place_tags([q[:3] for q in marks], 7.5, "right"), marks) if tags else ():      # nooit over elkaar (v0.043.3)
+            _pdf_tag(pdf, x, y, text, 7.5, m[3], "#FFFFFF", bold=True, where="right", shift=shift)
     people = []
     for p, infos in getattr(pdf, "persons", ()):
         seen = [infos[i] for i in cam_idx if i in infos and infos[i]["frame"] != "uit"]
@@ -6634,7 +6659,7 @@ def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True,
             _pdf_hatch(pdf, x, y - 8, 12, 9, OVERLAP_HATCH, 2.5)
         pdf.text(x + 18, y, text, 8.5)
         y += 13
-    if mode == "shared":
+    if mode in HEAT_BEST:
         pdf.rect(x, y - 8, 12, 9, fill="#FFFFFF", stroke=PDF_LINE, lw=0.4)
         _pdf_hatch(pdf, x, y - 8, 12, 9, GAP_COLOR, 2.5)
         pdf.text(x + 18, y, tx("lg_gap"), 8.5)
@@ -6656,7 +6681,9 @@ def _pdf_legend(pdf, x, y, mode, res_label, target_h, title=None, footnote=True,
     return y + 30
 
 
-PDF_PARTS = [("howto", "Hoe lees je dit"), ("setup", "Opstelling"), ("multicam", "Multicam"),
+HEAT_PER_PAGE = 6            # hooguit zoveel heatmaps op één pagina Heatmap per camera
+OVERVIEW_ROWS = 24           # zoveel camera's in de tabel van het overzicht; de tekening houdt dan nog 200 punten over
+PDF_PARTS = [("howto", "Hoe lees je dit"), ("heat", "Heatmap per camera"), ("setup", "Opstelling"), ("multicam", "Multicam"),
              ("cameras", "Camerapagina's"), ("fm", "Follow-Me-instellingen"), ("operator", "Operator view"),
              ("persons", "Personen")]
 PDF_PART_KEYS = [k for k, _lab in PDF_PARTS]
@@ -6841,7 +6868,8 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
         y = _pdf_para(pdf, rx, y, tx("hw_mc0"), cw)
         y = _pdf_para(pdf, rx, y, tx("hw_mc1"), cw)
         y = _pdf_para(pdf, rx, y, tx("hw_mc2" if len(analysis.group) <= 2 else "hw_mc2_n"), cw)
-        y += 6
+        y += 12
+    if len(analysis.cameras) > 1:                              # staat ook op het overzicht
         pdf.rect(rx, y - 8, 14, 10, fill="#FFFFFF", stroke=PDF_LINE, lw=0.4)
         _pdf_hatch(pdf, rx, y - 8, 14, 10, GAP_COLOR, 2.5)
         pdf.text(rx + 22, y, tx("hw_gap_h"), 9, True)
@@ -6858,10 +6886,11 @@ def _pdf_howto(pdf, analysis, multi, with_fm):
         y += 12
     y = _pdf_section(pdf, rx, y, tx("hw_prj_h"), cw)
     rows = [(tx("hw_prj_model"), CAMERA_MODEL),
-            (tx("hw_prj_target"), tx("hw_prj_target_v", fmt(analysis.target_h, 2, "m"))),
+            (tx("hw_prj_target"), tx("hw_prj_target_v", fmt(analysis.target_h, 2, "m")) +
+             (" " + tx("hw_prj_chest") if 1.35 <= analysis.target_h <= 1.55 else "")),
             (tx("hw_prj_res"), analysis.res_label),
             (tx("hw_prj_grid"), fmt(analysis.grid.res if analysis.grid is not None else GRID_RES, 2, "m"))]
-    if multi:
+    if len(analysis.cameras) > 1:
         rows.append((tx("hw_prj_overlap"), "%s px/m" % fmt(analysis.overlap_min, 0)))
     for i, (k, v) in enumerate(rows):
         if i % 2 == 0:
@@ -7202,12 +7231,8 @@ def multicam_table(analysis):
 
 
 def overview_mode(analysis):
-    """Heatmap op het overzicht: multicam -> gedeeld, één camera -> die camera, anders alleen posities."""
-    if analysis.multicam and analysis.group:
-        return "shared"
-    if len(analysis.cameras) == 1:
-        return "selected"
-    return "off"
+    """Heatmap op het overzicht: één camera -> die camera, anders altijd alle camera's, met of zonder MC (v0.043.3)."""
+    return "selected" if len(analysis.cameras) == 1 else "all"
 
 
 def _pdf_camera_view(pdf, stage, analysis, ci, vx, vy, vw, vh, dots=True, people=None):
@@ -7325,7 +7350,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
     pdf = PdfWriter()
     pdf.context = context
     pdf.zones = None if zones is None else list(zones)      # None = gebieden niet tonen
-    multi = analysis.multicam and len(analysis.group) > 0
+    multi = analysis.multicam and len(analysis.group) > 1      # samenwerken kan niet alleen (v0.043.3)
     n_cam = len(analysis.cameras)
     # personen: per camera hoe ze in beeld komen
     persons = list(persons) if parts["persons"] else []
@@ -7340,30 +7365,32 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
 
     def page_overview():
         om = overview_mode(analysis)
-        _pdf_plan(pdf, (28, 64, 520, 440), stage, analysis, om, 0 if om == "selected" else None)
-        x = 566
-        if om == "off":
-            pdf.text(x, 74, tx("ov_setup"), 9.5, True)
-            pdf.text(x, 88, tx("ov_setup1"), 8.0, False, PDF_MUTED)
-            pdf.text(x, 98, tx("ov_setup2"), 8.0, False, PDF_MUTED)
-            y = 116
-        else:
-            y = _pdf_legend(pdf, x, 74, om, analysis.res_label, analysis.target_h,
-                            miss=om == "selected" and analysis.missed(0) is not None)
+        rows = min(n_cam, OVERVIEW_ROWS)
+        ty = 520 - 12 * max(0, rows - 4)                      # elke camera een regel: de tekening maakt plaats (v0.043.3)
+        _pdf_plan(pdf, (28, 64, 520, ty - 80), stage, analysis, om, 0 if om == "selected" else None)
+        x, y = 566, 74
+        if om == "all":
+            pdf.text(x, y, tx("ov_all1"), 8.0)
+            pdf.text(x, y + 11, tx("ov_all2"), 8.0)
+            y += 30
+        y = _pdf_legend(pdf, x, y, om, analysis.res_label, analysis.target_h,
+                        miss=om == "selected" and analysis.missed(0) is not None)
         if analysis.obstacles or stage.obst_tris:
             nb = len(analysis.obstacles)
             pdf.text(x, y + 4, tx("ov_obst", tx("n_block" if nb == 1 else "n_blocks", nb),
                                   len(stage.obst_layers) + len(stage.obst_blocks)), 8.0)
             y += 14
-        ty = 520
         cols = [(28, tx("col_camera")), (150, tx("col_lens")), (215, tx("col_hv")), (300, tx("col_pos")),
-                (445, tx("col_pantilt")), (530, tx("col_cover")), (600, tx("col_pxm")), (700, tx("col_person"))]
+                (445, tx("col_pantilt")), (530, tx("col_cover")), (600, tx("col_pxm")), (688, tx("col_person"))]
+        if multi:
+            cols.append((772, tx("ov_mc")))
         pdf.rect(28, ty - 12, 786, 16, fill=PDF_FILL)
         for cx, lab in cols:
             pdf.text(cx + 4, ty, lab, 8.0, True)
         yy = ty + 14
         for ci, cam in enumerate(analysis.cameras):
-            if yy > PDF_CONTENT_BOTTOM - 2:
+            if ci == rows - 1 and n_cam > rows:
+                pdf.text(38, yy, tx("ov_more", n_cam - ci), 8.0, True, PDF_MUTED)
                 break
             st = analysis.stats[ci]
             lens = cam.lens_obj()
@@ -7373,7 +7400,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
                     "%s / %s" % (fmt(cam.pan, 0, "°"), fmt(cam.tilt, 0, "°")),
                     cover_short(st["split"], st["hall"]),
                     "%s – %s" % (fmt(st.get("pxm_min"), 0), fmt(st.get("pxm_max"), 0)),
-                    tx("range_px", fmt(person_px(st.get("pxm_min")), 0), fmt(person_px(st.get("pxm_max")), 0))]
+                    tx("range_px", fmt(person_px(st.get("pxm_min")), 0), fmt(person_px(st.get("pxm_max")), 0))] + ([tx("yes") if ci in analysis.group else "–"] if multi else [])
             pdf.circle(31, yy - 3, 3, fill=cam.color)
             miss = miss_text(st["split"], st["hall"])
             for (cx, _), v in zip(cols, vals):
@@ -7381,6 +7408,30 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
                 pdf.text(cx + (10 if cx == 28 else 4), yy, pdf_fit(v, 8.0, 110, cx == 28) if cx == 28 else v, 8.0,
                          cx == 28 or red, GAP_COLOR if red else PDF_TEXT)
             yy += 12
+
+    def page_heat(idxs, fit):
+        """De heatmaps van deze camera's naast elkaar, allemaal met dezelfde uitsnede: zo zijn ze te vergelijken (Fabian 27-12). Een diepe
+        zaal past het best in één rij, een breed podium onder elkaar: de indeling met de grootste tekeningen wint."""
+        ew, eh, n, gap = fit[2] - fit[0], fit[3] - fit[1], len(idxs), 14.0
+
+        def size(cols):
+            rows = -(-n // cols)
+            w, h = (786.0 - gap * (cols - 1)) / cols, 486.0 / rows - 34.0
+            return min(w / ew, h / eh), -cols, w, h
+        _s, cols, w, h = max(size(q) for q in range(1, n + 1))
+        cols = -cols
+        for k, ci in enumerate(idxs):
+            cam, st = analysis.cameras[ci], analysis.stats[ci]
+            x, y = 28.0 + (k % cols) * (w + gap), 76.0 + (k // cols) * (h + 34.0)
+            pdf.circle(x + 3, y - 3, 3, fill=cam.color)
+            lens = "  •  " + cam.lens
+            pdf.text(x + 10, y, pdf_fit(cam.name, 9.0, w - 12 - text_width(lens, 9.0, True), True) + lens, 9.0, True)
+            miss, text = miss_text(st["split"], st["hall"]), cover_short(st["split"], st["hall"])
+            pdf.text(x + w, y + 11, text, 8.0, True, GAP_COLOR if miss and miss == text else PDF_TEXT, "right")
+            pdf.text(x + 10, y + 11, pdf_fit(", ".join(cam.areas) if cam.areas else tx("ta_all"), 8.0, w - 16 - text_width(text, 8.0, True)), 8.0,
+                     False, PDF_MUTED)
+            _pdf_plan(pdf, (x, y + 16, w, h), stage, analysis, "selected", ci, ci, fit=fit, tags=False)
+        _pdf_legend_line(pdf, 28, 570, 786, ta=any(analysis.counts[i] is not None for i in idxs), miss=any(analysis.missed(i) is not None for i in idxs))
 
     def page_setup():
         pdf.text(28, 70, tx("st_front"), 9.5, True)
@@ -7467,6 +7518,16 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
     if parts["howto"]:
         pages.append((tx("hw_title"), tx("hw_sub"), lambda: _pdf_howto(pdf, analysis, multi, parts["fm"]), "howto"))
     pages.append((tx("ov_title"), tx("subtitle_model", CAMERA_MODEL), page_overview, "overview"))
+    if parts["heat"] and n_cam > 1:
+        fit = pdf_plan_extent(stage, analysis, range(n_cam), False)
+        out = [q for zn in zones or () for q in zn.corners()]                    # een zelf getekend gebied hoort er helemaal op
+        if out:
+            fit = (min([fit[0]] + [q[0] - 1.0 for q in out]), min([fit[1]] + [q[1] - 1.0 for q in out]),
+                   max([fit[2]] + [q[0] + 1.0 for q in out]), max([fit[3]] + [q[1] + 1.0 for q in out]))
+        n_page = -(-n_cam // HEAT_PER_PAGE)
+        each = -(-n_cam // n_page)                             # netjes verdeeld: 8 camera's = 4 + 4, niet 6 + 2
+        for k in range(0, n_cam, each):
+            pages.append((tx("ht_title"), tx("ht_sub"), (lambda idxs=list(range(k, min(n_cam, k + each))): page_heat(idxs, fit)), "heat"))
     if parts["setup"]:
         pages.append((tx("st_title"), tx("st_sub"), page_setup, "setup"))
     if multi and parts["multicam"]:
@@ -11939,7 +12000,7 @@ Wil je alleen even rust in beeld? Gebruik dan het oogje boven de tekening. Dat v
 # Hoogste vloer
 Alles boven deze hoogte telt niet als podium. Zo wordt een truss nooit per ongeluk een vloer. Laat het veld leeg voor de automatische hoogte.
 
-Ligt er midden in je podium een vlak net te hoog, zoals een lift die omhoog staat? Dan vraagt het programma of het mee moet tellen. Klik op **Meenemen**, en Hoogste vloer staat meteen goed.
+Ligt er midden in je podium een vlak net te hoog, zoals een lift die omhoog staat? Dan vraagt het programma of je dat wilt meenemen in je tracking area. Klik op **Ja** als daar iemand op kan staan. Hoogste vloer staat dan meteen goed.
 """),
     # ------------------------------------------------------------------ camera's
     HelpTopic("camera", 2, "Camera plaatsen en richten", "Hoe hang ik een camera op?",
@@ -12081,6 +12142,8 @@ Bij grote tekeningen duurt dit even. Onderin zie je hoe ver het is en je kunt ge
               "doelhoogte aanpassen borsthoogte 1,5 meter hoogte target rekenhoogte beeldresolutie 4k 1080", "doelhoogte", ("pxm", "hoogte"), None, """
 Standaard op 1,5 m boven de vloer: de borst van iemand die staat. Dat past bij bijna elke show.
 
+Pas hem aan met typen of met de pijltjes op je toetsenbord. Scrollen verandert hem niet. Staat hij niet op de standaard, dan zie je dat eronder.
+
 Zit of ligt je target, of staat hij op een verhoging die niet in de tekening zit? Pas de doelhoogte dan aan in **Project**.
 
 # Beeldresolutie
@@ -12160,10 +12223,12 @@ In de PDF komt alleen de opstelling die openstaat. Je kunt er {opstellingen} in 
 Is het vlak te groot voor één camera, dan verdeel je het. Vaak doet de ene camera het podium en de andere de zaal. Elke volgspotter ziet alle camera's en kiest zelf wanneer hij van scherm wisselt.
 
 1. Zet in **Camera's** het vinkje **Multicam** aan.
-2. Klik in de kolom **MC** aan welke camera's samenwerken.
+2. Klik in de kolom **MC** aan welke camera's samenwerken: minstens twee. Een camera zonder vinkje is een losse camera. Die telt niet mee bij de groep, wel in het overzicht.
 3. Kies boven de tekening bij de heatmap **Gedeeld**.
 
-Je ziet nu per plek de beste camera van de groep. Rood gearceerd is een **gat**: daar is geen enkele camera goed genoeg.
+Je ziet nu per plek de beste camera van de groep. Wil je alle camera's samen zien, ook de losse? Kies dan **Alle camera's**. Die keuze is er altijd, en zo staat het ook in het overzicht van de PDF.
+
+ Rood gearceerd is een **gat**: daar is geen enkele camera goed genoeg.
 
 Op het tabblad **Multicam** staat per gebied hoeveel elke camera **bruikbaar** ziet, dus groot genoeg om te volgen (vanaf {slecht} px/m):
 - **98 %**: zoveel van het gebied.
@@ -14760,9 +14825,12 @@ class App:
         tc = ttk.Frame(self.nb_left, style="Inner.TFrame")
         self.nb_left.add(tc, text="Camera's")
         self.var_multicam = tk.BooleanVar(value=False)
-        self.chk_multicam = ttk.Checkbutton(tc, text="Multicam (MC = werkt samen)", variable=self.var_multicam,
+        self.chk_multicam = ttk.Checkbutton(tc, text="Multicam: camera's werken samen", variable=self.var_multicam,
                                             style="Card.TCheckbutton", command=self.on_multicam)
         self.chk_multicam.pack(anchor="w")
+        self.chk_multicam._tip_text = "Kolom MC aan: hoort bij de groep van de volgspotters.\nUit: losse camera, telt wel mee in het overzicht."
+        self.chk_multicam.bind("<Enter>", lambda e: self._widget_tip(self.chk_multicam, True), add="+")
+        self.chk_multicam.bind("<Leave>", lambda e: self._widget_tip(self.chk_multicam, False), add="+")
         self.setup_panel = SetupPanel(self, tc)
         self.setup_panel.frame.pack(side="bottom", fill="x")
         bf = ttk.Frame(tc, style="Inner.TFrame")
@@ -14820,7 +14888,7 @@ class App:
         # ---- project ----
         st = ttk.Frame(self.nb_left, style="Inner.TFrame")
         self.nb_left.add(st, text="Project")
-        self.var_target = tk.StringVar(value=fmt(1.5, 2))
+        self.var_target = tk.StringVar(value=fmt(DEFAULT_TARGET, 2))
         self.var_res = tk.StringVar(value=DEFAULT_RES)
         # projectgegevens (voorblad en kop van de PDF, v0.028)
         self.var_venue = tk.StringVar(value="")
@@ -14871,12 +14939,17 @@ class App:
             calc.columnconfigure(c, weight=1, uniform="c")
             ttk.Label(calc, text=lab, style="Muted.TLabel").grid(row=0, column=c, sticky="w", pady=(4, 0), padx=(8 * c, 0))
             w.grid(row=1, column=c, sticky="ew", padx=(8 * c, 0))
+        self.lbl_target = self._themed(tk.Label(calc, text="", font=(FONT_FAMILY, 9), wraplength=S(LIST_W - 10), justify="left"),
+                                       background="card", foreground="miss")
+        self.lbl_target.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.lbl_target.grid_remove()
+        self.var_target.trace_add("write", lambda *_a: self._target_note())
         st.columnconfigure(0, weight=1)
         self.ent_target = rows[0][1]
         self.cmb_res = rows[1][1]
         self.ent_target.bind("<Return>", lambda e: self._target_changed())
         self.ent_target.bind("<FocusOut>", lambda e: self._target_changed())
-        self._bind_nudge(self.ent_target, self._nudge_target)
+        self._bind_nudge(self.ent_target, self._nudge_target, wheel=False)      # scrollen verandert hem nooit (v0.043.3)
         self.ent_target.bind("<KeyRelease>", lambda e: self._target_changed(500) if e.keysym not in NAV_KEYS else None,
                              add="+")
         rows[1][1].bind("<<ComboboxSelected>>", lambda e: self.invalidate("analysis"))
@@ -15665,6 +15738,8 @@ class App:
         run, widgets = self.help_targets()[key]
         run()
         self.root.update_idletasks()
+        if not any(w.winfo_exists() and w.winfo_ismapped() for w in widgets()):
+            self.root.update()                                # net van tabblad gewisseld: het staat er pas na een ronde
         ws = [w for w in widgets() if w.winfo_exists() and w.winfo_ismapped()]
         if self._spot is not None:
             self._spot.stop()
@@ -16280,6 +16355,8 @@ class App:
             return self.sel is not None and self.sel < len(an.counts) and an.counts[self.sel] is not None
         if mode in HEAT_MULTICAM:
             return bool(an.group) and not all(an.counted)
+        if mode == "all":
+            return bool(an.cameras) and not all(an.every()[5])
         return False
 
     def _miss_in_view(self):
@@ -16638,7 +16715,7 @@ class App:
         fr = self.high_bar = self._themed(tk.Frame(self.canvas, highlightthickness=1), background="card2", highlightbackground="accent")
         self.lbl_high = self._themed(tk.Label(fr, text="", font=(FONT_FAMILY, 10), justify="left"), background="card2", foreground="text")
         self.lbl_high.pack(side="left", padx=(S(14), S(10)), pady=S(8))
-        self.btn_high = ttk.Button(fr, text="Meenemen", style="Accent.TButton", width=0, command=self.high_yes)
+        self.btn_high = ttk.Button(fr, text="Ja", style="Accent.TButton", width=0, command=self.high_yes)
         self.btn_high.pack(side="left", padx=(0, 6))
         self.btn_high_no = ttk.Button(fr, text="Nee", style="Soft.TButton", width=0, command=self.high_no)
         self.btn_high_no.pack(side="left", padx=(0, S(10)))
@@ -16658,7 +16735,7 @@ class App:
         if got is None:
             self.high_bar.place_forget()
             return
-        self.lbl_high.configure(text="In %s ligt een vlak op %s dat niet meetelt." % (got[0], fmt(got[1], 2, "m")))
+        self.lbl_high.configure(text="In %s ligt een vlak op %s. Wil je dit meenemen in je tracking area?" % (got[0], fmt(got[1], 2, "m")))
         self.high_bar.place(relx=0.5, y=self.S(12), anchor="n")
 
     def high_yes(self):
@@ -17349,21 +17426,21 @@ class App:
             self.invalidate("analysis")
 
     # ------------------------------------------------------------- invoer
-    def _bind_nudge(self, widget, fn):
-        """Pijltjes en scrollwiel op een getalveld; Shift = grote stap. Geen bind_all."""
+    def _bind_nudge(self, widget, fn, wheel=True):
+        """Pijltjes en scrollwiel op een getalveld; Shift = grote stap. Geen bind_all. wheel=False: scrollen schuift alleen de kolom."""
         widget.bind("<Up>", lambda e: (fn(1, False), "break")[1])
         widget.bind("<Down>", lambda e: (fn(-1, False), "break")[1])
         widget.bind("<Shift-Up>", lambda e: (fn(1, True), "break")[1])
         widget.bind("<Shift-Down>", lambda e: (fn(-1, True), "break")[1])
         widget._nudge = True
-        widget.bind("<MouseWheel>", lambda e: self._field_wheel(widget, fn, 1 if e.delta > 0 else -1, e.state))
-        widget.bind("<Button-4>", lambda e: self._field_wheel(widget, fn, 1, e.state))
-        widget.bind("<Button-5>", lambda e: self._field_wheel(widget, fn, -1, e.state))
+        widget.bind("<MouseWheel>", lambda e: self._field_wheel(widget, fn if wheel else None, 1 if e.delta > 0 else -1, e.state))
+        widget.bind("<Button-4>", lambda e: self._field_wheel(widget, fn if wheel else None, 1, e.state))
+        widget.bind("<Button-5>", lambda e: self._field_wheel(widget, fn if wheel else None, -1, e.state))
 
     def _field_wheel(self, widget, fn, direction, state):
         """Scrollwiel boven een getalveld: alleen de waarde veranderen als het veld actief is (erin geklikt);
         anders gewoon de kolom scrollen. Zo verandert scrollen nooit per ongeluk een waarde."""
-        if self.root.focus_get() is widget:
+        if fn is not None and self.root.focus_get() is widget:
             fn(direction, bool(state & 1))
         else:
             self._scroll_from(widget, -direction)
@@ -17401,8 +17478,18 @@ class App:
         self.apply_props()
 
     def _target_changed(self, delay=60):
+        self._target_note()
         if self.analysis is None or abs(self.target_h() - self.analysis.target_h) > 1e-9:
             self.invalidate("analysis", delay=delay)
+
+    def _target_note(self):
+        """Onder Doelhoogte: staat hij niet op de standaard, dan zie je dat (v0.043.3: hij was ongemerkt op 1,80 gezet)."""
+        off = abs(self.target_h() - DEFAULT_TARGET) > 0.005
+        self.lbl_target.configure(text="Doelhoogte is niet standaard. Standaard is %s: borsthoogte." % fmt(DEFAULT_TARGET, 2, "m") if off else "")
+        if off:
+            self.lbl_target.grid()
+        else:
+            self.lbl_target.grid_remove()
 
     # ------------------------------------------------------------- kwaliteitsgrenzen (v0.033)
     def _build_quality(self, st, row):
@@ -17918,8 +18005,8 @@ class App:
         usable = self._analysis_usable()
         grid = self.analysis.grid if usable else self.current_grid()
         hatch = None
-        if usable and self.heat_mode() == "shared":
-            hatch = self.analysis.gaps()
+        if usable and self.heat_mode() in HEAT_BEST:
+            hatch = self.analysis.gaps(self.heat_mode() == "all")
         elif usable and self.heat_mode() == "overlap":
             hatch = self.analysis.weak_overlap()
         elif usable and self.heat_mode() in HEAT_SINGLE and self.sel is not None:
@@ -19334,7 +19421,7 @@ class App:
         if not an.multicam:
             return
         self.mc_panel.update()
-        heads, rows, use = multicam_table(an)
+        heads, rows, use = multicam_table(an) if len(an.group) > 1 else ([], [], [])
         cols = [an.cameras[i].color for i in an.group]
         sig = (tuple(heads), tuple(cols), tuple((lab, tuple(v)) for lab, v in rows), tuple((lab, tuple(v)) for lab, v in use))
         if sig == self._mc_sig:
@@ -19344,7 +19431,7 @@ class App:
         for w in fr.winfo_children():
             w.destroy()
         if not heads:
-            ttk.Label(fr, text="Vink in de cameralijst (kolom MC) aan welke camera's samenwerken.",
+            ttk.Label(fr, text="Vink in de cameralijst (kolom MC) minstens twee camera's aan: die werken samen.",
                       style="Muted.TLabel", wraplength=420).grid(row=0, column=0, sticky="w")
             return
         for k, (h, col) in enumerate(zip(heads, cols)):
@@ -20197,12 +20284,13 @@ class App:
         ttk.Label(inner, text="Altijd: voorblad en overzicht. Verder:", style="Muted.TLabel").pack(anchor="w")
         win._vars = {}
         win._chks = {}
-        has = {"multicam": bool(self.var_multicam.get()) and len(self.analysis.group) > 0,
+        has = {"multicam": bool(self.var_multicam.get()) and len(self.analysis.group) > 1, "heat": len(self.cameras) > 1,
                "persons": bool(self.persons.items)}
         for key, lab in PDF_PARTS:
             v = tk.BooleanVar(master=win, value=self.pdf_parts.get(key, True))
             win._vars[key] = v
-            note = {"multicam": "  (multicam staat uit)", "persons": "  (geen personen)"}.get(key, "") \
+            note = {"multicam": "  (nog geen twee camera's met MC)" if self.var_multicam.get() else "  (multicam staat uit)",
+                    "heat": "  (maar één camera)", "persons": "  (geen personen)"}.get(key, "") \
                 if not has.get(key, True) else ""
             c = ttk.Checkbutton(inner, text=lab + note, variable=v, style="Card.TCheckbutton")
             c.pack(anchor="w", pady=1)
@@ -21025,7 +21113,7 @@ def pdf_text(path):
 
 
 # Teksten die in elke PDF horen (overzicht met 2+ camera's, opstelling, camerapagina's, een blok en een gebied)
-PDF_KEYS_BASE = ["subtitle_model", "ov_title", "ov_setup", "ov_setup1", "ov_setup2", "ov_obst", "n_block",
+PDF_KEYS_BASE = ["subtitle_model", "ov_title", "ov_all1", "ov_all2", "ht_title", "ht_sub", "ov_obst", "n_block",
                  "col_camera", "col_lens", "col_hv", "col_pos", "col_pantilt", "col_cover", "col_pxm", "col_person",
                  "st_title", "st_sub", "st_front", "st_side", "st_top", "ortho_floor", "ortho_target", "cp_view",
                  "cp_plan", "cp_side", "page_of",
@@ -21046,9 +21134,9 @@ PDF_KEYS_PKG = ["cv_venue", "cv_client", "cv_date", "cv_author", "cv_rev", "cv_e
                 "fm_note1", "fm_note2", "ps_title", "ps_name", "ps_len",
                 "ps_px", "ps_state", "op_title", "op_sub", "op_mon"]
 # Alleen met multicam aan (hoe lees je dit: gat, gedeeld/overlap, overlapgrens; operator: groep)
-PDF_KEYS_PKG_MC = ["hw_gap_h", "hw_gap1", "hw_mc_h", "hw_mc0", "hw_mc1", "hw_mc2", "hw_prj_overlap"]
-# Alleen in het overzicht als er 2 of meer camera's zijn (met 1 camera staat daar de heatmap)
-PDF_KEYS_MULTI_CAM = ["ov_setup", "ov_setup1", "ov_setup2"]
+PDF_KEYS_PKG_MC = ["hw_mc_h", "hw_mc0", "hw_mc1", "hw_mc2"]
+# Alleen als er 2 of meer camera's zijn (met 1 camera is het overzicht al zijn heatmap)
+PDF_KEYS_MULTI_CAM = ["ov_all1", "ov_all2", "ht_title", "ht_sub", "hw_gap_h", "hw_gap1", "hw_prj_overlap"]
 # Extra teksten in een PDF met multicam aan
 PDF_KEYS_MC = ["mc_title", "mc_sub", "mc_shared", "mc_shared_x", "mc_overlap", "mc_overlap_x", "mc_use", "mc_use_x", "mc_xyz", "mc_pxm",
                "lg_shared", "lg_overlap", "lg_none", "lg_pdf_one",
@@ -21147,10 +21235,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("camerapositie zoeken", "lenzen vergelijken en dekking", "opstellingen", "tracking area", "gebieden uit de tekening", "namen van gebieden",
-              "camera's", "showbestand inlezen", "3D-solids en podium uit de tekening", "multicam en heatmap-modi", "ongedaan maken (Ctrl+Z)",
-              "help, wizard en melden")
-ZT_ADVICE = ("gericht", "recht beeld met Roll, koppeling camera en gebied, melding bij een te hoog vlak, nummering en de lijst Opstellingen; verder niets geraakt")
+ZT_CHANGED = ("PDF", "PDF-pakket", "multicam en heatmap-modi", "scrollwiel", "resolutie en doelhoogte", "lay-out", "lenzen vergelijken en dekking",
+              "3D-solids en podium uit de tekening", "opstellingen", "thema licht en donker", "help, wizard en melden")
+ZT_ADVICE = ("gericht", "PDF-overzicht met alle camera's, pagina Heatmap per camera, multicam vanaf twee camera's en de doelhoogte; verder niets geraakt")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -21702,11 +21789,30 @@ class SelfTest:
         app.ent_target.focus_force()                          # ook als je tijdens de zelftest in een ander programma typt
         self.root.update()
         t0 = app.var_target.get()
-        wheel(app.ent_target, 120)
-        self.check("scrollen in een actief veld (erin geklikt) verandert de waarde wel", app.var_target.get() != t0,
+        for d in (120, 120, 120):
+            wheel(app.ent_target, d)
+        self.check("doelhoogte: scrollen verandert hem nooit, ook niet als je erin geklikt hebt (v0.043.3)", app.var_target.get() == t0,
                    "%s -> %s" % (t0, app.var_target.get()))
+        app.var_target.set("1,80")
+        self.root.update()
+        self.check("doelhoogte niet standaard: dat staat eronder, niets afgesneden", app.lbl_target.winfo_ismapped() and "1,50 m" in app.lbl_target.cget("text") and
+                   app.lbl_target.winfo_reqwidth() <= app.list_panel.winfo_width())
+        app.var_target.set(fmt(DEFAULT_TARGET, 2))
+        self.root.update()
+        self.check("doelhoogte standaard: geen opmerking", not app.lbl_target.winfo_ismapped())
         app.var_target.set(t0)
         app.invalidate("analysis")
+        app.show_section("cam")
+        app.nb_vals.select(TAB_PROPS)
+        self.root.update()
+        ent, var = app.num_entries["x"], app.vars_num["x"]
+        ent.focus_force()
+        self.root.update()
+        x0 = var.get()
+        wheel(ent, 120)
+        self.check("scrollen in een actief veld van de camera (erin geklikt) verandert de waarde wel", var.get() != x0, "%s -> %s" % (x0, var.get()))
+        wheel(ent, -120)
+        self.root.update()
         self.root.focus_set()
         app.show_section("cam")
         self.check("terug als eerst", self.settle() and app.var_target.get() == before[0])
@@ -22525,7 +22631,7 @@ class SelfTest:
         pages, txt = pdf_text(tmp)
         names = [a[0] for a in app.analysis.grid.areas]
         self.check("PDF: geen namen van obstakels in de tekeningen", b"Zelftest-obstakelnaam" not in txt)
-        want = 0 if len(names) < 2 else len(app.cameras) + (2 if app.analysis.multicam and app.analysis.group else 0)
+        want = 0 if len(names) < 2 else len(app.cameras) + (2 if app.analysis.multicam and len(app.analysis.group) > 1 else 0)
         got = [len(PDF_AREA_LABEL(nm).findall(txt)) for nm in names]
         self.check("PDF: namen van gebieden alleen op de camerapagina's en Multicam, en niet bij één gebied",
                    all(v == want for v in got), "%s: %s keer, verwacht %d" % (names, got, want))
@@ -23343,7 +23449,7 @@ class SelfTest:
         sm = camera_summary(cam, st)
         self.check("camerapagina: balk Dekking, 2 tegels, 6 regels (met inkijkhoek), Follow-Me in 3 regels",
                    [t[0] for t in sm["tiles"]] == [tx("cp_t_pxm"), tx("cp_t_person")] and sm["split"] == st["split"] and
-                   [r[0] for r in sm["rows"]] == [tx("v_camera"), tx("v_lens"), tx("cp_mount"), tx("cp_dist"),
+                   [r[0] for r in sm["rows"] if r[0] != tx("ta")] == [tx("v_camera"), tx("v_lens"), tx("cp_mount"), tx("cp_dist"),
                                                   tx("an_name"), tx("v_blocked")] and len(sm["fm"]) == 3,
                    "; ".join("%s %s" % t for t in sm["tiles"]))
         self.check("camerapagina: lens zonder beeldhoek", sm["rows"][1][1] == cam.lens_obj().name and
@@ -23449,13 +23555,13 @@ class SelfTest:
             self.check("exportvenster opent", False)
             return
         labels = [str(win._chks[k].cget("text")).split("  (")[0] for k in PDF_PART_KEYS]
-        self.check("exportvenster: 7 vinkjes in vaste volgorde", labels == [lab for _k, lab in PDF_PARTS], labels)
+        self.check("exportvenster: 8 vinkjes in vaste volgorde", labels == [lab for _k, lab in PDF_PARTS], labels)
         self.check("exportvenster: vinkjes staan aan (nieuw/oud project)", all(v.get() for v in win._vars.values()))
         summ = str(win._lbl_sum.cget("text"))
         self.check("exportvenster: samenvatting Show · Venue · Klant · vN",
                    app.var_project.get().strip() in summ and "Zelftest-Venue" in summ and "Zelftest-Klant" in summ
                    and summ.endswith("v7"), summ)
-        multi = bool(app.var_multicam.get()) and len(app.analysis.group) > 0
+        multi = bool(app.var_multicam.get()) and len(app.analysis.group) > 1
         self.check("exportvenster: Multicam alleen te kiezen met multicam aan",
                    win._chks["multicam"].instate(["disabled"]) == (not multi))
         self.check("exportvenster: Personen te kiezen (er is een persoon)", not win._chks["persons"].instate(["disabled"]))
@@ -23482,10 +23588,10 @@ class SelfTest:
         pages = raw.count(b"/Type /Page") - raw.count(b"/Type /Pages")
         n = len(app.cameras)
         groups = 1 + (1 if multi and len(app.analysis.group) < n else 0)
-        want = (["cover", "howto", "overview", "setup"] + (["multicam"] if multi else []) + ["camera"] * n + ["fm"]
+        want = (["cover", "howto", "overview"] + ["heat"] * (-(-n // HEAT_PER_PAGE) if n > 1 else 0) + ["setup"] + (["multicam"] if multi else []) + ["camera"] * n + ["fm"]
                 + ["operator"] * groups)
         kinds = [k for k, _t in app._pdf_pages]
-        self.check("paginavolgorde: voorblad, hoe lees je dit, overzicht, opstelling, (multicam), camera's, "
+        self.check("paginavolgorde: voorblad, hoe lees je dit, overzicht, heatmap per camera, opstelling, (multicam), camera's, "
                    "Follow-Me, operator", kinds == want and pages == len(want),
                    "%s (%d pagina's, %d kB, %.1f s)" % (", ".join(kinds), pages, len(raw) // 1024, dt))
         info = app.project_info()
@@ -23511,7 +23617,7 @@ class SelfTest:
                    "%d van %d" % (nhead, pages - 1))
         self.check("PDF-gegevens: titel en auteur", b"/Title " + _pdf_info_str("%s – %s v7" % (show, tx("pdf_doc")))
                    in raw and b"/Author " + _pdf_info_str(app.author()) in raw)
-        keys = [k for k in PDF_KEYS_PKG if multi or k not in PDF_KEYS_PKG_MC]
+        keys = [k for k in PDF_KEYS_PKG if (multi or k not in PDF_KEYS_PKG_MC) and (n > 1 or k not in PDF_KEYS_MULTI_CAM)]
         plain = pdf_plain(txt)
         missing = [k for k in keys if _pdf_key_bytes(k) not in plain]
         self.check("PDF-pakket: alle %d vaste teksten staan erin" % len(keys), not missing, ", ".join(missing))
@@ -23527,7 +23633,7 @@ class SelfTest:
         an = app.analysis
         cut = []
         lim = plan_footprint_limit(app.stage)
-        for mode in (["shared", "overlap"] if multi else []) + ["selected", "off"]:
+        for mode in (["shared", "overlap"] if multi else []) + ["all", "selected", "off"]:
             idxs = pdf_plan_cams(an, mode, 0 if mode == "selected" else None)
             ex0, ey0, ex1, ey1 = pdf_plan_extent(app.stage, an, idxs)
             for i in idxs:
@@ -23548,6 +23654,44 @@ class SelfTest:
                        rb"0\.106 0\.122 0\.141 rg\s+BT /F2 6\.50 Tf [-0-9. ]+Td \(Zelftest-Persoon  ", txt))
         self.check("personen: naam en tabel in de PDF", b"(Zelftest-Persoon" in txt and _pdf_str(tx("ps_title")) in txt
                    and _pdf_key_bytes("ps_px") in txt)
+        # ---- veel camera's: geen enkele valt weg uit het overzicht (v0.043.3) ----
+        filedialog.asksaveasfilename = lambda **k: tmp
+        keep_c, mc0, sel0 = list(app.cameras), bool(app.var_multicam.get()), app.sel
+        more = []
+        for k in range(7):
+            c = Camera.from_dict(app.cameras[0].to_dict())
+            c.name, c.mc, c.x = "Zelfcam %d" % (k + 1), k == 0, c.x + 0.4 * k
+            more.append(c)
+        try:
+            app.cameras[:] = more
+            app.var_multicam.set(True)
+            app.on_multicam()
+            app.refresh_tree()
+            app.invalidate("analysis")
+            self.settle()
+            app.run_export_pdf()
+            over = pdf_plan_cams(app.analysis, overview_mode(app.analysis))
+            t7 = pdf_text(tmp)[1] if os.path.exists(tmp) else b""
+            rows_ = [len(re.findall(rb"/F2 8\.00 Tf [-0-9. ]+Td " + re.escape(_pdf_str(c.name)) + rb" Tj", t7)) for c in more]
+            self.check("overzicht: alle 7 camera's in de tekening en in de tabel, ook zonder MC", over == list(range(7)) and all(rows_), rows_)
+            kinds7 = [k for k, _t in app._pdf_pages]
+            self.check("heatmap per camera: 7 camera's op 2 pagina's", kinds7.count("heat") == 2, kinds7)
+            self.check("maar één camera met MC: geen Multicam-pagina, en in het tabblad staat waarom", "multicam" not in kinds7 and
+                       any("minstens twee" in str(w.cget("text")) for w in app.mc_panel.table.winfo_children()))
+            an7 = app.analysis
+            best, use = an7.every()[0], an7.every()[1]
+            want7 = [max([v for v in (an7.per_cam[i][k] for i in range(7) if an7.counts[i] is None or an7.counts[i][k]) if v is not None], default=None)
+                     for k in range(0, len(best), max(1, len(best) // 500))]
+            self.check("Alle camera's: per plek de beste, met of zonder MC", want7 == best[::max(1, len(best) // 500)] and
+                       all(q or u == 0 for q, u in zip(an7.every()[5], use)))
+        finally:
+            app.cameras[:] = keep_c
+            app.var_multicam.set(mc0)
+            app.on_multicam()
+            app.refresh_tree()
+            app.select(sel0)
+            app.invalidate("analysis")
+            self.settle()
         # ---- lege velden weg ----
         filedialog.asksaveasfilename = lambda **k: tmp
         app.var_client.set("")
@@ -24120,7 +24264,7 @@ class SelfTest:
         self.settle()
         if not mc:
             labels = list(app.cmb_heat.cget("values"))
-            self.check("heatmap-keuzes zonder multicam", labels == [HEAT_LABEL["selected"], HEAT_LABEL["angle"], HEAT_LABEL["off"]], labels)
+            self.check("heatmap-keuzes zonder multicam", labels == [HEAT_LABEL[q] for q in ("selected", "angle", "all", "off")], labels)
         self.check("terug als eerst", self.state() == self.start)
 
     def _mc_overlap(self):
@@ -25215,6 +25359,15 @@ class SelfTest:
         self.check("terug als eerst", self.state() == self.start)
 
     def t_lenses(self):
+        """Met alle lenzen, ook als het vinkje 'Alleen AFR-lenzen' op deze laptop aan staat: dan zijn er minder regels in de tabel."""
+        afr = self.app.settings.pop("afr", None)
+        try:
+            self._t_lenses()
+        finally:
+            if afr is not None:
+                self.app.settings["afr"] = afr
+
+    def _t_lenses(self):
         """v0.035: eerlijke dekking (goed / matig / slecht / geblokkeerd / niet in beeld) en het venster Lenzen vergelijken."""
         app = self.app
         T = lambda *v: split_text(v)
