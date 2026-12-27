@@ -58,7 +58,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.044"
+VERSION = "v0.044.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -12325,7 +12325,9 @@ Je ziet het in het aanzicht **Operator** en in de PDF. Het hoort bij dit project
 
 Een ● in de titelbalk betekent: er is iets veranderd dat nog niet is opgeslagen.
 
-De tekening zelf zit niet in het project. Geef je het aan een collega, stuur dan ook de DXF mee. Staat die ergens anders, dan vraagt het programma waar hij is.
+De tekening zelf zit niet in het project. Geef je het aan een collega, stuur dan ook de DXF mee.
+
+!Houd per show één map aan. Zet de DXF naast het project of in een map **DXF** daarbij, en showbestanden in een map **Showfiles**. Verplaats je de hele map, dan vindt het programma alles vanzelf terug. Anders vraagt het waar het bestand is.
 """),
     HelpTopic("autosave", 6, "Automatische kopieën", "Het programma viel uit. Is mijn werk weg?",
               "autosave automatisch kopie herstel hersteld crash vastgelopen kwijt weg terughalen backup verdergaan uitgevallen", "kopie", ("project", "melden"), None, """
@@ -14731,6 +14733,22 @@ def file_camera_name(name):
     return pdf_fit(m.group(1) if m else hit, 9, 100)
 
 
+NEAR_DIRS = ("", "DXF", "Showfiles", "Showbestanden")        # mappen naast het project waar we een kwijtgeraakt bestand zoeken
+
+
+def find_near(path, project):
+    """Bestand terugvinden (v0.044.1): eerst de bewaarde plek, dan naast het project en in de mappen daarbij. Zo mag een showmap
+    verplaatst of doorgegeven worden. Niets gevonden = lege tekst."""
+    if not path:
+        return ""
+    base = os.path.dirname(os.path.abspath(project)) if project else ""
+    if os.path.isabs(path) and os.path.isfile(path):
+        return path
+    name = re.split(r"[\\/]", path)[-1]
+    tries = [os.path.join(base, path)] + [os.path.join(base, d, name) for d in NEAR_DIRS] if base else []
+    return next((os.path.normpath(q) for q in tries if os.path.isfile(q)), path if os.path.isfile(path) else "")
+
+
 class LiveWindow(SetupStats):
     """Venster Live show: 1 Koppelen, 2 Plan en live, 3 Show afronden. De stappen zijn los van elkaar te doen."""
     W, ROW, CARD = 690, 76, 268
@@ -15420,8 +15438,10 @@ class LiveWindow(SetupStats):
         files = []
         k = app.live_index()
         for c in app.setups[k].cameras if k is not None else ():
-            p = c.live.get("path", "")
-            if not os.path.isfile(p):
+            p = find_near(c.live.get("path") or c.live.get("file", ""), app.project_path)
+            if p:
+                c.live["path"] = p
+            else:
                 if messagebox.askyesno(APP_NAME, "Het showbestand '%s' staat niet meer op zijn plek. Zelf aanwijzen?" % c.live.get("file", ""), parent=self.win):
                     p = (app._ask_showfiles(self.win, many=False) or [""])[0]
                     if p:
@@ -18011,7 +18031,7 @@ class App:
         """Het project zoals het in een projectbestand komt."""
         self.store_setup()
         return project_to_dict(self.var_project.get(), self.dxf_path, self.unit, self.target_h(),
-                               self.var_res.get(), self.heat_mode(), self.cameras, self.obstacles,
+                               self.var_res.get(), self.heat_choice(), self.cameras, self.obstacles,
                                self.obst_layers, self.obst_blocks, self.var_multicam.get(),
                                self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
                                self.floor_max, self.var_zones_pdf.get(), self.persons.items,
@@ -18074,10 +18094,10 @@ class App:
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             messagebox.showerror(APP_NAME, "Project kon niet worden geopend:\n%s" % exc)
             return
-        dxf = proj["dxf"]
-        if not dxf or not os.path.isfile(dxf):
-            messagebox.showinfo(APP_NAME, "De DXF van dit project is niet gevonden:\n%s\n\nWijs hem aan." % dxf)
-            dxf = filedialog.askopenfilename(title="DXF van dit project", filetypes=[("DXF-bestanden", "*.dxf")])
+        dxf = find_near(proj["dxf"], own or path)
+        if not dxf:
+            messagebox.showinfo(APP_NAME, "De DXF van dit project is niet gevonden:\n%s\n\nWijs hem aan." % proj["dxf"])
+            dxf = filedialog.askopenfilename(title="DXF van dit project", initialdir=os.path.dirname(own or path), filetypes=[("DXF-bestanden", "*.dxf")])
             if not dxf:
                 return
         self.project_path = path if own is None else own
@@ -18729,8 +18749,10 @@ class App:
             self.invalidate("heat", "tree", "view", "cameras")
 
     def heat_mode(self):
-        if self._blind:
-            return "off"
+        return "off" if self._blind else self.heat_choice()
+
+    def heat_choice(self):
+        """De gekozen heatmap; die komt in het project, ook als hij tijdens Show afronden even uit staat (v0.044.1)."""
         mode = HEAT_KEY.get(self.var_heat.get(), "selected")
         if mode in HEAT_MULTICAM and not self.var_multicam.get():
             return "selected"
@@ -25263,6 +25285,21 @@ class SelfTest:
         ok = self.wait(lambda: not app._loading and app.stage is not None, 240)
         self.settle()
         self.check("opnieuw openen: alles gelijk", ok and self.state() == before, "%.1f s" % (time.perf_counter() - t0))
+        # ---- showmap verplaatst (v0.044.1) ----
+        show = os.path.join(self.tmp, "Verplaatste show")
+        for q in ("DXF", "Showfiles"):
+            os.makedirs(os.path.join(show, q), exist_ok=True)
+        fm, near = os.path.join(show, "Show.fmls"), os.path.join(show, "Naast.dxf")
+        spots = {"DXF": "Tekening.dxf", "Showfiles": "MAIN.fmdShow"}
+        for q in [near] + [os.path.join(show, k, v) for k, v in spots.items()]:
+            with open(q, "w") as fh:
+                fh.write("x")
+        same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+        self.check("bestand terugvinden: naast het project en in DXF en Showfiles", same(find_near("C:\\Oud\\Naast.dxf", fm), near) and all(
+            same(find_near("Q:/weg/" + v, fm), os.path.join(show, k, v)) for k, v in spots.items()))
+        self.check("bestand terugvinden: bewaarde plek gaat voor, kwijt blijft kwijt", same(find_near(path, fm), path) and
+                   same(find_near("DXF/Tekening.dxf", fm), os.path.join(show, "DXF", "Tekening.dxf")) and
+                   find_near("Q:/weg/bestaat niet.dxf", fm) == "" and find_near("", fm) == "" and find_near("Q:/weg/Naast.dxf", None) == "")
         app.project_path = keep_path
 
     def t_multicam(self):
@@ -25740,6 +25777,8 @@ class SelfTest:
         self.check("zip: project, antwoorden en showbestanden", names == sorted(["antwoorden.txt", "antwoorden.json", "project" + PROJECT_EXT] + [os.path.basename(q) for q in paths]), names)
         self.check("zip: antwoorden kloppen, gemeten camera's", ans["trouble"] == ["rook"] and "Matig" in ans["cameras"][0]["areas"].values() and
                    ans["cameras"][0]["measured"] and "veel rook" in tekst, ans["trouble"])
+        self.check("zip: gekozen heatmap blijft bewaard, ook al staat hij nu uit", json.loads(proj)["heatmap"] == app.heat_choice() != "off" or
+                   app.heat_choice() == "off", json.loads(proj)["heatmap"])
         self.check("zip: project zonder mappen van deze computer en zonder inlog", self.tmp not in proj and self.tmp.replace("\\", "\\\\") not in proj and
                    not any(q in proj + tekst for q in FAKE_SECRETS))
         self.check("project opent weer met Live show en antwoorden", (lambda d: d["result"] == ans and sum(1 for q in d["setups"] if q.live) == 1)(project_from_dict(json.loads(proj))))
