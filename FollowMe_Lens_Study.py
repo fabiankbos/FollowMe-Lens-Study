@@ -60,7 +60,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.044.2"
+VERSION = "v0.044.3"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -12276,7 +12276,7 @@ In de PDF komt alleen de opstelling die openstaat. Je kunt er {opstellingen} in 
 Met **Live show…** leg je de gekalibreerde camera's naast je plan. Zo zie je op de opbouwdag of de camera goed genoeg hangt. Na de show leg je vast hoe het ging. De drie stappen staan los van elkaar.
 
 **1  Koppelen**
-Klik op **Showbestand toevoegen…** en kies per camera het **.fmdShow**-bestand. Wat duidelijk bij elkaar hoort, wordt vanzelf gekoppeld. Klopt het niet? Sleep de live camera naar de goede regel. Klik op het lijntje om hem los te maken. Met **Live show maken** krijg je een eigen opstelling. Die staat op slot, want dat is gemeten. Iets proberen doe je in een kopie.
+Klik op **Showbestand toevoegen…** en kies per camera het **.fmdShow**-bestand. Wat duidelijk bij elkaar hoort, wordt vanzelf gekoppeld. Klopt het niet? Sleep de live camera naar de goede regel. Klik op het lijntje om hem los te maken. Staat er **ondersteboven?** of **rechtop?** bij, dan is dat niet zeker: klik erop om het om te draaien. Met **Live show maken** krijg je een eigen opstelling. Die staat op slot, want dat is gemeten. Iets proberen doe je in een kopie.
 
 **2  Plan en live**
 Per camera zie je plek, richting en lens van het plan en van live. Een andere plek is niet erg. Je krijgt alleen een melding als een gebied minstens {live} procentpunt minder **bruikbaar** is. Klik dan op **Wat kan beter?**. De camera blijft hangen waar hij hangt, en je krijgt advies over richting en lens.
@@ -13549,7 +13549,10 @@ class LensCompare:
         app = self.app
         an = app.analysis
         wait = 60
-        if app._loading or not app._analysis_usable() or an.grid.coarse:
+        if self.i >= len(app.cameras) or app.stage is None:
+            self._close()                                      # camera weg of andere opstelling (v0.044.3)
+            return
+        if app._loading or not app._analysis_usable() or an.grid.coarse or self.i >= len(an.cameras):
             wait = 100
         elif self.todo:
             name = self.todo.pop(0)
@@ -14541,7 +14544,21 @@ class SetupStats:
         return (tuple((camera_key(c, an.target_h, an.res), None if not c.areas else tuple(c.areas)) for c in app.setups[k].cameras), an.grid.sig,
                 tuple(n for n, _i in an.grid.areas), an.occ_sig, an.quality)
 
+    TURN = 0.5            # s; zo lang na zijn laatste stukje houdt een venster de beurt
+
     def step(self, k):
+        """Eén stukje rekenen -> hoe lang wachten (ms) tot het volgende. Twee vensters rekenen om de beurt: de zichtlijn heeft maar één
+        taak tegelijk, en ze gooiden elkaars werk steeds weg en kwamen nooit klaar (v0.044.3)."""
+        app, now = self.app, time.perf_counter()
+        who, last = app._stats_turn
+        if who is not None and who is not self and now - last < self.TURN:
+            return 50
+        app._stats_turn = (self, now)
+        self._work(k)
+        app._stats_turn = (None, 0.0) if self.ready(k) else (self, time.perf_counter())
+        return 1
+
+    def _work(self, k):
         app, an, key = self.app, self.app.analysis, self.key(k)
         if self.an is None or self.an[0] != (k, key):
             self.an = ((k, key), Analysis(app.stage, app.setups[k].cameras, an.target_h, an.res, previous=an, obstacles=app.obstacles,
@@ -14613,8 +14630,7 @@ class SetupCompare(SetupStats):
             app.store_setup()
             todo = next((k for k in range(len(app.setups)) if self.keys.get(k) != (self.key(k), True)), None)
             if todo is not None and (an.complete or not app.var_auto.get()):
-                wait = 1
-                self.step(todo)
+                wait = self.step(todo)
             self.draw()
             busy = todo is not None and app.var_auto.get()
             text = "Wordt nog doorgerekend…" if busy else "" if todo is None else "Obstakels tellen nog niet mee (Zichtlijn staat niet op Automatisch)."
@@ -15207,7 +15223,7 @@ class LiveWindow(SetupStats):
             cv.create_text(x + S(10), y + S(33), text=self.xyz(q["x"], q["y"], q["z"]), anchor="w", fill=COL_TEXT, font=font, tags=(tag, "xyz"))
             line, col = "%s  •  %s" % (q["lens"], it["when"]), COL_MUTED
             if not q.get("flip_sure", True):
-                line, col = "%s  •  %s: klik hier als dat niet klopt" % (q["lens"], "ondersteboven" if q["flip"] else "rechtop"), THEME["miss"]
+                line, col = "%s  •  %s? (klik)" % (q["lens"], "ondersteboven" if q["flip"] else "rechtop"), THEME["miss"]
             elif it.get("warn"):
                 line, col = "nulpunt past niet bij de tekening", THEME["miss"]
             cv.create_text(x + S(10), y + S(52), text=line, anchor="w", fill=col, font=font, tags=(tag, "regel"))
@@ -15322,6 +15338,7 @@ class LiveWindow(SetupStats):
     # ------------------------------------------------------------- stap 2: plan en live
     def build_compare(self):
         S = self.app.S
+        self.has_live = self.app.live_index() is not None
         if self.app.live_index() is None:
             ttk.Label(self.body, text="Er is nog geen Live show. Koppel eerst je showbestanden in stap 1.", style="Card.TLabel").pack(anchor="w", pady=S(20))
             return
@@ -15614,19 +15631,16 @@ class LiveWindow(SetupStats):
             self.close()
             return
         ok = not app._loading and app._analysis_usable() and not an.grid.coarse and app.drag is None
-        if self.page == 1 and hasattr(self, "inside") and app.live_index() is None:
-            self.show(1)                                   # Live show gewist of Ctrl+Z
-        elif self.page == 1 and app.live_index() is not None:
-            if not hasattr(self, "btn_open") or not self.btn_open.winfo_exists():
-                self.show(1)
+        if self.page == 1 and (app.live_index() is not None) != self.has_live:
+            self.show(1)                                   # Live show gewist of terug met Ctrl+Z; alleen dan opnieuw opbouwen (v0.044.3: knipperde)
+        elif self.page == 1 and self.has_live:
             if ok:
                 app.store_setup()
                 todo = next((k for k in (app.live_index(), self.plan_index()) if not self.ready(k)), None)
                 if todo is not None and (an.complete or not app.var_auto.get()):
                     if self.busy is None:
                         self.tips = {}
-                    wait = 1
-                    self.step(todo)
+                    wait = self.step(todo)
                 elif self.busy is not None:
                     wait = 1
                     self.search_step()
@@ -15696,6 +15710,7 @@ class App:
         self.setups, self.setup = [Setup("Opstelling 1")], 0       # opstellingen, en welke openstaat (v0.041)
         self._setup_win = None
         self._live_win = None                          # venster Live show (v0.044)
+        self._stats_turn = (None, 0.0)                 # welk venster mag nu rekenen (Vergelijken of Live show)
         self._save_win = None                          # eerste keer opslaan: showmap (v0.044.2)
         self.dxf_from = None                           # {"path", "time"}: waar de DXF in de showmap vandaan komt
         self._blind = False                            # formulier Show afronden open: geen cijfers tonen
@@ -20267,8 +20282,8 @@ class App:
         cam = an.cameras[ci]
         z0, _on = self.person_floor(p)
         occ = self._person_occ()
-        # tracking area (lijst, niet hashbaar) doet er voor een persoon niet toe (bug v0.029: crash bij tekenen)
-        key = (p.key(), round(z0, 4), tuple(sorted((k, v) for k, v in cam.to_dict().items() if k != "areas")),
+        # alleen de stand telt; andere gegevens zijn soms een lijst of dict (crash in v0.029 door areas, in v0.044 door live)
+        key = (p.key(), round(z0, 4), tuple(cam.pose()),
                an.res, an.quality,
                None if occ is None else self._pocc[0])
         hit = self._pinfo.get(key)
@@ -22566,9 +22581,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("live show", "automatisch bewaren en startvraag", "opstellingen", "showbestand inlezen", "PDF", "PDF-pakket", "camerapositie zoeken", "ongedaan maken (Ctrl+Z)", "thema licht en donker",
+ZT_CHANGED = ("live show", "personen (meetpoppen)", "lenzen vergelijken en dekking", "automatisch bewaren en startvraag", "opstellingen", "showbestand inlezen", "PDF", "PDF-pakket", "camerapositie zoeken", "ongedaan maken (Ctrl+Z)", "thema licht en donker",
               "help, wizard en melden")
-ZT_ADVICE = ("volledig", "Live show is nieuw en raakt opstellingen, camera's, opslaan en de PDF; de laatste volledige test was bij v0.043")
+ZT_ADVICE = ("gericht", "Live show met personen, stilstaand venster en Vergelijken en Live show tegelijk open; de volledige test van v0.044.2 was goed")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -25980,6 +25995,8 @@ class SelfTest:
             app.cameras[1].x += 8.0
         app.invalidate("analysis", "tree")
         self.settle()
+        app.persons.items = list(app.persons.items) + [Person("Zelftest persoon", app.cameras[0].x, app.cameras[0].y + 8.0, 1.8, 180.0)]
+        app.persons.refresh()                      # met een persoon in het project: v0.044.2 liep daarop vast
         a, b = app.cameras[:2]
         zt = app.analysis.grid.cells if hasattr(app.analysis.grid, "cells") else app.analysis.cells
         mid = [sum(q[k] for q in zt) / len(zt) for k in range(3)]
@@ -26003,6 +26020,17 @@ class SelfTest:
         lw = app._live_win._live
         self.check("Live show…: venster open bij Koppelen, nog niets te maken", lw.page == 0 and lw.btn_make.instate(["disabled"]) and
                    lw.cmb.get() == "Zelftest plan", lw.cmb.get())
+        # zonder Live show van stap 3 naar stap 2: het venster mag zichzelf niet blijven opbouwen (knipperde in v0.044.2)
+        for q in (2, 1):
+            lw.show(q)
+            self.root.update()
+        first, end = lw.body.winfo_children(), time.perf_counter() + 0.9
+        while time.perf_counter() < end:
+            self.root.update()
+            time.sleep(0.01)
+        self.check("Plan en live zonder Live show: venster staat stil", bool(first) and lw.body.winfo_children() == first and lw.page == 1)
+        lw.show(0)
+        self.root.update()
         got = []
         lw.read_files(paths + [junk], done=lambda: got.append(1))
         self.wait(lambda: got, 60)
@@ -26010,6 +26038,8 @@ class SelfTest:
         res = [q["res"] is not None for q in lw.items]
         self.check("showbestanden gelezen, kapot bestand met uitleg", res == [True, True, False] and bool(lw.items[2]["err"]), [q["err"] for q in lw.items])
         texts = [lw.board.itemcget(i, "text") for i in lw.board.find_all() if lw.board.type(i) == "text"]
+        wide = [lw.board.itemcget(i, "text") for q in lw.cards for i in lw.board.find_withtag(q[5]) if lw.board.type(i) == "text" and lw.board.bbox(i)[2] > q[2]]
+        self.check("Koppelen: tekst past in de kaarten", not wide, wide)
         self.check("inlog staat nergens in beeld", not any(q in x for q in FAKE_SECRETS for x in texts))
         self.check("X, Y en Z van plan en live in beeld", len(lw.board.find_withtag("xyz")) == 4, len(lw.board.find_withtag("xyz")))
         if not all(res[:2]):
@@ -26053,6 +26083,31 @@ class SelfTest:
         self.check("Live show is een eigen opstelling met de namen en gebieden van het plan", len(app.setups) == n0 + 2 and app.setup == k and
                    [(c.name, c.areas) for c in cams] == [(a.name, a.areas), (b.name, b.areas)] and app.setups[k].name == "Live show 01-12", app.setups[-1].name)
         self.check("live positie is die uit het showbestand", all(math.dist((c.x, c.y, c.z), (q.x, q.y, q.z)) < 0.02 for c, q in zip(cams, (ca, cb))))
+        # ---- alles tekenen met een Live show open en een persoon in beeld ----
+        crash, hook = [], self.root.report_callback_exception
+        view0, heat0 = app.var_view.get(), app.var_heat.get()
+        self.root.report_callback_exception = lambda t, v, tb: crash.append("%s: %s" % (t.__name__, v))
+        try:
+            for q in VIEW_KEY:
+                app.var_view.set(q)
+                app.on_view_change()
+                self.settle()
+            app.var_view.set(view0)
+            app.on_view_change()
+            for q in HEAT_KEY:
+                app.var_heat.set(q)
+                app.invalidate("heat", "view", "tree")
+                self.settle()
+            person = app.person_info(app.persons.items[-1], 0)
+        except Exception as exc:                   # elke fout telt, het onderdeel gaat door
+            crash.append("%s: %s" % (type(exc).__name__, exc))
+            person = None
+        finally:
+            self.root.report_callback_exception = hook
+            app.var_heat.set(heat0)
+            app.invalidate("heat", "view", "tree")
+        self.settle()
+        self.check("Live show met personen: alle aanzichten en heatmaps zonder fout", not crash and person is not None, crash[:2])
         # ---- op slot ----
         pose = cams[0].pose()
         app.select(0)
@@ -26070,6 +26125,11 @@ class SelfTest:
         self.wait(lambda: lw.ready(app.live_index()) and lw.ready(lw.plan_index()) and lw.sig is not None and "doorgerekend" not in "".join(
             str(q.cget("text")) for q in lw.lines.values()), 120)
         self.root.update()
+        first, end = lw.inside.winfo_children(), time.perf_counter() + 0.9
+        while time.perf_counter() < end:
+            self.root.update()
+            time.sleep(0.01)
+        self.check("Plan en live met Live show: venster staat stil", bool(first) and lw.inside.winfo_children() == first)
         w0, w1 = lw.worse(0, 0), lw.worse(1, 1)
         pa, li = lw.share[lw.plan_index()][1], lw.share[app.live_index()][1]
         want = [q for q in li if q in pa and li[q] <= pa[q] - LIVE_WARN + 1e-9]
@@ -26148,6 +26208,20 @@ class SelfTest:
         lw.close()
         self.settle()
         self.check("venster dicht: cijfers terug", not app._blind and app._live_win is None and app.result["trouble"] == ["rook"], app.heat_mode())
+        # ---- Vergelijken en Live show tegelijk open: allebei komen ze klaar ----
+        keep_m = app.sightline.masks
+        app.sightline.reset()
+        app.invalidate("analysis")
+        app.show_setups()
+        app.show_live()
+        one, two = app._setup_win._compare, app._live_win._live
+        done = self.wait(lambda: all(one.ready(q) for q in range(len(app.setups))) and two.ready(app.live_index()) and two.ready(two.plan_index()), 90)
+        self.check("Vergelijken en Live show tegelijk open: allebei doorgerekend", done, "%s | %s" % (
+            [one.ready(q) for q in range(len(app.setups))], [two.ready(q) for q in (app.live_index(), two.plan_index())]))
+        app.sightline.masks.update(keep_m)
+        one.close()
+        app.close_live()
+        self.settle()
         # ---- opnieuw kalibreren vervangt, na een vraag ----
         app.show_live()
         lw = app._live_win._live
