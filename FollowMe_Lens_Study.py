@@ -62,7 +62,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.045"
+VERSION = "v0.046"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -2874,16 +2874,22 @@ LENS_PACK = ("2.3 mm", "2.8 mm", "4 mm", "6 mm", "8 mm")      # AFR: de lenzen d
 SPLIT_NEAR = 5.0             # %-punt; lenzen die zo dicht bij de meeste bruikbare dekking zitten doen mee voor 'beste'
 
 
-def miss_text(split, hall=False):
-    """'mist 30 %' als deze camera meer dan MISS_MIN van de tracking area niet ziet (niet in beeld of geblokkeerd), anders
-    leeg. hall = een hele zaal zonder tracking area: dan zegt het niets, want geen camera hoort alles te zien."""
+def miss_pct(split, hall=False):
+    """Hoeveel % van de tracking area deze camera niet ziet (niet in beeld of geblokkeerd) als dat meer dan MISS_MIN is, anders 0.
+    hall = een hele zaal zonder tracking area: dan zegt het niets, want geen camera hoort alles te zien."""
     if hall or split[3] + split[4] <= MISS_MIN + 1e-9 or not any(split):
-        return ""
+        return 0
     seen = 0
     for name, _v, t, _c in split_parts(split):
         if name not in (tx("sp_blocked"), tx("sp_out")):
             seen += int(t.split()[0]) if t[0] != "<" else 0
-    return tx("miss", fmt(100 - seen, 0, "%"))
+    return 100 - seen
+
+
+def miss_text(split, hall=False):
+    """'mist 30 %', of leeg als hij (bijna) alles ziet."""
+    v = miss_pct(split, hall)
+    return tx("miss", fmt(v, 0, "%")) if v else ""
 
 
 def cover_short(split, hall=False):
@@ -4603,7 +4609,7 @@ SECTIONS = [("Camera's", "cam"), ("Tracking area", "track"), ("Personen", "perso
 # obstakels en lagen/blokken; "zone", "obst" en "world" zeggen waar daarbinnen de keuze op staat.
 SECTION_PAGE = {"cam": 0, "track": 1, "zone": 1, "obst": 1, "world": 1, "person": 2, "project": 3}
 TAB_PROPS, TAB_VALUES, TAB_MC = 0, 1, 2              # rechts: Eigenschappen | Waarden | Multicam
-SHORTCUTS = [("Ctrl+Shift+O", "DXF"), ("Ctrl+O", "Project"), ("Ctrl+S", "Opslaan"), ("Ctrl+Shift+S", "Opslaan als"), ("Ctrl+P", "PDF"),
+SHORTCUTS = [("Ctrl+Shift+O", "DXF"), ("Ctrl+O", "Project"), ("Ctrl+S", "Opslaan"), ("Ctrl+P", "PDF"),
              ("Ctrl+N", "Camera"), ("Del", "Wissen"), ("F5", "Passend")]
 DRAG_UI_INTERVAL = 0.25   # s; lijst en waarden tijdens slepen hooguit zo vaak bijwerken
 DRAG_START = 4       # px; pas vanaf hier is het slepen, anders een klik
@@ -7036,6 +7042,33 @@ def pdf_parts(d=None):
     """Welke onderdelen in de PDF komen -> {sleutel: bool}; ontbrekend = aan."""
     d = d if isinstance(d, dict) else {}
     return {k: bool(d.get(k, True)) for k in PDF_PART_KEYS}
+
+
+# Controlelijst vóór de PDF (v0.046): attenderen, nooit tegenhouden. Volgorde = volgorde in het venster.
+CHECK_KEYS = ("geen", "mist", "leeg", "hoogte", "opstelling", "revisie")
+CHECK_FIELDS = (("venue", "venue"), ("client", "klant"), ("showdate", "showdatum"))
+CHECK_WORSE = 2              # %-punt; zoveel mag een genegeerde 'mist' groeien voordat hij terugkomt
+
+
+def read_pdf_check(d):
+    """Uit het projectbestand -> {"ignored": {punt: stand}, "last": {"rev", "sig"} of None}."""
+    d = d if isinstance(d, dict) else {}
+    ign, last = d.get("ignored"), d.get("last")
+    ok = isinstance(last, dict) and isinstance(last.get("rev"), int) and isinstance(last.get("sig"), str)
+    return {"ignored": {k: v for k, v in ign.items() if k in CHECK_KEYS} if isinstance(ign, dict) else {},
+            "last": {"rev": last["rev"], "sig": last["sig"]} if ok else None}
+
+
+def check_covered(key, old, now):
+    """Is dit punt genegeerd in de stand van nu? Wordt het erger of anders, dan telt negeren niet meer."""
+    try:
+        if key == "mist":
+            return all(k in old and v <= old[k] + CHECK_WORSE for k, v in now.items())
+        if key in ("geen", "leeg"):
+            return set(now) <= set(old)
+        return old == now
+    except TypeError:                                        # met de hand aangepast bestand
+        return False
 
 
 def pdf_file_name(show, revision, setup=""):
@@ -10178,7 +10211,7 @@ def setup_changed(a, b, now=0):
 def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, obstacles=(),
                     obst_layers=(), obst_blocks=(), multicam=False, floor_layers=(), floor_blocks=(), zones=(),
                     context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=(), quality=None, fm_origin=None,
-                    area_parts=(), names=None, auto=True, screens="naast", setups=(), setup=0, result=None, dxf_from=None):
+                    area_parts=(), names=None, auto=True, screens="naast", setups=(), setup=0, result=None, dxf_from=None, pdf_check=None):
     return {
         "app": APP_NAME,
         "version": VERSION,
@@ -10212,13 +10245,15 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "setups": [{"name": s.name, "active": True, **s.live_dict()} if k == setup else s.to_dict() for k, s in enumerate(setups)],     # v0.041
         **({"dxf_from": dxf_from} if dxf_from else {}),            # v0.044.2: bron van de kopie in de map DXF
         **({"result": result} if result else {}),                  # v0.044: antwoorden van Show afronden
+        **({"pdf_check": pdf_check} if pdf_check and any(pdf_check.values()) else {}),       # v0.046: genegeerde punten en de laatste PDF
     }
 
 
 KNOWN_KEYS = frozenset("""app version project dxf unit target_height resolution heatmap multicam cameras obstacles obstacle_layers obstacle_blocks floor_layers
 floor_blocks zones parts auto_floor names context floor_max zones_pdf persons info pdf_parts hidden quality fm_origin monitors setups dxf_from result
 name lens x y z pan tilt roll color mc flip areas mon live id active against w d h rot level pts hz cx cy off who island old angle area rim origin newest
-venue client showdate revision note howto heat setup fm operator path time""".split())
+venue client showdate revision note howto heat setup fm operator path time
+pdf_check ignored last sig rev""".split())
 
 
 def carry_unknown(old, new):
@@ -10231,7 +10266,7 @@ def carry_unknown(old, new):
         if k not in new:
             if k not in KNOWN_KEYS:
                 out[k] = v
-        elif k in ("names", "result", "live", "dxf_from"):
+        elif k in ("names", "result", "live", "dxf_from", "pdf_check"):
             continue
         elif isinstance(v, dict):
             out[k] = carry_unknown(v, new[k])
@@ -10303,6 +10338,7 @@ def project_from_dict(data):
         "screens": screens,
         "dxf_from": src if isinstance(src, dict) and isinstance(src.get("path"), str) and isinstance(src.get("time"), (int, float)) else None,
         "result": data.get("result") if isinstance(data.get("result"), dict) else None,      # v0.044
+        "pdf_check": read_pdf_check(data.get("pdf_check")),  # v0.046; oud bestand: niets genegeerd, nog geen PDF
     }
 
 
@@ -10923,6 +10959,7 @@ class ShapeSet:
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
+        self.app.watch_names(self.tree)
         self.tree.bind("<Delete>", lambda e: self.delete())
         self.btn_add = ttk.Button(bar, text=self.ADD_TEXT, style="Accent.TButton", command=self.add)
         self.btn_add.grid(row=0, column=0, sticky="ew")
@@ -11354,7 +11391,7 @@ class AreaInfo(ttk.Frame):
             self.rows.append((a, b))
         for k, (a, b) in enumerate(self.rows):
             if k < len(rows):
-                a.configure(text=pdf_fit(rows[k][0], 9, 170))
+                self.app.cut_label(a, rows[k][0], 170)
                 b.configure(text=rows[k][1], style="Miss.TLabel" if rows[k][2] else "Card.TLabel")
                 a.grid()
                 b.grid()
@@ -11378,6 +11415,7 @@ class TrackPanel:
         self.rows = []
         self._edit = None
         self._job = None
+        self._tipped = False                # staat er een afgekapte naam in de lijst
         S = app.S
         fr = self.frame = ttk.Frame(parent, style="Inner.TFrame")
         self.cv = app._themed(tk.Canvas(fr, highlightthickness=0, width=10, height=S(120), takefocus=1), background="card")
@@ -11430,6 +11468,9 @@ class TrackPanel:
         if self._edit is not None:
             return
         cv.delete("all")
+        if self._tipped:                                    # de regel onder de muis is weg: dan ook zijn tekstje
+            app._widget_tip_hide()
+            self._tipped = False
         self.rows = []
         w = cv.winfo_width()
         if w < 60:
@@ -11475,7 +11516,10 @@ class TrackPanel:
                 text = name
                 while meas.measure(text) > room and len(text) > 3:
                     text = text[:-2].rstrip("…") + "…"
-                cv.create_text(S(26), mid, text=text, anchor="w", fill=COL_MUTED if kind == "hid" else COL_TEXT, font=f, tags="naam")
+                item = cv.create_text(S(26), mid, text=text, anchor="w", fill=COL_MUTED if kind == "hid" else COL_TEXT, font=f, tags="naam")
+                if text != name:
+                    app.cut_item(cv, item, name)
+                    self._tipped = True
                 self.rows.append({"kind": kind, "what": what, "name": name, "y0": y, "y1": y + S(self.ROW), "chips": boxes,
                                   "on": chips})
                 y += S(self.ROW)
@@ -12160,6 +12204,8 @@ def hist_label(before, after):
         return "Wijziging", None, None
     if a.get("result") != b.get("result") and {k: v for k, v in a.items() if k != "result"} == {k: v for k, v in b.items() if k != "result"}:
         return "Show afronden", "result", None
+    if a.get("ignored") != b.get("ignored") and {k: v for k, v in a.items() if k != "ignored"} == {k: v for k, v in b.items() if k != "ignored"}:
+        return "Punt negeren", None, None
     sa, sb = a.get("setups", []), b.get("setups", [])
     if len(sa) != len(sb):
         k = next((i for i in range(min(len(sa), len(sb))) if sa[i] != sb[i]), min(len(sa), len(sb)))
@@ -12870,11 +12916,18 @@ Verhoog de **revisie** als je een nieuwe versie naar de klant stuurt. Dan weet i
 Je eigen naam stel je één keer in bij **Instellingen**.
 """),
     HelpTopic("pdf", 6, "PDF maken", "Hoe maak ik de PDF voor de klant?",
-              "pdf exporteren export klant rapport afdrukken printen document onderdelen pagina's follow-me-instellingen", "pdf",
+              "pdf exporteren export klant rapport afdrukken printen document onderdelen pagina's follow-me-instellingen nakijken controle controlelijst negeren vergeten revisie ophogen", "pdf",
               ("gegevens", "followme", "persoon"), None, """
 1. Klik bovenin op **PDF exporteren**, of druk op **Ctrl+P**.
 2. Vink aan wat erin moet. Voorblad en overzicht zitten er altijd in.
 3. Kies waar hij moet komen.
+
+# Nog even nakijken
+Bovenin zie je soms punten die je misschien vergeten bent. Exporteren kan altijd, ook als er iets staat.
+
+- **Toon**, of klikken op de tekst, brengt je naar de goede plek.
+- **Negeren** als het zo hoort. Het project onthoudt dat. Verandert er iets aan dat punt, dan komt het terug.
+- **Ophogen naar v2** krijg je als je na je vorige PDF iets veranderd hebt en de revisie nog hetzelfde is.
 
 # Welke onderdelen?
 - **Hoe lees je dit**: uitleg voor wie de kleuren niet kent.
@@ -13933,7 +13986,7 @@ class LensCompare:
         head.pack(fill="x")
         ttk.Label(head, text="Lenzen vergelijken", style="Head.TLabel").pack(side="left")
         where = app.ta_text(self.cam)
-        ttk.Label(head, text=pdf_fit("%s  •  %s" % (self.cam.name, where), 9, 150), style="Muted.TLabel").pack(side="right")
+        app.cut_label(ttk.Label(head, style="Muted.TLabel"), "%s  •  %s" % (self.cam.name, where), 150).pack(side="right")
         ttk.Label(inner, text="De camera blijft hangen en kijken zoals nu. Klik een lens aan om hem te bekijken.",
                   style="Muted.TLabel", wraplength=S(self.W), justify="left").pack(anchor="w", pady=(S(2), S(8)))
         self.chk_afr = afr_check(app, inner, self.draw)
@@ -14217,7 +14270,7 @@ class HangWindow:
         head = ttk.Frame(inner, style="Inner.TFrame")
         head.pack(fill="x")
         ttk.Label(head, text="Camerapositie zoeken", style="Head.TLabel").pack(side="left")
-        ttk.Label(head, text=pdf_fit(self.cam.name, 9, 150), style="Muted.TLabel").pack(side="right")
+        app.cut_label(ttk.Label(head, style="Muted.TLabel"), self.cam.name, 150).pack(side="right")
         af = ttk.Frame(inner, style="Inner.TFrame")
         af.pack(fill="x", pady=(S(8), 0))
         ttk.Label(af, text="Tracking area", style="Card.TLabel").pack(side="left")
@@ -14944,6 +14997,7 @@ class SetupPanel:
         self.tree.bind("<Configure>", lambda e: self.refresh() if app.setup_panel is self else None)
         self.tree.bind("<<TreeviewSelect>>", self._pick)
         self.tree.bind("<Double-Button-1>", lambda e: (self.rename(), "break")[1])
+        app.watch_names(self.tree)
         self.tree.bind("<F2>", lambda e: self.rename())
         self.tree.bind("<Delete>", lambda e: self.delete())
         top = ttk.Frame(fr, style="Inner.TFrame")
@@ -15187,7 +15241,7 @@ class SetupCompare(SetupStats):
             ttk.Label(t, text=lab, style="Muted.TLabel").grid(row=r, column=0, sticky="w", padx=(0, S(10)), pady=1)
         ttk.Label(t, text=tx("mc_use"), style="Head.TLabel").grid(row=5, column=0, sticky="w", pady=(S(10), S(2)))
         for r, n in enumerate(names, start=6):
-            ttk.Label(t, text=pdf_fit(n, 9, 150), style="Muted.TLabel").grid(row=r, column=0, sticky="w", padx=(0, S(10)), pady=1)
+            app.cut_label(ttk.Label(t, style="Muted.TLabel"), n, 150).grid(row=r, column=0, sticky="w", padx=(0, S(10)), pady=1)
         c, self.heads = 1, []
         for k, s in enumerate(app.setups):
             n = max(1, len(s.cameras))
@@ -15764,14 +15818,19 @@ class LiveWindow(SetupStats):
         cv.create_text(x1, S(8), text="Live, uit het showbestand", anchor="w", fill=COL_MUTED, font=(FONT_FAMILY, 9, "bold"))
         y = S(22)
         font, bold = (FONT_FAMILY, 9), (FONT_FAMILY, 10, "bold")
-        cut = lambda t, room, f: fit_end(self.app.root, t, S(room), f)
+
+        def put(x, y, full, room, f, **kw):                    # naam op de kaart; past hij niet, dan de hele naam bij de muis
+            text = fit_end(self.app.root, full, S(room), f)
+            item = cv.create_text(x, y, text=text, anchor="w", font=f, **kw)
+            if text != full:
+                self.app.cut_item(cv, item, full)
         for c, it in rows:
             cv.create_rectangle(1, y, card, y + h - S(8), outline=THEME["border"], fill=THEME["card2"], tags="plan")
             cv.create_rectangle(1, y, S(5), y + h - S(8), outline="", fill=c.color)
-            cv.create_text(S(14), y + S(14), text=cut(c.name, 170, bold), anchor="w", fill=COL_TEXT, font=bold, tags="naam")
+            put(S(14), y + S(14), c.name, 170, bold, fill=COL_TEXT, tags="naam")
             cv.create_text(card - S(8), y + S(14), text=c.lens, anchor="e", fill=COL_TEXT, font=font)
             cv.create_text(S(14), y + S(33), text=self.xyz(c.x, c.y, c.z), anchor="w", fill=COL_TEXT, font=font, tags="xyz")
-            cv.create_text(S(14), y + S(52), text=cut(self.app.ta_text(c), 190, font), anchor="w", fill=COL_MUTED, font=font)
+            put(S(14), y + S(52), self.app.ta_text(c), 190, font, fill=COL_MUTED)
             self.spots.append((y, y + h, c.id))
             mid = (card + x1) / 2.0
             if it is not None:
@@ -15820,8 +15879,11 @@ class LiveWindow(SetupStats):
         b = ttk.Button(cv, text="✕", style="Compact.TButton", width=2, command=lambda: self.drop_item(it))
         cv.create_window(x + w - S(4), y + S(4), window=b, anchor="ne", tags=(tag, "weg"))
         it["btn_drop"], it["btn_turn"] = b, None
-        cv.create_text(x + S(10), y + S(14), text=fit_end(self.app.root, os.path.splitext(it["file"])[0], w - S(20) - it["btn_drop"].winfo_reqwidth(), (FONT_FAMILY, 9, "bold")),
-                       anchor="w", fill=COL_TEXT, font=(FONT_FAMILY, 9, "bold"), tags=(tag, "bestand"))
+        full = os.path.splitext(it["file"])[0]
+        text = fit_end(self.app.root, full, w - S(20) - it["btn_drop"].winfo_reqwidth(), (FONT_FAMILY, 9, "bold"))
+        item = cv.create_text(x + S(10), y + S(14), text=text, anchor="w", fill=COL_TEXT, font=(FONT_FAMILY, 9, "bold"), tags=(tag, "bestand"))
+        if text != full:
+            self.app.cut_item(cv, item, full)
         if it["res"] is None:
             cv.create_text(x + S(10), y + S(24), text=it["err"], anchor="nw", width=w - S(20), fill=THEME["miss"], font=(FONT_FAMILY, 8), tags=(tag, "fout"))
         else:
@@ -16031,7 +16093,7 @@ class LiveWindow(SetupStats):
                              "" if was is None else "gelijk" if round(now) == round(was) else "%+d punt" % (round(now) - round(was))))
             for r, (lab, *vals) in enumerate(rows, start=1):
                 red = lab.endswith(", bruikbaar") and lab[:-11] in bad
-                ttk.Label(box, text=pdf_fit(lab, 9, 150), style="Muted.TLabel").grid(row=r, column=0, sticky="w", pady=1)
+                app.cut_label(ttk.Label(box, style="Muted.TLabel"), lab, 150).grid(row=r, column=0, sticky="w", pady=1)
                 for q, v in enumerate(vals, start=1):
                     ttk.Label(box, text=v, style="Warn.TLabel" if red and q > 1 else "Small.TLabel").grid(row=r, column=q, sticky="w", pady=1)
             ready = self.ready(kl) and self.ready(kp)
@@ -16161,7 +16223,7 @@ class LiveWindow(SetupStats):
             got, r = {}, 1
             for n in app.follows(c):
                 v = got[n] = tk.StringVar(master=self.win, value=was.get("areas", {}).get(n, ""))
-                ttk.Label(box, text=pdf_fit("Volgen op %s" % n, 9, 190), style="Card.TLabel").grid(row=r, column=0, sticky="w", padx=(0, S(12)))
+                app.cut_label(ttk.Label(box, style="Card.TLabel"), "Volgen op %s" % n, 190).grid(row=r, column=0, sticky="w", padx=(0, S(12)))
                 for q, t in enumerate(VERDICTS, start=1):
                     ttk.Radiobutton(box, text=t, value=t, variable=v, style="Card.TRadiobutton").grid(row=r, column=q, sticky="w", padx=(0, S(10)))
                 r += 1
@@ -16361,6 +16423,87 @@ def _finish_zip(part, d, answers, names, dxf):
             z.write(dxf, os.path.basename(dxf))
 
 
+class PdfCheck:
+    """De controlelijst bovenin 'PDF exporteren' (v0.046). Kijkt elke seconde opnieuw, want het hoofdvenster blijft gewoon werken.
+    Niets aan de hand = niets te zien. rows = wat er nu staat: {punt: (tekst, knoppen)}, voor de zelftest."""
+
+    def __init__(self, app, win, parent):
+        self.app, self.win, self.parent = app, win, parent
+        self.frame, self.rows, self._shown = None, {}, None
+        self.after = parent.winfo_children()[-1]             # de lijst komt onder de samenvatting
+
+    def busy(self):
+        an = self.app.analysis
+        return self.app._loading or not self.app._analysis_usable() or not an.complete
+
+    def tick(self):
+        self.refresh()
+        later(self.win, 1000, self.tick)
+
+    def refresh(self):
+        app = self.app
+        if app.stage is None or app._loading:
+            return
+        points = app.pdf_points()
+        busy = self.busy()
+        hid = [q for q in points if q[0] in app.pdf_ignored and check_covered(q[0], app.pdf_ignored[q[0]], q[2])]
+        show = [q for q in points if q not in hid]
+        now = ([(q[0], q[1]) for q in show], len(hid), busy, app.revision())
+        if now == self._shown:
+            return
+        self._shown = now
+        self.draw(show, hid, busy)
+
+    def draw(self, show, hid, busy):
+        app, S = self.app, self.app.S
+        info = app.project_info()
+        self.win._lbl_sum.configure(text="%s  •  %s" % (app.var_project.get().strip() or tx("pdf_doc"), pdf_head_line(info)))
+        if self.frame is not None:
+            self.frame.destroy()
+        self.frame, self.rows = None, {}
+        if not show and not hid:
+            return
+        fr = self.frame = ttk.Frame(self.parent, style="Inner.TFrame")
+        fr.pack(fill="x", pady=(0, S(10)), after=self.after)
+        fr.columnconfigure(0, weight=1)
+        if show:
+            ttk.Label(fr, text="Nog even nakijken", style="Head.TLabel").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, S(2)))
+        for k, (key, text, state, run, ws) in enumerate(show, start=1):
+            lab = ttk.Label(fr, text=text, style="Card.TLabel", wraplength=S(300), justify="left", cursor="hand2")
+            lab.grid(row=k, column=0, sticky="w", pady=S(3))
+            go = lambda _e=None, a=run, b=ws: self.go(a, b)
+            lab.bind("<Button-1>", go)
+            if key == "revisie":
+                new = max(info["revision"], app.pdf_last["rev"]) + 1
+                b1 = ttk.Button(fr, text="Ophogen naar v%d" % new, style="Soft.TButton", width=0, command=lambda n=new: self.raise_rev(n))
+            else:
+                b1 = ttk.Button(fr, text="Toon", style="Soft.TButton", width=0, command=go)
+            b2 = ttk.Button(fr, text="Negeren", style="Soft.TButton", width=0, command=lambda a=key, b=state: (app.pdf_ignore(a, b), self.refresh()))
+            b1.grid(row=k, column=1, sticky="e", padx=(S(10), S(6)), pady=S(3))
+            b2.grid(row=k, column=2, sticky="e", pady=S(3))
+            self.rows[key] = (text, b1, b2, lab)
+        r = len(show) + 1
+        if busy and show:
+            ttk.Label(fr, text="Het zicht wordt nog berekend. De cijfers kunnen nog iets veranderen." if app.var_auto.get() else
+                      "Obstakels tellen nog niet mee. Bij het exporteren rekent het programma ze uit.", style="Muted.TLabel", wraplength=S(480),
+                      justify="left").grid(row=r, column=0, columnspan=3, sticky="w", pady=(S(4), 0))
+        self.btn_back = None
+        if hid:
+            self.btn_back = ttk.Button(fr, text="%d genegeerd – toon" % len(hid), style="Compact.TButton", width=0,
+                                       command=lambda: (app.pdf_unignore(), self.refresh()))
+            self.btn_back.grid(row=r + 1, column=0, columnspan=3, sticky="w", pady=(S(4), 0))
+
+    def go(self, run, widgets):
+        """Venster dicht en naar de goede plek."""
+        self.win.destroy()
+        self.app.light_up(run, widgets)
+
+    def raise_rev(self, n):
+        self.app.var_rev.set(str(n))
+        self.app._hist_soon(force=True)
+        self.refresh()
+
+
 class App:
     def __init__(self, root, check_updates=True):
         self.root = root
@@ -16388,6 +16531,7 @@ class App:
         self._save_win = None                          # eerste keer opslaan: shownaam vragen
         self._fm_win = self._show_win = None           # Uit Follow-Me, Camera's uit showbestand
         self._twin_win = None                          # zelfde naam, andere inhoud (v0.045)
+        self.pdf_ignored, self.pdf_last = {}, None     # controlelijst vóór de PDF (v0.046): genegeerd; revisie en stand van de laatste PDF
         self.dxf_from = None                           # {"path", "time"}: waar de kopie in de map DXF vandaan komt
         self._blind = False                            # formulier Show afronden open: geen cijfers tonen
         self.result = None                             # antwoorden van Show afronden, horen bij het project
@@ -17102,6 +17246,48 @@ class App:
                                                                           widget.winfo_height()) + 4))
         self._tip = tip
 
+    # ---- hele naam bij de muis, alleen als hij niet past (v0.046) ----
+    def cut_label(self, label, text, width):
+        """Tekst in een label, zo nodig afgekapt; dan staat de hele tekst in de tooltip. width in punten, letter 9. -> label"""
+        short = pdf_fit(text, 9, width)
+        label.configure(text=short)
+        if not hasattr(label, "_tip_text"):
+            label.bind("<Enter>", lambda e: self._widget_tip(label, True), add="+")
+            label.bind("<Leave>", lambda e: self._widget_tip(label, False), add="+")
+        label._tip_text = text if short != text else ""
+        return label
+
+    def cut_item(self, cv, item, full):
+        """Tekst op een canvas die is afgekapt: hele tekst bij de muis."""
+        cv.tag_bind(item, "<Enter>", lambda e: self._canvas_tip(e, full), add="+")
+        cv.tag_bind(item, "<Leave>", lambda e: self._widget_tip_hide(), add="+")
+
+    def cut_name(self, tree, iid):
+        """Hele naam van een regel als die niet in de eerste kolom past, anders leeg."""
+        box = tree.bbox(iid, "#0")
+        if not box:
+            return ""
+        text = str(tree.item(iid, "text"))
+        style = ttk.Style(tree)
+        font = next((f for f in (tree.tag_configure(t, "font") for t in tree.item(iid, "tags")) if f), "") or \
+            style.lookup(str(tree.cget("style")) or "Treeview", "font") or style.lookup("Treeview", "font") or (FONT_FAMILY, 10)
+        return text.strip() if tkfont.Font(root=tree, font=font).measure(text) + int(round(20 * self.ui)) > box[2] else ""
+
+    def watch_names(self, tree):
+        """Lijst met namen: de hele naam als tooltip zodra hij niet past."""
+        tree._tip_row = None
+
+        def move(ev):
+            iid = tree.identify_row(ev.y) if ev is not None and tree.identify_column(ev.x) == "#0" else ""
+            if iid == tree._tip_row:
+                return
+            tree._tip_row = iid
+            tree._tip_text = self.cut_name(tree, iid) if iid else ""
+            self._widget_tip(tree, bool(tree._tip_text), tree.bbox(iid, "#0") if tree._tip_text else None)
+        tree.bind("<Motion>", move, add="+")
+        tree.bind("<Leave>", lambda e: move(None), add="+")
+        tree._tip_move = move
+
     def _legend_tip(self, show):
         """Tooltip bij de legenda met de persoonslengte per kleur."""
         if self._tip is not None:
@@ -17591,7 +17777,10 @@ class App:
 
     def guide_to(self, key):
         """Het juiste onderdeel openen en laten oplichten; het Help-venster gaat aan de kant als het ervoor staat."""
-        run, widgets = self.help_targets()[key]
+        return self.light_up(*self.help_targets()[key])
+
+    def light_up(self, run, widgets):
+        """run() opent de goede plek, widgets() zegt wat daar oplicht."""
         run()
         self.root.update_idletasks()
         if not any(w.winfo_exists() and w.winfo_ismapped() for w in widgets()):
@@ -18018,7 +18207,7 @@ class App:
         for name, show, res, err in rows:
             fr = ttk.Frame(inner, style="Inner.TFrame")
             fr.pack(fill="x", pady=(S(8), 0))
-            ttk.Label(fr, text=pdf_fit(name, 9, 330), style="Value.TLabel").pack(anchor="w")
+            self.cut_label(ttk.Label(fr, style="Value.TLabel"), name, 330).pack(anchor="w")
             if res is None:
                 ttk.Label(fr, text=err, style="Warn.TLabel", wraplength=S(480), justify="left").pack(anchor="w")
                 continue
@@ -18260,7 +18449,7 @@ class App:
         if self.track is None:
             return
         c = self.cameras[self.sel] if self.sel is not None and self.sel < len(self.cameras) else None
-        self.lbl_cam_ta.configure(text="" if c is None else pdf_fit(self.ta_text(c), 9, 270))
+        self.cut_label(self.lbl_cam_ta, "" if c is None else self.ta_text(c), 270)
         self.track.refresh()
         lsig = (self.heat_mode(), self._ta_in_view(), self._miss_in_view(), THEME_KEY[0])
         if getattr(self, "_legend_sig", None) != lsig:
@@ -18825,13 +19014,14 @@ class App:
         self.set_screens()
         self.set_own_quality(None)                       # nieuw project begint altijd op de ijking (v0.033)
         self.set_project_info(None)                      # nieuw project: revisie 1, rest leeg, alle onderdelen aan
+        self.pdf_ignored, self.pdf_last = {}, None
         self.project_path = ""
         self.load_dxf(path, None, None)
 
     KEEP = ("cameras", "sel", "obstacles", "osel", "zones", "zsel", "floor_layers", "floor_blocks", "obst_layers", "obst_blocks", "hidden", "floor_max",
             "floor_auto", "parts", "_lost", "_parts_next", "names", "_convert", "_cad_names", "_new_dxf", "_ta_known", "world_pending", "setups", "setup",
             "result", "dxf_from", "project_path", "_unsaved_next", "_hist_reset_next", "_first_cam", "mc_screens", "own_quality", "pdf_parts", "analysis",
-            "_newer", "_pick_new")
+            "_newer", "_pick_new", "pdf_ignored", "pdf_last")
 
     def _keep_project(self):
         """Het hele project onthouden vóór er een ander voor in de plaats komt; zie _project_back."""
@@ -19073,7 +19263,8 @@ class App:
                                self.floor_layers, self.floor_blocks, self.zones, self.var_context.get(),
                                self.floor_max, self.var_zones_pdf.get(), self.persons.items,
                                self.project_info(), self.pdf_parts, self.hidden, self.own_quality,
-                               FM_ORIGIN[0], self.parts, self.names, self.floor_auto, self.mc_screens, self.setups, self.setup, self.show_result(), self.dxf_from)
+                               FM_ORIGIN[0], self.parts, self.names, self.floor_auto, self.mc_screens, self.setups, self.setup, self.show_result(), self.dxf_from,
+                               {"ignored": self.pdf_ignored, "last": self.pdf_last})
         if self._newer is None:
             return data
         return dict(carry_unknown(self._newer, data), newest=self._newer.get("newest") or self._newer["version"])
@@ -19353,6 +19544,7 @@ class App:
         self.var_project.set(proj["project"])
         self.remember_project()
         self.set_project_info(proj["info"], proj["pdf_parts"])
+        self.pdf_ignored, self.pdf_last = proj["pdf_check"]["ignored"], proj["pdf_check"]["last"]
         self.set_own_quality(proj["quality"])
         self.set_screens(proj["screens"])
         FM_ORIGIN[0] = proj["fm_origin"]
@@ -19547,7 +19739,11 @@ class App:
             col, iid = self.tree.identify_column(ev.x), self.tree.identify_row(ev.y)
             cid = "#0" if col == "#0" else (self.tree.column(col, "id") if col else "")
             if iid and cid in ("#0", "cov"):
-                text = "" if iid.endswith("a") else self.angle_tip_text(int(iid)) if cid == "#0" else self.cover_tip_text(int(iid))
+                area = iid.endswith("a")
+                if cid == "#0":                                      # eerst de hele naam als die niet past, dan de inkijkhoek
+                    text = "\n".join(q for q in (self.cut_name(self.tree, iid), "" if area else self.angle_tip_text(int(iid))) if q)
+                else:
+                    text = "" if area else self.cover_tip_text(int(iid))
                 hit = (iid, cid) if text else None
         if hit == self._tree_tip_row:
             return
@@ -21606,7 +21802,7 @@ class App:
             self._val_area_rows.append((kl, vl))
         for r, (kl, vl) in enumerate(self._val_area_rows):
             if r < len(areas):
-                kl.configure(text=pdf_fit(areas[r][0], 9, 150))
+                self.cut_label(kl, areas[r][0], 150)
                 vl.configure(text=fmt(areas[r][1], 1, "%"))
                 kl.grid()
                 vl.grid()
@@ -21755,7 +21951,7 @@ class App:
                                                                              padx=(8, 0))
         ttk.Label(fr, text=tx("mc_use"), style="Head.TLabel").grid(row=len(rows) + 1, column=0, sticky="w", pady=(12, 2))
         for r, (lab, vals) in list(enumerate(rows, start=1)) + list(enumerate(use, start=len(rows) + 2)):
-            ttk.Label(fr, text=pdf_fit(lab, 9, 150), style="Muted.TLabel").grid(row=r, column=0, sticky="w")
+            self.cut_label(ttk.Label(fr, style="Muted.TLabel"), lab, 150).grid(row=r, column=0, sticky="w")
             for k, v in enumerate(vals):
                 ttk.Label(fr, text=v, style="Small.TLabel").grid(row=r, column=k + 1, sticky="w", padx=(8, 0))
         self.mc_panel.wheel()
@@ -22605,6 +22801,7 @@ class App:
         win._btn_project = ttk.Button(row, text="Project", style="Compact.TButton", width=0,
                                       command=lambda: (win.destroy(), self.show_section("project")))
         win._btn_project.pack(side="right", padx=(8, 0))
+        win._check = PdfCheck(self, win, inner)
         ttk.Label(inner, text="Altijd: voorblad en overzicht. Verder:", style="Muted.TLabel").pack(anchor="w")
         win._vars = {}
         win._chks = {}
@@ -22632,12 +22829,80 @@ class App:
             win.destroy()
             self.run_export_pdf()
 
+        win._check.tick()
         win._btn_go = ttk.Button(bf, text="Exporteren…", style="Accent.TButton", command=go)
         win._btn_go.pack(side="right")
         ttk.Button(bf, text="Annuleren", style="Soft.TButton", command=win.destroy).pack(side="right", padx=(0, 8))
         win.bind("<Escape>", lambda e: win.destroy())
         win.bind("<Return>", lambda e: go())
         win._go = go
+
+    # ---- controlelijst vóór de PDF (v0.046) ----
+    def pdf_state(self):
+        """Vingerafdruk van alles wat in de PDF terechtkomt, zonder revisie, vinkjes en Live show."""
+        d = json.loads(self.hist_state())
+        for k in ("result", "ignored", "pdf_parts", "zones_pdf"):
+            d.pop(k, None)
+        d["info"].pop("revision", None)
+        d["setups"] = [q for q in d["setups"] if not q.get("live")]
+        return hashlib.sha256(json.dumps(d, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+    def pdf_points(self):
+        """Wat is er nog na te kijken? -> [(punt, tekst, stand, openen, wat oplicht)] in vaste volgorde, ook wat genegeerd is."""
+        out, cams = [], self.cameras
+        to = self.help_targets()
+
+        def cam_first(i, key):
+            run, ws = to[key]
+            return (lambda: (self.show_section("cam"), self.select(i) if i < len(self.cameras) else None, run())), ws      # net gewist: alleen openen
+        none = [i for i, c in enumerate(cams) if not self.follows(c)]
+        if none:
+            out.append(("geen", "Geen gebied om te volgen: %s" % and_list([cams[i].name for i in none]), sorted(cams[i].id for i in none), *cam_first(none[0], "ta")))
+        an = self.analysis
+        if self._analysis_usable() and len(an.stats) == len(cams):
+            miss = {i: miss_pct(st["split"], st["hall"]) for i, st in enumerate(an.stats) if i not in none}
+            miss = {i: v for i, v in miss.items() if v}
+            if miss:
+                out.append(("mist", "Mist een deel van de tracking area: %s" % ", ".join("%s (%s)" % (cams[i].name, fmt(v, 0, "%")) for i, v in miss.items()),
+                            {cams[i].id: v for i, v in miss.items()}, *cam_first(max(miss, key=miss.get), "waarden")))
+        info = self.project_info()
+        empty = [(k, lab) for k, lab in CHECK_FIELDS if not info[k]]
+        if empty:
+            ents = {"venue": self.ent_venue, "client": self.ent_client, "showdate": self.ent_showdate}
+            out.append(("leeg", "Nog niet ingevuld: %s" % and_list([lab for _k, lab in empty]), sorted(k for k, _l in empty), to["gegevens"][0],
+                        lambda: [ents[k] for k, _l in empty]))
+        t = self.target_h()
+        if abs(t - DEFAULT_TARGET) > 0.005:
+            out.append(("hoogte", "De doelhoogte is %s in plaats van %s" % (fmt(t, 2, "m"), fmt(DEFAULT_TARGET, 2, "m")), round(t, 2), *to["doelhoogte"]))
+        plans, live = plan_count(self.setups), self.is_live()
+        if plans > 1 or live:
+            text = "De Live show staat open. Die komt nu in deze PDF, niet je plan" if live else \
+                "Er zijn %d opstellingen. In de PDF komt alleen '%s'" % (plans, self.setups[self.setup].name)
+            out.append(("opstelling", text, [plans, self.setup], to["opstellingen"][0], lambda: [self.setup_panel.tree]))
+        rev = info["revision"]
+        if self.pdf_last is not None and rev <= self.pdf_last["rev"] and self.pdf_last["sig"] != self.pdf_state():
+            out.append(("revisie", "Je hebt al een PDF van revisie %d gemaakt en daarna iets veranderd" % self.pdf_last["rev"], self.pdf_last["rev"],
+                        to["gegevens"][0], lambda: [self.ent_rev]))
+        return out
+
+    def pdf_ignore(self, key, state):
+        self.pdf_ignored = dict(self.pdf_ignored, **{key: state})
+        self._hist_soon(force=True)
+
+    def pdf_unignore(self):
+        self.pdf_ignored = {}
+        self._hist_soon(force=True)
+
+    def pdf_done(self, rev):
+        """PDF gemaakt: revisie en stand onthouden. Was het project al opgeslagen, dan gaat dat meteen stil mee in het bestand; anders
+        zou je na elke PDF weer de vraag krijgen of je wilt opslaan."""
+        self._hist_check(force=True)
+        self.pdf_last = {"rev": rev, "sig": self.pdf_state()}
+        if self.project_path and not self.history.dirty and self._newer is None:
+            try:
+                write_json(self.project_path, self.project_data())
+            except OSError:
+                pass                                   # niet erg genoeg voor een melding: bij de volgende keer opslaan gaat het mee
 
     def run_export_pdf(self):
         """Bestandsnaam vragen en het PDF-pakket maken (met de onderdelen uit self.pdf_parts)."""
@@ -22676,6 +22941,7 @@ class App:
                                  % exc)
             return
         self.root.configure(cursor="")
+        self.pdf_done(info["revision"])
         self.status("PDF opgeslagen: %s" % path)
         self._pdf_made += 1
         if sys.platform.startswith("win"):
@@ -22964,7 +23230,7 @@ class App:
              "zones": [z.to_dict() for z in self.zones], "persons": [p.to_dict() for p in self.persons.items],
              "layout": [lay.heat_layers, lay.heat_blocks, lay.obst_layers, lay.obst_blocks,
                         [list(h) for h in lay.hidden], lay.floor_max, lay.auto],
-             "parts": [p.to_dict() for p in parts], "names": self.names, "result": self.show_result()}
+             "parts": [p.to_dict() for p in parts], "names": self.names, "result": self.show_result(), "ignored": self.pdf_ignored}
         return json.dumps(d, sort_keys=True, ensure_ascii=False, default=str)
 
     def _hist_soon(self, force=False):
@@ -23101,6 +23367,7 @@ class App:
             self.setup = setup_changed(json.loads(before)["setups"], d["setups"], self.setup)     # eerst naar de opstelling die verandert
             self.setups = [Setup.from_dict(s) for s in d["setups"]]
             self.result = d.get("result")
+            self.pdf_ignored = d.get("ignored", {})
             now = self.setups[self.setup]
             self.var_project.set(d["project"])
             self.set_project_info(d["info"], d["pdf_parts"])
@@ -23621,9 +23888,10 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("live show", "live show: lastige momenten", "werk nooit kwijt", "PDF", "PDF-pakket", "PDF: lastige gevallen", "automatisch bewaren en startvraag",
-              "help, wizard en melden", "showbestand inlezen", "ongedaan maken (Ctrl+Z)", "vensters")
-ZT_ADVICE = ("gericht", "vaste mappen en Opslaan als: raakt opslaan, openen, Live show, PDF, Instellingen en Help, niet het rekenwerk")
+ZT_CHANGED = ("controlelijst vóór de PDF", "hele naam bij de muis", "PDF", "PDF-pakket", "PDF: lastige gevallen", "projectgegevens", "werk nooit kwijt",
+              "ongedaan maken (Ctrl+Z)", "live show", "live show: lastige momenten", "opstellingen", "lenzen vergelijken en dekking", "multicam en heatmap-modi",
+              "camerapositie zoeken", "help, wizard en melden", "automatisch bewaren en startvraag", "vensters")
+ZT_ADVICE = ("gericht", "controlelijst in het PDF-venster en de hele naam bij de muis: raakt PDF, lijsten, opslaan en Help, niet het rekenwerk")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -23703,7 +23971,7 @@ class SelfTest:
                       ("gebieden", self.t_areas), ("vrije vorm en omtrek uit DXF", self.t_polygon),
                       ("obstakels", self.t_blocks), ("personen (meetpoppen)", self.t_persons),
                       ("operator view", self.t_operator), ("projectgegevens", self.t_project_info),
-                      ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg), ("tracking area", self.t_tracking), ("gebieden uit de tekening", self.t_parts),
+                      ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg), ("controlelijst vóór de PDF", self.t_pdf_check), ("hele naam bij de muis", self.t_full_names), ("tracking area", self.t_tracking), ("gebieden uit de tekening", self.t_parts),
                       ("snelheid: klikken in menu's", self.t_speed),
                       ("opslaan en openen", self.t_save_open), ("inkijkhoek", self.t_angle),
                       ("kwaliteitsgrenzen en ijking", self.t_quality),
@@ -26574,7 +26842,8 @@ class SelfTest:
                                 pr["multicam"], pr["floor_layers"], pr["floor_blocks"], pr["zones"], pr["context"],
                                 pr["floor_max"], pr["zones_pdf"], pr["persons"], pr["info"], pr["pdf_parts"],
                                 quality=pr["quality"], fm_origin=pr["fm_origin"], hidden=pr["hidden"],
-                                area_parts=pr["parts"], names=pr["names"], auto=pr["auto"], screens=pr["screens"], setups=pr["setups"], setup=pr["setup"])
+                                area_parts=pr["parts"], names=pr["names"], auto=pr["auto"], screens=pr["screens"], setups=pr["setups"], setup=pr["setup"],
+                                pdf_check=pr["pdf_check"])
         self.check("lezen en opnieuw schrijven geeft hetzelfde", json.dumps(again, sort_keys=True) == json.dumps(
             d, sort_keys=True))
         old = json.loads(json.dumps(d))
@@ -26620,6 +26889,268 @@ class SelfTest:
                    same(find_near("DXF/Tekening.dxf", fm), os.path.join(show, "DXF", "Tekening.dxf")) and
                    find_near("Q:/weg/bestaat niet.dxf", fm) == "" and find_near("", fm) == "" and find_near("Q:/weg/Naast.dxf", None) == "")
         app.project_path = keep_path
+
+    def t_pdf_check(self):
+        """Controlelijst bovenin PDF exporteren: attendeert, houdt nooit iets tegen (v0.046)."""
+        app = self.app
+        app._hist_check(force=True)
+        start, n_undo = app.hist_state(), len(app.history.undo_stack)
+        keep = (app.pdf_ignored, app.pdf_last, app.project_path, filedialog.asksaveasfilename, app.dxf_path, dict(app.settings))
+        path, pdf = os.path.join(self.tmp, "controle.fmls"), os.path.join(self.tmp, "controle.pdf")
+
+        def opened():
+            if app._export_win is not None and app._export_win.winfo_exists():
+                app._export_win.destroy()
+            self.settle()
+            app.export_pdf()
+            self.root.update()
+            return app._export_win._check
+        try:
+            app.pdf_ignored, app.pdf_last = {}, None
+            app.setups = [q for q in app.setups if not q.live][:1] or app.setups[:1]
+            app.setup = 0
+            app.cameras = app.setups[0].cameras
+            app.select(0)
+            app.set_project_info({"venue": "Zaal", "client": "Klant", "showdate": "1 jan", "revision": 1})
+            app.var_target.set("1,50")
+            for c in app.cameras:
+                c.areas = None                                # volgt alles
+            app.invalidate("analysis", "tree")
+            self.settle()
+            app.finish_occlusion()
+            c = opened()
+            self.check("alles ingevuld: alleen dekking kan nog in de lijst staan, geen vals alarm", set(c.rows) <= {"mist"}, list(c.rows))
+            stats = app.analysis.stats
+            want = {i for i, st in enumerate(stats) if miss_text(st["split"], st["hall"]) and app.follows(app.cameras[i])}
+            self.check("mist: precies de camera's die in de lijst 'mist' hebben", bool(want) == ("mist" in c.rows) and
+                       all(app.cameras[i].name in c.rows["mist"][0] for i in want), c.rows.get("mist", ("",))[0])
+            # ---- leeg, doelhoogte, geen gebied: verschijnen terwijl het venster open staat
+            app.var_client.set("")
+            app.var_showdate.set("")
+            app.var_target.set("2,00")
+            cam = app.cameras[0]
+            had = cam.areas
+            cam.areas = ["bestaat niet"]
+            app.invalidate("analysis", "tree")
+            self.settle()
+            c.refresh()
+            self.root.update()
+            self.check("punten verschijnen terwijl het venster open staat, vaste volgorde", [q for q in c.rows if q != "mist"] == ["geen", "leeg", "hoogte"], list(c.rows))
+            self.check("teksten noemen wat er mis is", cam.name in c.rows["geen"][0] and c.rows["leeg"][0].endswith("klant en showdatum") and
+                       "2,00 m" in c.rows["hoogte"][0], [q[0] for q in c.rows.values()])
+            bad = clipped_widgets(app._export_win)
+            self.shot("venster PDF exporteren met controlelijst", app._export_win)
+            self.check("controlelijst: niets afgesneden", not bad, bad)
+            run, n = c.rows["geen"][3], len(app.cameras)
+            app.cameras, held = [], app.cameras                # camera gewist terwijl het punt nog in beeld staat
+            try:
+                [q for q in app.pdf_points()]
+                empty = True
+            except (IndexError, KeyError, ValueError):
+                empty = False
+            app.cameras = held
+            self.check("zonder camera's loopt de lijst niet vast", empty and run is not None and len(app.cameras) == n)
+            # ---- negeren
+            c.rows["leeg"][2].invoke()
+            c.rows["hoogte"][2].invoke()
+            self.root.update()
+            self.check("Negeren: punt weg, regeltje eronder", "leeg" not in c.rows and "hoogte" not in c.rows and c.btn_back is not None and
+                       str(c.btn_back.cget("text")).startswith("2 genegeerd"), list(c.rows))
+            app.var_client.set("Klant")
+            c.refresh()
+            still = "leeg" not in c.rows
+            app.var_venue.set("")
+            app.var_target.set("2,10")
+            c.refresh()
+            self.check("genegeerd: minder leeg blijft weg, iets anders leeg of een andere hoogte komt terug", still and "leeg" in c.rows and "hoogte" in c.rows, list(c.rows))
+            app.var_venue.set("Zaal")
+            app.var_client.set("")
+            app.var_target.set("2,00")
+            c.refresh()
+            c.btn_back.invoke()
+            self.root.update()
+            self.check("toon: genegeerde punten staan er weer", {"leeg", "hoogte"} <= set(c.rows) and not app.pdf_ignored, list(c.rows))
+            c.rows["hoogte"][2].invoke()
+            app._hist_check(force=True)
+            one = dict(app.pdf_ignored)
+            app.undo()
+            self.settle()
+            back = not app.pdf_ignored
+            app.redo()
+            self.settle()
+            self.check("negeren gaat mee in Ctrl+Z en Ctrl+Y", one and back and app.pdf_ignored == one, app.pdf_ignored)
+            # ---- klikken
+            c = opened()
+            hits = {}
+            for key, ws in (("leeg", lambda: [app.ent_client, app.ent_showdate]), ("geen", lambda: [app.track.frame])):
+                c = opened()
+                lab = c.rows[key][3]
+                lab.event_generate("<Button-1>")
+                self.root.update()
+                hits[key] = not c.win.winfo_exists() and app._spot is not None and all(w.winfo_ismapped() for w in ws())
+            self.check("klikken: venster dicht, goede plek open en opgelicht", all(hits.values()) and app.sel == 0, hits)
+            cam.areas = had
+            app.invalidate("analysis", "tree")
+            app.var_client.set("Klant")
+            app.var_showdate.set("1 jan")
+            app.var_target.set("1,50")
+            self.settle()
+            # ---- revisie
+            app.project_path = path
+            app.save_project()
+            c = opened()
+            self.check("nog geen PDF gemaakt: niets over de revisie", "revisie" not in c.rows)
+            filedialog.asksaveasfilename = lambda **k: pdf
+            app._export_win._btn_go.invoke()
+            self.settle()
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
+            self.check("na een PDF: revisie onthouden in het project, geen ●", os.path.isfile(pdf) and app.pdf_last["rev"] == 1 and not app.history.dirty and
+                       d.get("pdf_check", {}).get("last") == app.pdf_last, d.get("pdf_check"))
+            c = opened()
+            self.check("PDF nog eens maken zonder wijziging: niets over de revisie", "revisie" not in c.rows, list(c.rows))
+            app._export_win.destroy()
+            app.open_project_path(path)
+            self.wait(lambda: not app._loading, 240)
+            self.settle()
+            app.finish_occlusion()
+            c = opened()
+            self.check("opnieuw openen zonder wijziging: ook niets", app.pdf_last is not None and "revisie" not in c.rows, list(c.rows))
+            app.cameras[0].z += 0.25
+            app.load_props()
+            app.invalidate("analysis")
+            self.settle()
+            c.refresh()
+            self.root.update()
+            self.check("iets veranderd na de PDF: Ophogen naar v2", "revisie" in c.rows and str(c.rows["revisie"][1].cget("text")) == "Ophogen naar v2", list(c.rows))
+            c.rows["revisie"][1].invoke()
+            self.root.update()
+            self.check("Ophogen: revisie 2, punt weg, kop bijgewerkt", app.revision() == 2 and "revisie" not in c.rows and "v2" in str(app._export_win._lbl_sum.cget("text")),
+                       app._export_win._lbl_sum.cget("text"))
+            app._hist_check(force=True)
+            app._export_win._btn_go.invoke()
+            self.settle()
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
+            self.check("niet opgeslagen werk: een PDF maken slaat het niet stiekem op", app.history.dirty and d["info"]["revision"] == 1 and app.pdf_last["rev"] == 2)
+            # ---- opstellingen en Live show
+            app.setup_panel.btn_copy.invoke()
+            self.settle()
+            c = opened()
+            name = app.setups[app.setup].name
+            self.check("twee opstellingen: zegt welke in de PDF komt", "opstelling" in c.rows and "'%s'" % name in c.rows["opstelling"][0], list(c.rows))
+            c.rows["opstelling"][2].invoke()
+            app.use_setup(0)
+            self.settle()
+            c.refresh()
+            self.check("andere opstelling open: genegeerd punt komt terug", "opstelling" in c.rows, list(c.rows))
+            app._export_win.destroy()
+            # ---- bestand
+            self.check("raar of leeg stuk in het bestand: niets aan de hand", read_pdf_check("x") == read_pdf_check(None) == {"ignored": {}, "last": None} and
+                       read_pdf_check({"ignored": {"leeg": 3, "onzin": 1}, "last": {"rev": "a"}}) == {"ignored": {"leeg": 3}, "last": None} and
+                       not check_covered("leeg", 3, ["venue"]) and not check_covered("mist", 3, {"a": 9}))
+            self.check("mist genegeerd: iets erger mag, veel erger of een extra camera niet", check_covered("mist", {"a": 12}, {"a": 14}) and
+                       check_covered("mist", {"a": 12, "b": 9}, {"a": 8}) and not check_covered("mist", {"a": 12}, {"a": 15}) and
+                       not check_covered("mist", {"a": 12}, {"a": 12, "b": 6}))
+        finally:
+            if app._export_win is not None and app._export_win.winfo_exists():
+                app._export_win.destroy()
+            filedialog.asksaveasfilename = keep[3]
+        for _ in range(200):                                  # terug naar het begin
+            if app.hist_state() == start or not app.history.can_undo:
+                break
+            app.undo()
+        if app.hist_state() != start:
+            app._hist_apply(start, "zelftest")
+        self.settle()
+        app.pdf_ignored, app.pdf_last, app.project_path = keep[:3]
+        app.settings.clear()
+        app.settings.update(keep[5])
+        app._hist_check(force=True)
+        self.check("daarna staat het project er weer zoals het was", app.hist_state() == start, n_undo)
+
+    def t_full_names(self):
+        """Hele naam bij de muis: in elke lijst, alleen als hij niet past (v0.046)."""
+        app = self.app
+        long = "Een heel lange naam die nooit in een kolom past, met het belangrijkste achteraan: BACKUP 2"
+        app._hist_check(force=True)
+        cam, was = app.cameras[0], app.cameras[0].name
+        st, was_st = app.setups[app.setup], app.setups[app.setup].name
+
+        def tip():
+            """Tekst van het tekstje dat nu in beeld staat."""
+            t = app._tip
+            return "" if t is None or not t.winfo_exists() else str(t.winfo_children()[0].cget("text"))
+
+        def over(tree, iid):
+            tree.see(iid)
+            self.root.update()
+            b = tree.bbox(iid, "#0")
+            tree.event_generate("<Motion>", x=b[0] + 5, y=b[1] + b[3] // 2)
+            out = tip()
+            tree.event_generate("<Leave>")
+            return out, tip()
+        try:
+            self.tab("cam")
+            cam.name = st.name = "Kort"
+            app.refresh_tree()
+            self.root.update()
+            short = (over(app.tree, "0")[0], over(app.setup_panel.tree, str(app.setup))[0])
+            cam.name = st.name = long
+            app.refresh_tree()
+            self.root.update()
+            got = (over(app.tree, "0"), over(app.setup_panel.tree, str(app.setup)))
+            self.check("camera's en opstellingen: korte naam geen tekstje, lange naam helemaal, weg als de muis weg is", "Kort" not in short[0] and short[1] == "" and
+                       all(long in q[0] and q[1] == "" for q in got), "%s %s" % (short, got))
+            # personen
+            p = Person(long, 0.0, 0.0)
+            app.persons.items.append(p)
+            app.persons.refresh()
+            self.tab("person")
+            iid = str(len(app.persons.items) - 1)
+            got = over(app.persons.tree, iid)
+            app.persons.items.remove(p)
+            app.persons.refresh()
+            self.check("personen: hele naam bij de muis", got == (long, ""), got)
+            # gebieden en obstakels
+            x0, y0, x1, y1 = app.stage.bbox
+            o = Obstacle.from_dict({"name": long, "x": (x0 + x1) / 2, "y": y0 - 50, "z": 0.0, "w": 1.0, "d": 1.0, "h": 1.0, "rot": 0.0})
+            app.obstacles.append(o)
+            self.tab("track")
+            app.track.draw()
+            self.root.update()
+            cv = app.track.cv
+            items = [q for q in cv.find_withtag("naam") if long.startswith(str(cv.itemcget(q, "text")).rstrip("…")) and str(cv.itemcget(q, "text")).endswith("…")]
+            cut = False
+            if items:
+                cv.yview_moveto(1.0)
+                self.root.update()
+                b = cv.bbox(items[0])
+                y = b[1] + 4 - cv.canvasy(0)
+                cv.event_generate("<Motion>", x=1, y=1)
+                cv.event_generate("<Motion>", x=b[0] + 5, y=int(y))
+                self.root.update()
+                cut = tip() == long
+            app.obstacles.remove(o)
+            app.track.draw()
+            self.check("gebieden en obstakels: hele naam bij de muis, weg als de lijst verandert", cut and tip() == "", "%s %s" % (len(items), tip()))
+            # labels
+            lab = app.cut_label(ttk.Label(app.root), long, 100)
+            lab.place(x=5, y=5)
+            self.root.update()
+            lab.event_generate("<Enter>")
+            a = tip()
+            lab.event_generate("<Leave>")
+            app.cut_label(lab, "Kort", 100)
+            lab.event_generate("<Enter>")
+            self.check("losse teksten: afgekapt = hele tekst, past hij = niets", a == long and tip() == "" and str(lab.cget("text")) == "Kort", (a, tip()))
+            lab.destroy()
+        finally:
+            app._widget_tip_hide()
+            cam.name, st.name = was, was_st
+            app.refresh_tree()
+            app._hist_check(force=True)
+        self.settle()
 
     def t_folders(self, keep_path):
         """Vaste mappen, de eerste keer opslaan, Opslaan als en dezelfde naam met andere inhoud (v0.045)."""
