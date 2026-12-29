@@ -7,7 +7,7 @@
 Unicode true
 
 !ifndef APPVERSION
-  !define APPVERSION "v0.044.3"
+  !define APPVERSION "v0.044.4"
 !endif
 !ifndef OUTDIR
   !define OUTDIR "."
@@ -32,7 +32,8 @@ SetCompressor /SOLID lzma
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${EXENAME}"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION StartAsUser
 !define MUI_FINISHPAGE_RUN_TEXT "${APPNAME} starten"
 
 !insertmacro MUI_PAGE_WELCOME
@@ -42,6 +43,40 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Dutch"
+
+; Het programma netjes laten sluiten: het vraagt dan zelf of je wilt opslaan. Pas verder als het echt weg is.
+; (Tot v0.044.3 ging het hard dicht, ook een tweede venster met werk erin.)
+!macro CloseProgram UN
+Function ${UN}CloseProgram
+    StrCpy $1 0
+    again:
+        nsExec::ExecToStack 'cmd /c tasklist /NH /FI "IMAGENAME eq ${EXENAME}" | find /I "${EXENAME}"'
+        Pop $0
+        Pop $2
+        ${If} $0 != 0
+            Return
+        ${EndIf}
+        ${If} $1 == 0
+            nsExec::Exec 'taskkill /IM "${EXENAME}"'
+            Pop $0
+        ${EndIf}
+        IntOp $1 $1 + 1
+        ${If} $1 > 20
+            StrCpy $1 0
+            MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${APPNAME} staat nog open. Sla je werk op en sluit het programma. Klik daarna op Opnieuw." /SD IDCANCEL IDRETRY again
+            Abort "Gestopt: ${APPNAME} staat nog open."
+        ${EndIf}
+        Sleep 500
+        Goto again
+FunctionEnd
+!macroend
+!insertmacro CloseProgram ""
+!insertmacro CloseProgram "un."
+
+; Starten als gewone gebruiker, niet als beheerder: anders werken slepen vanuit Verkenner en netwerkmappen niet.
+Function StartAsUser
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\${EXENAME}"'
+FunctionEnd
 
 Function .onInit
     SetShellVarContext all
@@ -58,9 +93,7 @@ Function un.onInit
 FunctionEnd
 
 Section "Install"
-    ; draaiende versie sluiten (auto-update)
-    nsExec::Exec 'taskkill /F /IM "${EXENAME}"'
-    Sleep 500
+    Call CloseProgram
 
     SetOutPath "$INSTDIR"
     File "dist\${EXENAME}"
@@ -92,7 +125,7 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
-    nsExec::Exec 'taskkill /F /IM "${EXENAME}"'
+    Call un.CloseProgram
     Delete "$INSTDIR\${EXENAME}"
     Delete "$INSTDIR\icon.ico"
     Delete "$INSTDIR\Uninstall.exe"
