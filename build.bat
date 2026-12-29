@@ -52,6 +52,17 @@ set "SETUP_FIX=%OUTDIR%\%APPNAME%-Setup.exe"
 
 rem ---------------------------------------------------------------------
 echo [2/8] Oude build-bestanden opruimen ...
+rem Staat de vorige build nog open? Netjes laten sluiten: het programma vraagt dan zelf of je wilt opslaan. Nooit hard.
+set "RUN_EXE=%~dp0dist\%APPNAME%.exe"
+if not exist "%RUN_EXE%" goto :closed
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$f={@(Get-Process -Name $env:APPNAME -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $env:RUN_EXE})}; if((& $f).Count -eq 0){exit 0}; Write-Output '  Het programma staat nog open en wordt gesloten. Vraagt het of je wilt opslaan? Geef daar antwoord.'; & $f | ForEach-Object {[void]$_.CloseMainWindow()}; $t=(Get-Date).AddSeconds(120); while((Get-Date) -lt $t){if((& $f).Count -eq 0){Start-Sleep 1; exit 0}; Start-Sleep -Milliseconds 300}; exit 1"
+if errorlevel 1 (
+    echo.
+    echo   FOUT: het programma staat nog open. Er is niets veranderd aan de vorige build.
+    echo   Sluit FollowMe Lens Study zelf en start build.bat opnieuw.
+    goto :fail
+)
+:closed
 if exist dist rmdir /s /q dist
 if exist dist (
     echo.

@@ -62,7 +62,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.044.4"
+VERSION = "v0.045"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -4603,7 +4603,7 @@ SECTIONS = [("Camera's", "cam"), ("Tracking area", "track"), ("Personen", "perso
 # obstakels en lagen/blokken; "zone", "obst" en "world" zeggen waar daarbinnen de keuze op staat.
 SECTION_PAGE = {"cam": 0, "track": 1, "zone": 1, "obst": 1, "world": 1, "person": 2, "project": 3}
 TAB_PROPS, TAB_VALUES, TAB_MC = 0, 1, 2              # rechts: Eigenschappen | Waarden | Multicam
-SHORTCUTS = [("Ctrl+Shift+O", "DXF"), ("Ctrl+O", "Project"), ("Ctrl+S", "Opslaan"), ("Ctrl+P", "PDF"),
+SHORTCUTS = [("Ctrl+Shift+O", "DXF"), ("Ctrl+O", "Project"), ("Ctrl+S", "Opslaan"), ("Ctrl+Shift+S", "Opslaan als"), ("Ctrl+P", "PDF"),
              ("Ctrl+N", "Camera"), ("Del", "Wissen"), ("F5", "Passend")]
 DRAG_UI_INTERVAL = 0.25   # s; lijst en waarden tijdens slepen hooguit zo vaak bijwerken
 DRAG_START = 4       # px; pas vanaf hier is het slepen, anders een klik
@@ -8260,6 +8260,8 @@ ICON_SPECS = {
             ("l", 9, 13, 16, 13), ("l", 9, 17, 14, 17)],
     "open": [("pl", [(3, 7), (9, 7), (11, 9.5), (21, 9.5), (21, 19), (3, 19), (3, 7)])],
     "save": [("r", 4, 4, 16, 16, 2), ("pl", [(8, 4), (8, 9), (15, 9), (15, 4)]), ("l", 8, 15, 16, 15)],
+    "save_as": [("pl", [(11, 20), (6, 20), (4, 18), (4, 6), (6, 4), (18, 4), (20, 6), (20, 9)]), ("pl", [(8, 4), (8, 9), (15, 9), (15, 4)]),
+                ("pl", [(13, 21), (13.8, 17.6), (19, 12.4), (21.6, 15), (16.4, 20.2), (13, 21)])],
     "pdf": [("pl", [(6, 3), (14, 3), (19, 8), (19, 21), (6, 21), (6, 3)]), ("pl", [(14, 3), (14, 8), (19, 8)]),
             ("l", 12.5, 10.5, 12.5, 17.5), ("pl", [(9.5, 14.5), (12.5, 17.5), (15.5, 14.5)])],
     "settings": [("c", 12, 12, 3), ("c", 12, 12, 7)] + [
@@ -8436,6 +8438,36 @@ def documents_dir():
     return os.path.join(os.path.expanduser("~"), "Documents")
 
 
+# Vaste mappen (v0.045, besluit Fabian 27-12 en 29-12): één soort bestand per map, altijd op dezelfde plek.
+HOME_DIRS = ("Projecten", "DXF", "Showfiles", "PDF", "Afgeronde shows", "autosave")
+HOME = [None]            # alleen de zelftest zet hier een eigen map neer, zodat hij nooit in Documenten schrijft
+
+
+def home_dir(sub=""):
+    """Documenten\\FollowMe Lens Study, of een van de vaste mappen daarin."""
+    root = HOME[0] or os.path.join(documents_dir(), APP_NAME)
+    return os.path.join(root, sub) if sub else root
+
+
+def make_home():
+    """De vaste mappen maken, ook als er nog niets in staat. Lukt dat niet, dan meldt het opslaan het zelf."""
+    for q in HOME_DIRS:
+        try:
+            os.makedirs(home_dir(q), exist_ok=True)
+        except OSError:
+            pass
+
+
+def start_dir(sub):
+    """Vaste map om een venster in te beginnen. Is hij intussen weggegooid, dan staat hij er weer."""
+    make_home()
+    return home_dir(sub)
+
+
+def same_path(a, b):
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
 def open_folder(path):
     """Map tonen in Verkenner. -> False als dat niet lukt."""
     try:
@@ -8466,7 +8498,7 @@ class AutoSave:
 
     def __init__(self, app, folder=None, marks=None):
         self.app = app
-        self.folder = folder or os.path.join(documents_dir(), APP_NAME, "autosave")
+        self.folder = folder or home_dir("autosave")
         self.marks = marks or app_data_dir()
         self.last = None                  # tijd van de laatste kopie
         self._state = None                # projectstand in de laatste kopie
@@ -10178,7 +10210,7 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "fm_origin": list(valid_origin(fm_origin)),                # v0.034: nulpunt van Follow-Me in de tekening
         "monitors": screens,                                       # v0.040: schermen naast of boven elkaar
         "setups": [{"name": s.name, "active": True, **s.live_dict()} if k == setup else s.to_dict() for k, s in enumerate(setups)],     # v0.041
-        **({"dxf_from": dxf_from} if dxf_from else {}),            # v0.044.2: bron van de DXF in de showmap
+        **({"dxf_from": dxf_from} if dxf_from else {}),            # v0.044.2: bron van de kopie in de map DXF
         **({"result": result} if result else {}),                  # v0.044: antwoorden van Show afronden
     }
 
@@ -12786,34 +12818,36 @@ Je ziet het in het aanzicht **Operator** en in de PDF. Het hoort bij dit project
 """),
     # ------------------------------------------------------------------ bewaren en pdf
     HelpTopic("project", 6, "Project opslaan en openen", "Hoe bewaar ik mijn werk?",
-              "opslaan bewaren openen project fmls bestand delen ctrl+s sterretje bolletje titel", "opslaan", ("autosave", "gegevens"), None, """
-- **Project opslaan** of **Ctrl+S** bewaart alles in een **.fmls**-bestand.
+              "opslaan bewaren openen project fmls bestand delen ctrl+s sterretje bolletje titel als kopie andere naam versie", "opslaan", ("showmap", "autosave", "gegevens"), None, """
+- **Project opslaan** of **Ctrl+S** bewaart alles in een **.fmls**-bestand. De eerste keer geef je alleen de shownaam op.
+- **Opslaan als…** of **Ctrl+Shift+S** maakt een nieuw projectbestand met een andere naam. De shownaam verandert mee, ook op de PDF. Je werkt verder in het nieuwe project en het oude blijft zoals het was.
 - **Project openen** of **Ctrl+O** haalt het weer terug.
 
 Een ● in de titelbalk betekent: er is iets veranderd dat nog niet is opgeslagen.
 
 De tekening zelf zit niet in het project. Geef je het aan een collega, stuur dan ook de DXF mee.
-
-Sla je een nieuw project voor het eerst op, dan kun je het programma een **showmap** laten maken.
 """),
-    HelpTopic("showmap", 6, "Een map per show", "Waar bewaar ik de DXF, showbestanden en PDF?",
-              "showmap map mappen folder locatie plek bestandslocatie hoofdmap documenten onedrive verplaatsen verhuizen kopie dxf nieuwer export", "showmap",
+    HelpTopic("showmap", 6, "Vaste mappen", "Waar staan mijn projecten, DXF's en PDF's?",
+              "mappen map vaste folder locatie plek bestandslocatie documenten projecten showmap hoofdmap verplaatsen verhuizen kopie dxf nieuwer export dezelfde naam vervangen zip afgerond", "showmap",
               ("project", "instellingen", "liveshow"), None, """
-Sla je een nieuw project voor het eerst op, dan stelt het programma een map voor deze show voor. Die komt in je hoofdmap, standaard **Documenten\\FollowMe Lens Study**. Met **Andere plek…** kies je zelf.
+Alles staat in **Documenten\\FollowMe Lens Study**. Het programma maakt de mappen zelf.
 
-- **DXF**: hier komt een kopie van je tekening, als je dat aan laat staan.
-- **Showfiles**: hier komt een kopie van de showbestanden (.fmdShow) die je bij **Live show** koppelt.
-- **PDF**: hier begint het opslaan van je PDF's.
+- **Projecten**: je projecten (.fmls).
+- **DXF**: een kopie van de tekening, gemaakt als je een project voor het eerst opslaat. Je eigen DXF blijft staan waar hij staat.
+- **Showfiles**: een kopie van de showbestanden (.fmdShow) die je bij **Live show** koppelt.
+- **PDF** en **Afgeronde shows**: hier begint het opslaan van je PDF's en zips.
+- **autosave**: automatische kopieën van niet-opgeslagen werk.
 
-Het project zelf (.fmls) staat in de showmap, naast die drie mappen.
+# Zelfde naam, andere inhoud?
+Dan vraagt het programma wat je wilt. **Bewaren als** zet hem ernaast als 'naam (2)'. **Vervangen** verandert ook andere projecten die dat bestand gebruiken.
 
 # Nieuwe tekening uit SCAD?
-Exporteer je de DXF opnieuw op de oude plek, dan vraagt het programma bij het openen of je hem wilt overnemen in de showmap.
+Exporteer je de DXF opnieuw op de oude plek, dan vraagt het programma bij het openen of je hem wilt overnemen.
 
-# De map verplaatsen
-Verplaats altijd de hele showmap. Het programma vindt de DXF en de showbestanden dan vanzelf terug.
+# Naar een andere computer
+Neem de hele map **FollowMe Lens Study** mee. Het programma vindt de DXF en de showbestanden dan vanzelf terug.
 
-!De hoofdmap wijzig je bij **Instellingen**, bijvoorbeeld naar OneDrive. Shows die je al hebt, blijven staan waar ze staan.
+!Projecten die ergens anders staan, blijven gewoon werken. Met **Opslaan als…** zet je er een in **Projecten**.
 """),
     HelpTopic("autosave", 6, "Automatische kopieën", "Het programma viel uit. Is mijn werk weg?",
               "autosave automatisch kopie herstel hersteld crash vastgelopen kwijt weg terughalen backup verdergaan uitgevallen", "kopie", ("project", "melden"), None, """
@@ -12881,7 +12915,7 @@ Klik rechtsboven op **Instellingen**. Wat je daar kiest, geldt voor elk project 
 - **Thema**: donker of licht.
 - **Auteur**: jouw naam op het voorblad van de PDF.
 - **Kopie bewaren**: elke {minuten} minuten een kopie van niet-opgeslagen werk.
-- **Hoofdmap voor je shows**: waar de showmappen komen.
+- **Je bestanden**: **Map openen** laat zien waar je projecten, DXF's en PDF's staan.
 - **Updates…**: kijken of er een nieuwe versie is.
 
 Je gebruikt nu {versie}.
@@ -12893,6 +12927,7 @@ Je gebruikt nu {versie}.
 | Ctrl+Shift+O | DXF openen |
 | Ctrl+O | Project openen |
 | Ctrl+S | Project opslaan |
+| Ctrl+Shift+S | Opslaan als… |
 | Ctrl+P | PDF exporteren |
 | Ctrl+N | Camera toevoegen |
 | Ctrl+Z / Ctrl+Y | Ongedaan maken / opnieuw |
@@ -15261,19 +15296,17 @@ NEAR_DIRS = ("", "DXF", "Showfiles", "Showbestanden")        # mappen naast het 
 
 def find_near(path, project):
     """Bestand terugvinden (v0.044.1): eerst de bewaarde plek, dan naast het project en in de mappen daarbij. Zo mag een showmap
-    verplaatst of doorgegeven worden. Niets gevonden = lege tekst."""
+    verplaatst of doorgegeven worden. Als laatste de vaste mappen (v0.045). Niets gevonden = lege tekst."""
     if not path:
         return ""
     base = os.path.dirname(os.path.abspath(project)) if project else ""
-    root = os.path.dirname(base) if os.path.basename(base).lower() in [q.lower() for q in NEAR_DIRS if q] else base     # project in Showfiles zelf
+    root = os.path.dirname(base) if os.path.basename(base).lower() in [q.lower() for q in NEAR_DIRS + HOME_DIRS if q] else base     # project in Projecten of Showfiles zelf
     if os.path.isabs(path) and os.path.isfile(path):
         return path
     name = re.split(r"[\\/]", path)[-1]
     tries = [os.path.join(base, path)] + [os.path.join(q, d, name) for q in dict.fromkeys((base, root)) for d in NEAR_DIRS] if base else []
+    tries += [os.path.join(home_dir(d), name) for d in ("DXF", "Showfiles")]
     return next((os.path.normpath(q) for q in tries if os.path.isfile(q)), path if os.path.isfile(path) else "")
-
-
-SHOW_DIRS = ("DXF", "Showfiles", "PDF")
 
 
 def inside_dir(path, root):
@@ -15282,33 +15315,30 @@ def inside_dir(path, root):
     return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
 
 
-def show_folder_name(show):
-    """Shownaam -> naam voor een map die Windows accepteert."""
+def show_file_name(show):
+    """Shownaam -> bestandsnaam die Windows accepteert."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", show)
     name = re.sub(r"\s+", " ", name)[:80].strip(" .")
     return name + "_" if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)", name, re.I) else name or "Lens study"
 
 
-def copy_drawing(src, folder):
-    """DXF in de showmap zetten, met de snelle kopie erbij (anders duurt het openen weer lang) -> nieuw pad. Zelfde tijdstempel,
-    want daaraan zien we of er later een nieuwere export is."""
-    dst = os.path.join(folder, os.path.basename(src))
-    if os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(dst)):
-        copy_safe(src, dst)
-        if os.path.isfile(src + CACHE_EXT):
-            try:
-                shutil.copy2(src + CACHE_EXT, dst + CACHE_EXT)
-            except OSError:
-                pass
-    return dst
+def copy_drawing(src, dst):
+    """DXF kopiëren met de snelle kopie erbij (anders duurt het openen weer lang). Zelfde tijdstempel, want daaraan zien we of er
+    later een nieuwere export is."""
+    copy_safe(src, dst)
+    if os.path.isfile(src + CACHE_EXT):
+        try:
+            shutil.copy2(src + CACHE_EXT, dst + CACHE_EXT)
+        except OSError:
+            pass
 
 
 class SaveWindow:
-    """Project voor het eerst opslaan (v0.044.2): voorstel voor een showmap. result = pad van het project, "" = zelf een plek kiezen,
-    None = annuleren. Er wordt pas iets gemaakt bij Opslaan."""
+    """Project voor het eerst opslaan (v0.045): alleen de shownaam, de plek staat vast. result = shownaam, None = annuleren.
+    Er wordt pas iets gemaakt na Opslaan."""
 
     def __init__(self, app):
-        self.app, self.result, self.copy = app, None, False
+        self.app, self.result = app, None
         S = app.S
         win = self.win = app._save_win = tk.Toplevel(app.root)
         win._save = self
@@ -15320,31 +15350,21 @@ class SaveWindow:
         set_window_icon(win)
         outer, box = app._card(win)
         outer.pack(fill="both", expand=True, padx=12, pady=12)
-        ttk.Label(box, text="Waar wil je deze show bewaren?", style="Head.TLabel").pack(anchor="w")
-        ttk.Label(box, text="Het programma maakt een map voor deze show, met daarin DXF, Showfiles en PDF.", style="Muted.TLabel",
-                  wraplength=S(470), justify="left").pack(anchor="w", pady=(2, S(10)))
-        ttk.Label(box, text="Shownaam", style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(box, text="Hoe heet deze show?", style="Head.TLabel").pack(anchor="w", pady=(0, S(8)))
         self.var_name = tk.StringVar(master=win, value=app.var_project.get().strip() or "Lens study")
         self.ent = ttk.Entry(box, textvariable=self.var_name, width=52)
         self.ent.pack(anchor="w", fill="x", pady=(2, S(8)))
         self.lbl = ttk.Label(box, text="", style="Card.TLabel", wraplength=S(470), justify="left")
         self.lbl.pack(anchor="w")
-        self.var_copy = tk.BooleanVar(master=win, value=True)
-        self.chk = ttk.Checkbutton(box, text="DXF ook in de showmap zetten", variable=self.var_copy, style="Card.TCheckbutton")
-        self.note = ttk.Label(box, text="Je eigen DXF blijft ook staan. Exporteer je hem daar opnieuw uit SCAD, dan vraagt het programma bij het "
-                              "openen of je de nieuwe wilt overnemen.", style="Muted.TLabel", wraplength=S(470), justify="left")
-        if os.path.isfile(app.dxf_path or ""):
-            self.chk.pack(anchor="w", pady=(S(12), 2))
-            self.note.pack(anchor="w")
-        else:
-            self.var_copy.set(False)
+        if os.path.isfile(app.dxf_path or "") and not inside_dir(app.dxf_path, home_dir("DXF")):
+            ttk.Label(box, text="De tekening komt als kopie in de map DXF. Je eigen DXF blijft staan. Exporteer je hem daar opnieuw uit SCAD, "
+                                "dan vraagt het programma bij het openen of je de nieuwe wilt overnemen.", style="Muted.TLabel",
+                      wraplength=S(470), justify="left").pack(anchor="w", pady=(S(8), 0))
         row = ttk.Frame(box, style="Inner.TFrame")
         row.pack(fill="x", pady=(S(16), 0))
         self.btn_ok = ttk.Button(row, text="Opslaan", style="Accent.TButton", width=0, command=self.go)
         self.btn_ok.pack(side="right")
         ttk.Button(row, text="Annuleren", style="Soft.TButton", width=0, command=win.destroy).pack(side="right", padx=(0, S(8)))
-        self.btn_other = ttk.Button(row, text="Andere plek…", style="Soft.TButton", width=0, command=self.other)
-        self.btn_other.pack(side="left")
         self.var_name.trace_add("write", lambda *_a: self.show_path())
         self.show_path()
         win.bind("<Escape>", lambda e: win.destroy())
@@ -15353,45 +15373,22 @@ class SaveWindow:
         self.ent.focus_set()
         self.ent.selection_range(0, "end")
 
-    def folder(self):
-        return os.path.join(self.app.shows_dir(), show_folder_name(self.var_name.get()))
+    def path(self):
+        return project_file(self.var_name.get())
 
     def show_path(self):
-        self.lbl.configure(text="Map: %s" % self.folder())
-
-    def other(self):
-        self.result = ""
-        self.win.destroy()
+        self.lbl.configure(text="Bestand: %s" % self.path())
 
     def go(self):
-        app, folder = self.app, self.folder()
-        path = os.path.join(folder, show_folder_name(self.var_name.get()) + PROJECT_EXT)
-        if os.path.exists(path) and not messagebox.askyesno(APP_NAME, "In deze showmap staat al een project met deze naam. Vervangen?", parent=self.win):
+        if os.path.exists(self.path()) and not messagebox.askyesno(APP_NAME, "Er staat al een project met deze naam in Projecten. Vervangen?", parent=self.win):
             return
-        copy = self.var_copy.get()
-        old = os.path.join(folder, "DXF", os.path.basename(app.dxf_path or ""))
-        if copy and os.path.isfile(old) and os.path.normcase(os.path.abspath(old)) != os.path.normcase(os.path.abspath(app.dxf_path)) and \
-                _dxf_stamp(old) != _dxf_stamp(app.dxf_path) and not messagebox.askyesno(
-                    APP_NAME, "In de showmap staat al een andere DXF met deze naam. Vervangen?", parent=self.win):
-            return
-        try:
-            for q in SHOW_DIRS:
-                os.makedirs(os.path.join(folder, q), exist_ok=True)
-            if copy:
-                app.status("DXF in de showmap zetten…")
-                app.root.update_idletasks()
-                src = app.dxf_path
-                app.dxf_path = copy_drawing(src, os.path.join(folder, "DXF"))
-                if app.dxf_path != src:
-                    app.dxf_from = {"path": os.path.abspath(src), "time": os.path.getmtime(src)}
-        except OSError as exc:
-            messagebox.showerror(APP_NAME, "De showmap kon niet worden gemaakt:\n%s\n\nKies een andere plek, of pas de hoofdmap aan bij "
-                                 "Instellingen." % exc, parent=self.win)
-            return
-        if self.var_name.get().strip():
-            app.var_project.set(self.var_name.get().strip())
-        self.result = path
+        self.result = self.var_name.get().strip() or "Lens study"
         self.win.destroy()
+
+
+def project_file(show):
+    """Waar een project met deze shownaam komt te staan."""
+    return os.path.join(home_dir("Projecten"), show_file_name(show) + PROJECT_EXT)
 
 
 class LiveWindow(SetupStats):
@@ -16258,7 +16255,7 @@ class LiveWindow(SetupStats):
             if os.path.isfile(p):
                 files.append(p)
         show = app.var_project.get().strip()
-        path = filedialog.asksaveasfilename(parent=self.win, title="Show afronden", defaultextension=".zip", initialdir=app.near_dir(),
+        path = filedialog.asksaveasfilename(parent=self.win, title="Show afronden", defaultextension=".zip", initialdir=start_dir("Afgeronde shows"),
                                             initialfile=finish_name(show), filetypes=[("Zip", "*.zip")])
         if not path:
             return
@@ -16368,7 +16365,7 @@ class App:
     def __init__(self, root, check_updates=True):
         self.root = root
         self.settings = load_settings()
-        for key in ("quality", "overlap_min"):         # tot v0.032 instelbaar per pc; nu geijkt, eigen grenzen per project
+        for key in ("quality", "overlap_min", "shows_dir"):         # tot v0.032 instelbaar per pc; nu geijkt. shows_dir: tot v0.045
             self.settings.pop(key, None)
         FM_ORIGIN[0] = valid_origin(None)
         self.help_win = None                           # Help, wizard en melden (v0.039)
@@ -16388,9 +16385,10 @@ class App:
         self._setup_win = None
         self._live_win = None                          # venster Live show (v0.044)
         self._stats_turn = (None, 0.0)                 # welk venster mag nu rekenen (Vergelijken of Live show)
-        self._save_win = None                          # eerste keer opslaan: showmap (v0.044.2)
+        self._save_win = None                          # eerste keer opslaan: shownaam vragen
         self._fm_win = self._show_win = None           # Uit Follow-Me, Camera's uit showbestand
-        self.dxf_from = None                           # {"path", "time"}: waar de DXF in de showmap vandaan komt
+        self._twin_win = None                          # zelfde naam, andere inhoud (v0.045)
+        self.dxf_from = None                           # {"path", "time"}: waar de kopie in de map DXF vandaan komt
         self._blind = False                            # formulier Show afronden open: geen cijfers tonen
         self.result = None                             # antwoorden van Show afronden, horen bij het project
         self._cad_names = False                        # na openen: gebieden die nog als een laag of blok heten een gewone naam geven
@@ -16522,6 +16520,7 @@ class App:
         self._unsaved_next = None
         self._start_win = None
         if check_updates:                 # niet tijdens de zelftest
+            make_home()
             self.autosave.start()
             root.after(AUTOSAVE_S * 1000, self._autosave_tick)
             self.root.after(400, self._start_update_check)
@@ -16583,6 +16582,7 @@ class App:
         self.btn_help = mbtn("help", "Help", "help", self.show_help)         # helemaal rechts: daar zoekt iedereen hem (v0.039)
         mbtn("settings", "Instellingen", "settings", self.show_settings)     # Updates zit in Instellingen (v0.027.2)
         self.btn_pdf = mbtn("pdf", "PDF exporteren", "pdf", self.export_pdf, padx=(2, S(24)))
+        self.btn_saveas = mbtn("save_as", "Opslaan als…", "save_as", self.save_as)
         self.btn_save = mbtn("save", "Project opslaan", "save", self.save_project)
         self.btn_openp = mbtn("openp", "Project openen", "open", self.open_project)
         self.btn_dxf = mbtn("dxf", "DXF openen", "dxf", self.open_dxf)
@@ -16590,7 +16590,9 @@ class App:
         self.btn_undo = mbtn("undo", "", "undo", self.undo)
         self.btn_undo._tip_text = "Ongedaan maken (Ctrl+Z): niets"     # al bij opstarten (muis erop = crash, v0.031.2)
         self.btn_redo._tip_text = "Opnieuw (Ctrl+Y): niets"
-        for b in (self.btn_undo, self.btn_redo):
+        self.btn_saveas._tip_text = "Opslaan als… (Ctrl+Shift+S): nieuw bestand met een andere naam"
+        self._bar_small, self._bar_w = False, 0
+        for b in (self.btn_undo, self.btn_redo, self.btn_saveas):
             b.bind("<Enter>", lambda e, bb=b: self._widget_tip(bb, True), add="+")
             b.bind("<Leave>", lambda e, bb=b: self._widget_tip(bb, False), add="+")
 
@@ -16862,6 +16864,7 @@ class App:
         root.bind("<Control-o>", lambda e: self.open_project())
         root.bind("<Control-O>", lambda e: self.open_dxf())
         root.bind("<Control-s>", lambda e: self.save_project())
+        root.bind("<Control-S>", lambda e: self.save_as())
         root.bind("<Control-p>", lambda e: self.export_pdf())
         root.bind("<Control-n>", lambda e: self.add_camera() if self.stage is not None and not self._loading else None)
         root.bind("<F5>", lambda e: self.fit_view())
@@ -17300,6 +17303,17 @@ class App:
         if key == getattr(self, "_fit_key", None):
             return
         self._fit_key = key
+        # smal scherm: Opslaan als wordt een icoon, anders valt Ongedaan maken van de balk (v0.045)
+        if not self._bar_small:
+            self._bar_w = sum(c.winfo_reqwidth() for c in top.winfo_children() if c is not sub) + self.S(80)       # ruimte die alles voluit vraagt
+        if self._bar_small != (self._bar_w > top.winfo_width()) and top.winfo_width() > 1:
+            small = self._bar_small = not self._bar_small
+            for b in self.menu_btns.values():
+                if str(b.cget("text")):
+                    b.configure(width=0 if small else "")
+            self.btn_saveas.configure(**({"text": "", "style": "MenuIcon.TButton", "width": 0} if small else
+                                         {"text": "Opslaan als…", "style": "Menu.TButton", "width": ""}))
+            top.update_idletasks()
         others = sum(c.winfo_reqwidth() for c in top.winfo_children() if c is not sub) + self.S(80)
         if sub.winfo_ismapped() and others + sub.winfo_reqwidth() > top.winfo_width():
             sub.pack_forget()
@@ -17430,7 +17444,7 @@ class App:
                         ("ta", [page[1], self.rail_btns[1], self.lbl_cam_ta]),
                         ("persoon", [page[2], self.rail_btns[2], self.persons.props]),
                         ("gegevens", [page[3], self.rail_btns[3]]),
-                        ("dxf", [self.btn_dxf]), ("project", [self.btn_openp, self.btn_save]), ("pdf", [self.btn_pdf]),
+                        ("dxf", [self.btn_dxf]), ("project", [self.btn_openp, self.btn_save, self.btn_saveas]), ("pdf", [self.btn_pdf]),
                         ("undo", [self.btn_undo, self.btn_redo]), ("instellingen", [self.menu_btns["settings"]]),
                         ("help", [self.btn_help]), ("multicam", [self.chk_multicam]), ("overlap", [vals[2]]), ("followme", [self.btn_show, self.btn_fm]),
                         ("podium", [self.btn_pick, self.banner, self.part_props.frame]), ("tekenen", [self.btn_draw, self.areas.props]),
@@ -17564,7 +17578,7 @@ class App:
             "opstellingen": (sec("cam"), lambda: [self.setup_panel.btn_copy]),
             "liveshow": (sec("cam"), lambda: [self.setup_panel.btn_live]),
             "schermen": (mc, lambda: [self.mc_panel.cmb_screens] if self.var_multicam.get() else [self.chk_multicam]),
-            "opslaan": (none, lambda: [self.btn_save, self.btn_openp]),
+            "opslaan": (none, lambda: [self.btn_save, self.btn_saveas, self.btn_openp]),
             "showmap": (self.show_settings, lambda: [self._settings_win._btn_shows]),
             "kopie": (self.show_settings, lambda: [self._settings_win._chk_copy, self._settings_win._btn_copy]),
             "undo": (none, lambda: [self.btn_undo, self.btn_redo]),
@@ -17942,11 +17956,9 @@ class App:
         return fr, read
 
     def show_start(self):
-        """Beginmap voor showbestanden: Showfiles van deze show als daar al iets in staat, anders de laatst gebruikte."""
-        own = os.path.join(os.path.dirname(self.project_path), "Showfiles") if self.project_path else ""
-        if own and os.path.isdir(own) and any(q.lower().endswith(".fmdshow") for q in os.listdir(own)):
-            return own
-        return self.settings.get("last_show_dir") or self.near_dir("Showfiles")
+        """Beginmap voor showbestanden: de laatst gebruikte, anders de vaste map."""
+        last = self.settings.get("last_show_dir", "")
+        return last if last and os.path.isdir(last) else start_dir("Showfiles")
 
     def _ask_showfiles(self, parent, many=True):
         """Showbestand(en) kiezen -> lijst paden (leeg = geannuleerd)."""
@@ -18733,7 +18745,7 @@ class App:
 
     def _set_enabled(self, on):
         state = ["!disabled"] if on else ["disabled"]
-        for b in (self.btn_pdf, self.btn_save, self.btn_add, self.btn_dup, self.btn_del, self.btn_place, self.btn_fm, self.btn_show,
+        for b in (self.btn_pdf, self.btn_save, self.btn_saveas, self.btn_add, self.btn_dup, self.btn_del, self.btn_place, self.btn_fm, self.btn_show,
                   self.btn_aim, self.blocks.btn_place, self.btn_draw, self.btn_eye,
                   self.btn_calc, self.btn_pick, self.areas.btn_place,
                   self.persons.btn_add, self.persons.btn_dup, self.persons.btn_del, self.persons.btn_place):
@@ -18762,11 +18774,11 @@ class App:
         if self._loading or not self._confirm_discard():
             return
         path = filedialog.askopenfilename(title="Stage-DXF openen",
-                                          initialdir=self.settings.get("last_dir", ""),
+                                          initialdir=self.settings.get("last_dxf_dir") or self.settings.get("last_dir", ""),
                                           filetypes=[("DXF-bestanden", "*.dxf"), ("Alle bestanden", "*.*")])
         if not path:
             return
-        self.settings["last_dir"] = os.path.dirname(path)
+        self.settings["last_dxf_dir"] = os.path.dirname(path)      # los van de map met projecten (v0.045)
         save_settings(self.settings)
         self.close_windows()
         self._keep_project()
@@ -19077,55 +19089,101 @@ class App:
             self.settings["last_project"] = {"path": os.path.abspath(self.project_path), "name": self.autosave.name(), "time": time.time()}
             save_settings(self.settings)
 
-    def shows_dir(self):
-        """Hoofdmap waar per show een map in komt (Instellingen); standaard Documenten\\FollowMe Lens Study."""
-        return self.settings.get("shows_dir") or os.path.join(documents_dir(), "FollowMe Lens Study")
+    def ask_twin(self, name, other, sub, parent=None):
+        """In de vaste map sub staat al een ander bestand met deze naam (v0.045) -> "new" (ernaast, als other), "replace" of None."""
+        got = [None]
+        win = self._twin_win = tk.Toplevel(parent or self.root)
+        win.title(APP_NAME)
+        self._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(parent or self.root)
+        set_window_icon(win)
+        win._help = "showmap"
+        outer, box = self._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        S = self.S
+        ttk.Label(box, text="In %s staat al een ander bestand met deze naam" % sub, style="Head.TLabel", wraplength=S(470)).pack(anchor="w")
+        ttk.Label(box, text=name, style="Card.TLabel", wraplength=S(470), justify="left").pack(anchor="w", pady=(S(6), S(6)))
+        ttk.Label(box, text="Bij Vervangen krijgen andere projecten die dit bestand gebruiken ook het nieuwe.", style="Muted.TLabel",
+                  wraplength=S(470), justify="left").pack(anchor="w")
 
-    def near_dir(self, sub=""):
-        """Map om een venster in te beginnen: die van de show als die er is, anders de laatst gebruikte."""
-        base = os.path.dirname(self.project_path) if self.project_path else ""
-        return next((q for q in (os.path.join(base, sub) if sub else base, base) if base and os.path.isdir(q)), self.settings.get("last_dir", ""))
+        def done(what):
+            got[0] = what
+            win.destroy()
+        win._new = ttk.Button(box, text="Bewaren als '%s'" % fit_end(self.root, other, S(330), (FONT_FAMILY, 10)), style="Accent.TButton",
+                              command=lambda: done("new"))
+        win._new.pack(fill="x", pady=(S(14), 0))
+        row = ttk.Frame(box, style="Inner.TFrame")
+        row.pack(fill="x", pady=(S(8), 0))
+        win._cancel = ttk.Button(row, text="Annuleren", style="Soft.TButton", width=0, command=lambda: done(None))
+        win._cancel.pack(side="right")
+        win._replace = ttk.Button(row, text="Vervangen", style="Soft.TButton", width=0, command=lambda: done("replace"))
+        win._replace.pack(side="right", padx=(0, S(8)))
+        win.bind("<Escape>", lambda e: done(None))
+        win.bind("<Return>", lambda e: self.root.focus_get() in (win, win._new) and done("new"))
+        win.geometry("+%d+%d" % (self.root.winfo_rootx() + S(430), self.root.winfo_rooty() + S(140)))
+        later(win, 50, lambda: set_titlebar(win))
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+        win._new.focus_set()
+        self.root.wait_window(win)
+        self._twin_win = None
+        return got[0]
+
+    def keep_copy(self, src, sub, parent=None, mine=()):
+        """Kopie van src in de vaste map sub (v0.045) -> pad van de kopie, None = geannuleerd. Staat hetzelfde bestand er al (ook onder
+        'naam (2)'), dan dat bestand. Andere inhoud met dezelfde naam: vragen. mine = bestanden van deze show zelf: nooit vervangen."""
+        folder = home_dir(sub)
+        if inside_dir(src, folder):
+            return src
+        os.makedirs(folder, exist_ok=True)
+        name, k = os.path.basename(src), 1
+        stem, ext = os.path.splitext(name)
+        dst = first = os.path.join(folder, name)
+        while os.path.exists(dst):
+            if os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False):
+                return dst
+            k += 1
+            dst = os.path.join(folder, "%s (%d)%s" % (stem, k, ext))
+        if k > 1 and not any(same_path(first, q) for q in mine):
+            what = self.ask_twin(name, os.path.basename(dst), sub, parent)
+            if what is None:
+                return None
+            if what == "replace":
+                dst = first
+        (copy_drawing if sub == "DXF" else copy_safe)(src, dst)
+        return dst
 
     def collect_showfiles(self, parent=None, project=None):
-        """Gekoppelde showbestanden als kopie in Showfiles van deze show zetten (Fabian 27-12). Alleen bij een showmap die het
-        programma gemaakt heeft; de originelen blijven staan. Staat er al een ander bestand met die naam, dan eerst vragen."""
-        base = os.path.dirname(project or self.project_path) if project or self.project_path else ""
+        """Gekoppelde showbestanden als kopie in de vaste map Showfiles zetten; de originelen blijven staan. Niet bij een project dat
+        nog nooit is opgeslagen: dan gebeurt het bij het opslaan. Een showmap van v0.044 houdt zijn eigen Showfiles."""
+        base = project or self.project_path
         self.store_setup()
         k = self.live_index()
-        if k is None or not base or not all(os.path.isdir(os.path.join(base, q)) for q in SHOW_DIRS):
+        if k is None or not base:
             return
-        same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
-        live = {id(c.live): c.live for s in [self.setups[k]] for c in s.cameras if c.live}
+        own = os.path.join(os.path.dirname(base), "Showfiles")
+        live = {id(c.live): c.live for c in self.setups[k].cameras if c.live}
         live.update({id(c.live): c.live for c in self.cameras if c.live} if self.is_live() else {})
-        done, used = {}, {}
-        for v in live.values():                          # wat al in Showfiles staat houdt zijn naam
-            if v.get("path") and same(os.path.dirname(v["path"]), os.path.join(base, "Showfiles")):
-                used[os.path.basename(v["path"])] = v["path"]
+        done = {}
         for v in live.values():
             src = v.get("path", "")
-            name = os.path.basename(src)
-            name = next((n for n, p in used.items() if p == src), None) or free_file_name(name, used)       # zelfde naam uit andere mappen
-            used[name] = src
-            dst = os.path.join(base, "Showfiles", name)
-            if not src or not os.path.isfile(src) or same(src, dst):
+            if not src or not os.path.isfile(src) or inside_dir(src, own):
                 continue
             if src not in done:
+                mine = [q["path"] for q in live.values() if q.get("path") and q["path"] != src] + [q for q in done.values() if q]
                 try:
-                    ok = not os.path.isfile(dst) or filecmp.cmp(src, dst, shallow=False)
-                    if not ok:
-                        ok = messagebox.askyesno(APP_NAME, "In Showfiles staat al een ander bestand met de naam '%s'. Vervangen?" % name,
-                                                 parent=parent or self.root)
-                    if ok:
-                        copy_safe(src, dst)
-                    done[src] = ok
+                    done[src] = self.keep_copy(src, "Showfiles", parent, mine)
                 except OSError as exc:
                     messagebox.showerror(APP_NAME, "Het showbestand kon niet naar Showfiles worden gekopieerd:\n%s" % exc, parent=parent or self.root)
-                    done[src] = False
+                    done[src] = None
             if done[src]:
-                v["path"] = dst
+                v["path"] = done[src]
 
     def ask_save(self):
-        """Venster voor de eerste keer opslaan -> pad, "" (zelf kiezen) of None (annuleren)."""
+        """Venster voor de eerste keer opslaan -> shownaam of None (annuleren)."""
         if self._save_win is not None and self._save_win.winfo_exists():
             self._save_win.lift()
             return None
@@ -19139,7 +19197,7 @@ class App:
         return w.result
 
     def newer_drawing(self, dxf, src):
-        """Staat er bij de bron een nieuwere export dan in de showmap? Dan vragen of die mee moet. Nee = tot de volgende export."""
+        """Staat er bij de bron een nieuwere export dan in de map DXF? Dan vragen of die mee moet. Nee = tot de volgende export."""
         try:
             if not src or os.path.normcase(src["path"]) == os.path.normcase(os.path.abspath(dxf)) or not os.path.isfile(src["path"]):
                 return
@@ -19148,7 +19206,7 @@ class App:
             if t <= src["time"] + 2.0 or t <= os.path.getmtime(dxf) + 2.0 or key in self.settings.get("dxf_no", []):
                 return
             day = datetime.datetime.fromtimestamp(t).strftime("%d-%m-%Y %H:%M")
-            if messagebox.askyesno(APP_NAME, "Er is een nieuwere versie van de tekening (%s):\n%s\n\nOvernemen in de showmap?" % (day, src["path"])):
+            if messagebox.askyesno(APP_NAME, "Er is een nieuwere versie van de tekening (%s):\n%s\n\nOvernemen? Andere projecten met deze tekening krijgen hem dan ook." % (day, src["path"])):
                 copy_safe(src["path"], dxf)
                 src["time"] = t
             else:                                        # onthouden op deze computer, ook als je het project niet opslaat
@@ -19165,29 +19223,78 @@ class App:
             self.status("Nog aan het rekenen: opslaan volgt meteen daarna." if self._save_after else "Nog aan het laden: opslaan kan zodra dat klaar is.")
             return
         self.apply_props()
-        path = self.project_path
+        if self.project_path:
+            self._write_project(self.project_path)
+            return
+        show = self.ask_save()
+        if show is not None:
+            self._save_new(project_file(show), show)
+
+    def save_as(self):
+        """Opslaan als… (v0.045): een nieuw projectbestand, de shownaam verandert mee. DXF en showbestanden blijven dezelfde; alleen
+        een project dat nog nooit is opgeslagen krijgt ze net als anders in de vaste mappen."""
+        if self.stage is None:
+            return
+        if self._loading:
+            self.status("Nog aan het laden: opslaan als kan zodra dat klaar is.")
+            return
+        self.apply_props()
+        old = self.project_path
+        path = filedialog.asksaveasfilename(title="Opslaan als", defaultextension=PROJECT_EXT, initialdir=start_dir("Projecten"),
+                                            initialfile=os.path.basename(old) if old else show_file_name(self.var_project.get()) + PROJECT_EXT,
+                                            filetypes=[("Lens study project", "*" + PROJECT_EXT)])
         if not path:
-            name = (self.var_project.get().strip() or "Lens study") + PROJECT_EXT
-            path = self.ask_save()
-            if path is None:
+            return
+        path = os.path.normpath(path)
+        if not path.lower().endswith(PROJECT_EXT):               # 'Show v2.1': Windows ziet .1 als extensie
+            path += PROJECT_EXT
+            if os.path.exists(path) and not messagebox.askyesno(APP_NAME, "'%s' bestaat al. Vervangen?" % os.path.basename(path)):
                 return
-            path = path or filedialog.asksaveasfilename(title="Project opslaan", defaultextension=PROJECT_EXT,
-                                                        initialdir=self.settings.get("last_dir", ""), initialfile=name,
-                                                        filetypes=[("Lens study project", "*" + PROJECT_EXT)])
-            if not path:
+        if old and same_path(path, old):
+            self._write_project(old)
+        else:
+            self._save_new(path, os.path.splitext(os.path.basename(path))[0])
+
+    def _save_new(self, path, show):
+        """Opslaan in een ander bestand dan tot nu toe. Lukt het niet of kies je Annuleren, dan is er aan het project niets veranderd."""
+        keep = (self.dxf_path, self.dxf_from, self.var_project.get())
+        first = not self.project_path
+        if first and os.path.isfile(self.dxf_path or ""):
+            src = self.dxf_path
+            self.status("Tekening in de map DXF zetten…")
+            self.root.update_idletasks()
+            try:
+                dst = self.keep_copy(src, "DXF")
+                if dst is not None and dst != src:
+                    self.dxf_path, self.dxf_from = dst, {"path": os.path.abspath(src), "time": os.path.getmtime(src)}
+            except OSError as exc:
+                messagebox.showerror(APP_NAME, "De tekening kon niet naar de map DXF worden gekopieerd:\n%s\n\nHet project is niet opgeslagen." % exc)
+                dst = None
+            if dst is None:
+                self.status("Niet opgeslagen.")
                 return
-            self.settings["last_dir"] = os.path.dirname(path)
-            save_settings(self.settings)
+        if first:
             self.collect_showfiles(project=path)
+        self.var_project.set(show)
+        if not self._write_project(path):
+            self.dxf_path, self.dxf_from = keep[:2]
+            self.var_project.set(keep[2])
+            return
+        self.settings["last_dir"] = os.path.dirname(path)
+        save_settings(self.settings)
+
+    def _write_project(self, path):
+        """Project in dit bestand schrijven -> gelukt?"""
         self.blocks.apply()
         self.areas.apply()
         self.persons.apply()
         data = self.project_data()
         try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
             write_json(path, data)
         except OSError as exc:
             messagebox.showerror(APP_NAME, "Opslaan mislukt:\n%s" % exc)
-            return
+            return False
         self.project_path = path
         self._hist_check(force=True)
         self.history.mark_saved()            # v0.031: ster uit de titel
@@ -19195,13 +19302,14 @@ class App:
         self.remember_project()
         self._hist_ui()
         self.status("Project opgeslagen: %s" % path)
+        return True
 
     def open_project(self):
         if self._loading or not self._confirm_discard():
             return
-        last, root = self.settings.get("last_dir", ""), self.shows_dir()
-        if last and inside_dir(last, root) and os.path.isdir(root):
-            last = root                                  # in de lijst met shows beginnen, niet in die van vorige keer
+        last, own = self.settings.get("last_dir", ""), start_dir("Projecten")
+        if not os.path.isdir(last) or any(q.lower().endswith(PROJECT_EXT) for q in (os.listdir(own) if os.path.isdir(own) else ())):
+            last = own                                   # altijd in Projecten beginnen, zodra daar iets in staat
         path = filedialog.askopenfilename(title="Project openen", initialdir=last,
                                           filetypes=[("Lens study project", "*" + PROJECT_EXT),
                                                      ("Alle bestanden", "*.*")])
@@ -20089,7 +20197,7 @@ class App:
                        font=(FONT_FAMILY, 14, "bold"), fill=COL_TEXT)
         cv.create_text(w / 2, h / 2 + 14, text="Exporteer de stage uit SCAD als ASCII-DXF",
                        font=(FONT_FAMILY, 10), fill=COL_MUTED)
-        cv.create_text(w / 2, h / 2 + 44, text="Sneltoetsen:  Ctrl+Shift+O DXF  •  Ctrl+O project  •  Ctrl+S opslaan  •  "
+        cv.create_text(w / 2, h / 2 + 44, text="Sneltoetsen:  Ctrl+Shift+O DXF  •  Ctrl+O project  •  Ctrl+S opslaan  •  Ctrl+Shift+S opslaan als  •  "
                                                "Ctrl+P PDF  •  Ctrl+N camera  •  Del wissen  •  F5 passend",
                        font=(FONT_FAMILY, 9), fill=COL_MUTED)
         # twee knoppen: met stappen of direct (v0.039)
@@ -22355,18 +22463,11 @@ class App:
         win._btn_copy.pack(side="right", padx=(16, 0))
         shows = ttk.Frame(inner, style="Inner.TFrame")
         shows.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        win._shows = self.shows_dir()
-
-        def pick_shows():
-            got = filedialog.askdirectory(parent=win, title="Hoofdmap voor je shows", initialdir=win._shows if os.path.isdir(win._shows) else documents_dir())
-            if got:
-                win._shows = os.path.normpath(got)
-                win._lbl_shows.configure(text=win._shows)
-        ttk.Label(shows, text="Hoofdmap voor je shows", style="Muted.TLabel").pack(anchor="w")
-        win._btn_shows = ttk.Button(shows, text="Wijzigen…", style="Soft.TButton", command=pick_shows)
+        ttk.Label(shows, text="Je bestanden", style="Muted.TLabel").pack(anchor="w")
+        win._btn_shows = ttk.Button(shows, text="Map openen", style="Soft.TButton", command=lambda: open_folder(home_dir()))
         win._btn_shows._help = "showmap"
         win._btn_shows.pack(side="right", padx=(16, 0))
-        win._lbl_shows = ttk.Label(shows, text=win._shows, style="Card.TLabel", wraplength=self.S(260), justify="left")
+        win._lbl_shows = ttk.Label(shows, text=home_dir(), style="Card.TLabel", wraplength=self.S(260), justify="left")
         win._lbl_shows.pack(side="left")
         about = ttk.Frame(inner, style="Inner.TFrame")
         about.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(14, 0))
@@ -22385,8 +22486,6 @@ class App:
         bf.grid(row=12, column=0, columnspan=2, sticky="ew", pady=(12, 0))
 
         def save():
-            if win._shows != self.shows_dir():
-                self.settings["shows_dir"] = win._shows
             self.settings["autosave"] = bool(var_copy.get())
             self.settings["author"] = var_author.get().strip()
             save_settings(self.settings)
@@ -22555,7 +22654,7 @@ class App:
         project = self.var_project.get().strip()
         info = self.project_info()
         path = filedialog.asksaveasfilename(title="PDF exporteren", defaultextension=".pdf",
-                                            initialdir=self.near_dir("PDF"),
+                                            initialdir=start_dir("PDF"),
                                             initialfile=pdf_file_name(project, info["revision"], self.setups[self.setup].name if len(self.setups) > 1 else ""),
                                             filetypes=[("PDF", "*.pdf")])
         if not path:
@@ -22601,7 +22700,7 @@ class App:
             self.render_now()
             self.finish_occlusion()
             show, info = self.var_project.get().strip(), self.project_info()
-            path = filedialog.asksaveasfilename(parent=win, title="PDF van de Live show", defaultextension=".pdf", initialdir=self.near_dir("PDF"),
+            path = filedialog.asksaveasfilename(parent=win, title="PDF van de Live show", defaultextension=".pdf", initialdir=start_dir("PDF"),
                                                 initialfile=pdf_file_name(show, info["revision"], "Live show"), filetypes=[("PDF", "*.pdf")])
             if not path:
                 return
@@ -23522,10 +23621,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("live show", "personen (meetpoppen)", "lenzen vergelijken en dekking", "automatisch bewaren en startvraag", "opstellingen", "showbestand inlezen", "PDF", "PDF-pakket", "camerapositie zoeken", "ongedaan maken (Ctrl+Z)", "thema licht en donker",
-              "help, wizard en melden", "live show: lastige momenten", "werk nooit kwijt", "rekenen: lastige gevallen", "PDF: lastige gevallen",
-              "gebieden uit de tekening", "slepen: grof/fijn + snelheid", "3D-solids en podium uit de tekening", "snelle kopie (DXF-cache) en geheugen")
-ZT_ADVICE = ("volledig", "openen, opslaan, het lezen van de tekening, slepen en Live show zijn op veel plekken aangepast")
+ZT_CHANGED = ("live show", "live show: lastige momenten", "werk nooit kwijt", "PDF", "PDF-pakket", "PDF: lastige gevallen", "automatisch bewaren en startvraag",
+              "help, wizard en melden", "showbestand inlezen", "ongedaan maken (Ctrl+Z)", "vensters")
+ZT_ADVICE = ("gericht", "vaste mappen en Opslaan als: raakt opslaan, openen, Live show, PDF, Instellingen en Help, niet het rekenwerk")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -23590,6 +23688,7 @@ class SelfTest:
         self.filedir = os.path.join(outdir, "zelftest %s %s %s %s" % (
             self.name, VERSION, "los" if only else kind, self.stamp))
         self.tmp = tempfile.mkdtemp(prefix="fmls_zelftest_")
+        HOME[0] = os.path.join(self.tmp, "Documenten", APP_NAME)       # nooit in de echte Documenten schrijven
         self.step_no = 0
         self.steps = [("vaste gegevens", self.t_fixed), ("knoppen en tooltips", self.t_tips),
                       ("Follow-Me-omrekening", self.t_followme),
@@ -26499,115 +26598,11 @@ class SelfTest:
         ok = self.wait(lambda: not app._loading and app.stage is not None, 240)
         self.settle()
         self.check("opnieuw openen: alles gelijk", ok and self.state() == before, "%.1f s" % (time.perf_counter() - t0))
-        # ---- showmap maken (v0.044.2) ----
-        keep = (app.dxf_path, app.dxf_from, app.var_project.get(), app.settings.get("shows_dir"), app.settings.get("last_dir"), app.settings.get("last_project"))
-        ask, pick = messagebox.askyesno, filedialog.asksaveasfilename
-        root = os.path.join(self.tmp, "Hoofdmap")
-        base = os.path.join(self.tmp, "Bron.dxf")
-        with open(base, "w") as fh:
-            fh.write("eerste")
-        os.utime(base, (1.7e9, 1.7e9))
-        drive = lambda fn: app.root.after(60, lambda: fn(app._save_win._save))
-        seen = {}
-        try:
-            app.settings["shows_dir"], app.project_path, app.dxf_path, app.dxf_from = root, "", base, None
-
-            def cancel(w):
-                seen["bad"] = clipped_widgets(w.win)
-                seen["map"] = w.folder()
-                self.shot("venster Project opslaan", w.win)
-                w.win.destroy()
-            drive(cancel)
-            app.save_project()
-            self.check("eerste keer opslaan: showmap in de hoofdmap voorgesteld, niets afgesneden", seen.get("map", "").startswith(root) and
-                       not seen.get("bad", ["?"]), "%s %s" % (seen.get("map"), seen.get("bad")))
-            self.check("annuleren maakt geen enkele map", not os.path.exists(root) and app.project_path == "" and app.dxf_path == base)
-
-            def fill(w):
-                w.var_name.set(' Zelf:test / "show". ')
-                w.btn_ok.invoke()
-            drive(fill)
-            app.save_project()
-            show = os.path.join(root, "Zelf test show")
-            self.check("Opslaan maakt de showmap met DXF, Showfiles en PDF", app.project_path == os.path.join(show, "Zelf test show.fmls") and
-                       os.path.isfile(app.project_path) and all(os.path.isdir(os.path.join(show, q)) for q in SHOW_DIRS), app.project_path)
-            new = os.path.join(show, "DXF", "Bron.dxf")
-            with open(app.project_path, encoding="utf-8") as fh:
-                d = json.load(fh)
-            self.check("DXF staat als kopie in de showmap, de eigen DXF blijft staan", os.path.isfile(new) and os.path.isfile(base) and d["dxf"] == new and
-                       project_from_dict(d)["dxf_from"]["path"] == base, d.get("dxf"))
-            self.check("PDF en zip beginnen in de showmap", app.near_dir("PDF") == os.path.join(show, "PDF") and app.near_dir() == show)
-            # showbestanden: kopie in Showfiles, origineel blijft
-            down = os.path.join(self.tmp, "Downloads")
-            os.makedirs(down, exist_ok=True)
-            fmd = os.path.join(down, "MAIN zelftest.fmdShow")
-            with open(fmd, "w") as fh:
-                fh.write("een")
-            old_s, old_k = app.setups, app.setup
-            cam = Camera("Live")
-            cam.live = {"file": os.path.basename(fmd), "path": fmd, "date": "", "error": None, "plan": "", "pose": cam.pose()}
-            st = Setup("Live test", [cam])
-            st.live = True
-            dst = os.path.join(show, "Showfiles", os.path.basename(fmd))
-            asks = []
-            messagebox.askyesno = lambda *q, **kw: asks.append(q) or False
-            try:
-                app.setups = old_s + [st]
-                app.collect_showfiles()
-                self.check("showbestand komt als kopie in Showfiles, origineel blijft", os.path.isfile(dst) and os.path.isfile(fmd) and cam.live["path"] == dst and not asks,
-                           cam.live["path"])
-                cam.live["path"] = fmd
-                with open(fmd, "w") as fh:
-                    fh.write("twee")
-                app.collect_showfiles()
-                self.check("ander showbestand met dezelfde naam: eerst vragen, Nee laat alles staan", len(asks) == 1 and cam.live["path"] == fmd and open(dst).read() == "een")
-                cam.live["path"] = fmd
-                app.collect_showfiles(project=os.path.join(down, "x.fmls"))
-                self.check("zonder showmap wordt er niets gekopieerd", cam.live["path"] == fmd and os.listdir(down) == ["MAIN zelftest.fmdShow"])
-            finally:
-                app.setups, app.setup = old_s, old_k
-            # nieuwere export bij de bron
-            src = dict(app.dxf_from)
-            asked = []
-            messagebox.askyesno = lambda *q, **kw: asked.append(q) or False
-            app.newer_drawing(new, src)
-            quiet = not asked
-            with open(base, "w") as fh:
-                fh.write("tweede")
-            app.newer_drawing(new, src)
-            no = len(asked) == 1 and open(new).read() == "eerste"
-            app.newer_drawing(new, src)
-            again = dict(src)                             # zoals na opnieuw openen zonder opslaan (v0.044.4)
-            app.newer_drawing(new, again)
-            self.check("nieuwere export: één keer vragen, Nee laat de kopie staan", quiet and no and len(asked) == 1, len(asked))
-            app.settings.pop("dxf_no", None)
-            src = dict(app.dxf_from)
-            messagebox.askyesno = lambda *q, **kw: True
-            app.newer_drawing(new, src)
-            self.check("nieuwere export overnemen", open(new).read() == "tweede")
-            # zelf een plek kiezen
-            app.project_path, app.dxf_path, app.dxf_from = "", base, None
-            other = os.path.join(self.tmp, "Eigen plek.fmls")
-            filedialog.asksaveasfilename = lambda **q: other
-            drive(lambda w: w.btn_other.invoke())
-            app.save_project()
-            self.check("Andere plek: gewoon opslaan zonder mappen of kopie", os.path.isfile(other) and app.project_path == other and app.dxf_path == base and
-                       app.dxf_from is None)
-        finally:
-            messagebox.askyesno, filedialog.asksaveasfilename = ask, pick
-            app.dxf_path, app.dxf_from = keep[:2]
-            app.var_project.set(keep[2])
-            app.project_path = keep_path
-            for q, v in zip(("shows_dir", "last_dir", "last_project"), keep[3:]):
-                if v is None:
-                    app.settings.pop(q, None)
-                else:
-                    app.settings[q] = v
-            save_settings(app.settings)
+        self.t_folders(keep_path)
         app._hist_check(force=True)
         self.settle()
-        self.check("mapnamen die Windows niet accepteert", [show_folder_name(q) for q in ("a/b", "CON", "  ", "Show.")] == ["a b", "CON_", "Lens study", "Show"])
-        # ---- showmap verplaatst (v0.044.1) ----
+        self.check("mapnamen die Windows niet accepteert", [show_file_name(q) for q in ("a/b", "CON", "  ", "Show.")] == ["a b", "CON_", "Lens study", "Show"])
+        # ---- map verplaatst (v0.044.1) ----
         show = os.path.join(self.tmp, "Verplaatste show")
         for q in ("DXF", "Showfiles"):
             os.makedirs(os.path.join(show, q), exist_ok=True)
@@ -26625,6 +26620,206 @@ class SelfTest:
                    same(find_near("DXF/Tekening.dxf", fm), os.path.join(show, "DXF", "Tekening.dxf")) and
                    find_near("Q:/weg/bestaat niet.dxf", fm) == "" and find_near("", fm) == "" and find_near("Q:/weg/Naast.dxf", None) == "")
         app.project_path = keep_path
+
+    def t_folders(self, keep_path):
+        """Vaste mappen, de eerste keer opslaan, Opslaan als en dezelfde naam met andere inhoud (v0.045)."""
+        app = self.app
+        keep = (app.dxf_path, app.dxf_from, app.var_project.get(), app.settings.get("last_dir"), app.settings.get("last_project"), HOME[0])
+        ask, pick, err = messagebox.askyesno, filedialog.asksaveasfilename, messagebox.showerror
+        down = os.path.join(self.tmp, "Downloads")
+        os.makedirs(down, exist_ok=True)
+
+        def put(path, text):
+            with open(path, "w") as fh:
+                fh.write(text)
+            return path
+
+        def read(path):
+            with open(path, encoding="utf-8") as fh:
+                return fh.read()
+
+        def drive(fn, twin=False):
+            """fn(venster) uitvoeren zodra het venster er staat."""
+            def go(n=0):
+                w = app._twin_win if twin else app._save_win
+                if w is not None and w.winfo_exists():
+                    fn(w if twin else w._save)
+                elif n < 100:
+                    app.root.after(30, lambda: go(n + 1))
+            app.root.after(30, go)
+
+        def fresh(src):
+            app.project_path, app.dxf_path, app.dxf_from = "", src, None
+        base, seen = put(os.path.join(down, "Bron.dxf"), "eerste"), {}
+        os.utime(base, (1.7e9, 1.7e9))
+        HOME[0] = os.path.join(self.tmp, "Documenten opslaan", APP_NAME)
+        home = home_dir()
+        try:
+            fresh(base)
+
+            def cancel(w):
+                seen["bad"] = clipped_widgets(w.win)
+                seen["path"] = w.path()
+                self.shot("venster Project opslaan", w.win)
+                w.win.destroy()
+            drive(cancel)
+            name = app.var_project.get()
+            app.save_project()
+            self.check("eerste keer opslaan: alleen de shownaam, plek staat vast, niets afgesneden", os.path.dirname(seen.get("path", "")) == home_dir("Projecten") and
+                       not seen.get("bad", ["?"]), "%s %s" % (seen.get("path"), seen.get("bad")))
+            self.check("annuleren maakt niets", not os.path.exists(home) and app.project_path == "" and app.dxf_path == base and app.var_project.get() == name)
+            make_home()
+            self.check("vaste mappen staan er meteen, ook leeg", sorted(os.listdir(home)) == sorted(HOME_DIRS), sorted(os.listdir(home)))
+            put(home_dir("PDF") + os.sep + "blijft.txt", "x")
+            make_home()
+            self.check("mappen nog eens maken laat alles staan", read(home_dir("PDF") + os.sep + "blijft.txt") == "x")
+
+            def fill(text):
+                return lambda w: (w.var_name.set(text), w.btn_ok.invoke())
+            drive(fill(' Zelf:test / "show". '))
+            app.save_project()
+            one, new = home_dir("Projecten") + os.sep + "Zelf test show.fmls", home_dir("DXF") + os.sep + "Bron.dxf"
+            d = json.loads(read(app.project_path)) if app.project_path else {}
+            self.check("opslaan: project in Projecten, kopie van de DXF in DXF, eigen DXF blijft staan", app.project_path == one and d.get("dxf") == new and
+                       read(new) == read(base) == "eerste" and project_from_dict(d)["dxf_from"]["path"] == base, d.get("dxf"))
+            self.check("shownaam blijft precies zoals getypt", app.var_project.get() == 'Zelf:test / "show".' == d.get("project"), app.var_project.get())
+            # ---- Opslaan als
+            filedialog.asksaveasfilename = lambda **q: seen.update(q) or ""
+            was = (read(one), app.project_path, app.var_project.get(), app.dxf_path)
+            app.root.focus_force()
+            app.root.event_generate("<Control-S>")
+            app.root.update()
+            self.check("Ctrl+Shift+S: begint in Projecten met de naam van nu, annuleren verandert niets", seen.get("initialdir") == home_dir("Projecten") and
+                       seen.get("initialfile") == "Zelf test show.fmls" and was == (read(one), app.project_path, app.var_project.get(), app.dxf_path), seen.get("initialfile"))
+            two = home_dir("Projecten") + os.sep + "Zelf test v2.1"
+            filedialog.asksaveasfilename = lambda **q: two
+            app.btn_saveas.invoke()
+            d = json.loads(read(two + PROJECT_EXT)) if os.path.isfile(two + PROJECT_EXT) else {}
+            self.check("Opslaan als: nieuw bestand, shownaam verandert mee, verder in het nieuwe", app.project_path == two + PROJECT_EXT and
+                       d.get("project") == "Zelf test v2.1" == app.var_project.get() and not app.history.dirty, app.project_path)
+            self.check("Opslaan als: oude project ongewijzigd, zelfde DXF, geen extra kopie", read(one) == was[0] and d.get("dxf") == new and
+                       os.listdir(home_dir("DXF")) == ["Bron.dxf"], os.listdir(home_dir("DXF")))
+            messagebox.askyesno = lambda *q, **kw: False
+            app.project_path, old = one, read(two + PROJECT_EXT)
+            app.save_as()
+            self.check("Opslaan als: naam bestaat al (extensie vergeten): vragen, Nee laat alles staan", app.project_path == one and read(two + PROJECT_EXT) == old)
+            messagebox.askyesno = lambda *q, **kw: True
+            filedialog.asksaveasfilename = lambda **q: os.path.join(put(os.path.join(self.tmp, "geen map"), "x"), "X.fmls")
+            errors, name = [], app.var_project.get()
+            messagebox.showerror = lambda *q, **kw: errors.append(q)
+            app.save_as()
+            self.check("Opslaan als mislukt: melding, project en shownaam zoals ze waren", len(errors) == 1 and app.project_path == one and app.var_project.get() == name, errors)
+            fresh(base)
+            app.save_as()
+            self.check("eerste keer mislukt: DXF van het project is weer de eigen DXF", len(errors) == 2 and app.project_path == "" and app.dxf_path == base and app.dxf_from is None)
+            busy, app._loading = app._loading, True
+            app.save_as()
+            app._loading = busy
+            self.check("Opslaan als tijdens het laden: niets geschreven", len(errors) == 2 and app.project_path == "")
+            # ---- zelfde naam
+            fresh(base)
+            drive(fill("Tweede show"))
+            app.save_project()
+            self.check("zelfde DXF voor een tweede show: geen vraag, geen dubbele", app.dxf_path == new and os.listdir(home_dir("DXF")) == ["Bron.dxf"], app.dxf_path)
+            os.makedirs(os.path.join(down, "ander"), exist_ok=True)
+            other = put(os.path.join(down, "ander", "Bron.dxf"), "heel iets anders")
+
+            def leave(w):
+                seen["twin"] = clipped_widgets(w)
+                self.shot("venster zelfde naam", w)
+                w._cancel.invoke()
+            fresh(other)
+            drive(fill("Derde show"))
+            drive(leave, True)
+            app.save_project()
+            self.check("andere DXF met dezelfde naam: annuleren slaat niets op", app.project_path == "" and app.dxf_path == other and not os.path.exists(project_file("Derde show")) and
+                       read(new) == "eerste" and not seen.get("twin", ["?"]), seen.get("twin"))
+            drive(fill("Derde show"))
+            drive(lambda w: w._new.invoke(), True)
+            app.save_project()
+            self.check("bewaren als naam (2): de DXF van de andere show blijft heel", os.path.basename(app.dxf_path) == "Bron (2).dxf" and read(new) == "eerste" and
+                       read(app.dxf_path) == "heel iets anders" and json.loads(read(app.project_path))["dxf"] == app.dxf_path, app.dxf_path)
+            fresh(other)
+            drive(fill("Vierde show"))
+            app.save_project()
+            self.check("staat al onder naam (2): die gebruiken, geen (3)", os.path.basename(app.dxf_path) == "Bron (2).dxf" and len(os.listdir(home_dir("DXF"))) == 2, app.dxf_path)
+            put(other, "derde inhoud")
+            fresh(other)
+            drive(fill("Vijfde show"))
+            drive(lambda w: w._replace.invoke(), True)
+            app.save_project()
+            self.check("vervangen: het bestand zelf verandert", app.dxf_path == new and read(new) == "derde inhoud" and len(os.listdir(home_dir("DXF"))) == 2, app.dxf_path)
+            put(new, "eerste")
+            # ---- showbestanden
+            fmd = put(os.path.join(down, "MAIN zelftest.fmdShow"), "een")
+            old_s, old_k = app.setups, app.setup
+            cam = Camera("Live")
+            cam.live = {"file": os.path.basename(fmd), "path": fmd, "date": "", "error": None, "plan": "", "pose": cam.pose()}
+            st = Setup("Live test", [cam])
+            st.live = True
+            dst = home_dir("Showfiles") + os.sep + os.path.basename(fmd)
+            try:
+                app.setups = old_s + [st]
+                path, app.project_path = app.project_path, ""
+                app.collect_showfiles()
+                self.check("nog nooit opgeslagen: showbestand wordt nog niet gekopieerd", cam.live["path"] == fmd and not os.listdir(home_dir("Showfiles")))
+                app.project_path = path
+                app.collect_showfiles()
+                self.check("showbestand komt als kopie in Showfiles, origineel blijft", os.path.isfile(dst) and os.path.isfile(fmd) and cam.live["path"] == dst, cam.live["path"])
+                cam.live["path"] = put(fmd, "twee!")
+                drive(lambda w: w._cancel.invoke(), True)
+                app.collect_showfiles()
+                self.check("ander showbestand met dezelfde naam: eerst vragen, annuleren laat alles staan", cam.live["path"] == fmd and read(dst) == "een")
+                own = os.path.join(self.tmp, "Oude showmap")
+                os.makedirs(os.path.join(own, "Showfiles"), exist_ok=True)
+                cam.live["path"] = here = put(os.path.join(own, "Showfiles", "Oud.fmdShow"), "oud")
+                app.collect_showfiles(project=os.path.join(own, "x.fmls"))
+                self.check("showmap van v0.044 houdt zijn eigen Showfiles", cam.live["path"] == here and len(os.listdir(home_dir("Showfiles"))) == 1)
+            finally:
+                app.setups, app.setup = old_s, old_k
+            # ---- nieuwere export bij de bron
+            src = {"path": base, "time": os.path.getmtime(base)}
+            keep_src = dict(src)
+            shutil.copy2(base, new)
+            asked = []
+            messagebox.askyesno = lambda *q, **kw: asked.append(q) or False
+            app.newer_drawing(new, src)
+            quiet = not asked
+            put(base, "tweede")
+            app.newer_drawing(new, src)
+            no = len(asked) == 1 and read(new) == "eerste"
+            app.newer_drawing(new, src)
+            again = dict(src)                             # zoals na opnieuw openen zonder opslaan (v0.044.4)
+            app.newer_drawing(new, again)
+            self.check("nieuwere export: één keer vragen, Nee laat de kopie staan", quiet and no and len(asked) == 1, len(asked))
+            app.settings.pop("dxf_no", None)
+            messagebox.askyesno = lambda *q, **kw: True
+            app.newer_drawing(new, keep_src)
+            self.check("nieuwere export overnemen", read(new) == "tweede")
+            # ---- beginmappen en terugvinden
+            self.check("PDF, zip en projecten beginnen in de vaste map", [start_dir(q) for q in ("PDF", "Afgeronde shows", "Projecten")] == [
+                os.path.join(home, q) for q in ("PDF", "Afgeronde shows", "Projecten")])
+            shutil.rmtree(home_dir("PDF"))
+            self.check("vaste map weggegooid: staat er weer als je hem nodig hebt", os.path.isdir(start_dir("PDF")))
+            self.check("bestand kwijt: ook in de vaste mappen gezocht", same_path(find_near("Q:/weg/Bron.dxf", os.path.join(own, "x.fmls")), new) and
+                       same_path(find_near("Q:/weg/MAIN zelftest.fmdShow", ""), dst))
+            away = os.path.join(self.tmp, "Andere computer")
+            shutil.copytree(home, away)
+            HOME[0] = os.path.join(self.tmp, "leeg")
+            self.check("hele map meegenomen: DXF teruggevonden vanuit Projecten", same_path(
+                find_near("Q:/weg/Bron.dxf", os.path.join(away, "Projecten", "Tweede show.fmls")), os.path.join(away, "DXF", "Bron.dxf")))
+        finally:
+            messagebox.askyesno, filedialog.asksaveasfilename, messagebox.showerror = ask, pick, err
+            app.dxf_path, app.dxf_from = keep[:2]
+            app.var_project.set(keep[2])
+            app.project_path = keep_path
+            HOME[0] = keep[5]
+            for q, v in zip(("last_dir", "last_project"), keep[3:5]):
+                if v is None:
+                    app.settings.pop(q, None)
+                else:
+                    app.settings[q] = v
+            save_settings(app.settings)
 
     def t_multicam(self):
         app = self.app
@@ -27433,9 +27628,15 @@ class SelfTest:
             app.load_props()
             app._hist_check(force=True)
             mid, steps = app.hist_state(), len(h.undo_stack)
-            app.open_project_path(bad)
-            self.wait(lambda: not app._loading, 240)
+            log = CRASH_LOG                                # expres kapot: niet in het crashlog van de gebruiker (v0.045)
+            try:
+                globals()["CRASH_LOG"] = os.path.join(folder, "crash.log")
+                app.open_project_path(bad)
+                self.wait(lambda: not app._loading, 240)
+            finally:
+                globals()["CRASH_LOG"] = log
             self.settle()
+            self.check("kapotte tekening van de zelftest staat niet in het echte crashlog", os.path.isfile(os.path.join(folder, "crash.log")))
             same = app.hist_state() == mid and app.project_path == good and h.dirty and len(h.undo_stack) == steps
             app.save_project()
             self.check("tekening kapot: het vorige project staat er weer helemaal, met zijn Ctrl+Z", same and len(read(bad)["cameras"]) == 1 and
@@ -27763,16 +27964,13 @@ class SelfTest:
             write_finish(zp, app.project_data(), {"who": "", "trouble": [], "what": "", "operators": "", "cameras": []}, twin)
             with zipfile.ZipFile(zp) as z:
                 got = sorted(q for q in z.namelist() if q.endswith(".fmdShow"))
-            base = os.path.join(self.tmp, "Showmap")
-            for q in SHOW_DIRS:
-                os.makedirs(os.path.join(base, q), exist_ok=True)
-            inside = os.path.join(base, "Showfiles", "Zelfde naam.fmdShow")
+            inside = os.path.join(start_dir("Showfiles"), "Zelfde naam.fmdShow")
             shutil.copy2(twin[1], inside)
             here = open(inside, "rb").read()
             cams = app.setups[app.live_index()].cameras
             cams.append(cams[0].copy())
             cams[0].live["path"], cams[1].live["path"] = twin[0], inside
-            app.collect_showfiles(project=os.path.join(base, "x.fmls"))
+            app.collect_showfiles(project=project_file("x"))
             self.check("Showfiles: een bestand van een andere camera wordt niet overschreven", open(inside, "rb").read() == here and
                        cams[1].live["path"] == inside and os.path.basename(cams[0].live["path"]) == "Zelfde naam (2).fmdShow", cams[0].live["path"])
             cams.pop()
@@ -27822,21 +28020,27 @@ class SelfTest:
         self.check("melding: namen met een apostrof gaan er helemaal uit", "Disney" not in text and "show" not in text, text)
         self.check("map 'Shows 2' ligt niet in 'Shows'", inside_dir(os.path.join(self.tmp, "Shows", "a"), os.path.join(self.tmp, "Shows")) and
                    not inside_dir(os.path.join(self.tmp, "Shows 2"), os.path.join(self.tmp, "Shows")))
-        pick, folder = filedialog.askdirectory, os.path.join(self.tmp, "Andere shows")
+        geo = self.root.geometry()
         try:
-            app.show_settings()
-            self.root.update()
-            win, was = app._settings_win, app._settings_win._shows
-            filedialog.askdirectory = lambda **k: ""
-            win._btn_shows.invoke()
-            kept = win._shows == was
-            filedialog.askdirectory = lambda **k: folder
-            win._btn_shows.invoke()
-            self.check("hoofdmap kiezen: annuleren laat hem staan, kiezen toont de nieuwe", kept and win._shows == os.path.normpath(folder) and
-                       win._lbl_shows.cget("text") == win._shows and app.shows_dir() == was, win._shows)
-            win.destroy()
+            shown = []
+            for w in (self.root.winfo_width(), app.S(1200), 1100 if app.ui <= 1.01 else app.S(1200), self.root.winfo_width()):
+                self.root.geometry("%dx%d" % (w, self.root.winfo_height()))
+                self.settle()
+                shown.append((app.btn_undo.winfo_ismapped() and app.btn_undo.winfo_x() >= 0 and app.btn_saveas.winfo_ismapped(), bool(str(app.btn_saveas.cget("text")))))
         finally:
-            filedialog.askdirectory = pick
+            self.root.geometry(geo)
+            self.settle()
+        self.check("bovenbalk: smal of breed, Ongedaan maken en Opslaan als blijven in beeld", all(q[0] for q in shown) and shown[0] == shown[3], shown)
+        app.show_settings()
+        self.root.update()
+        win, opened, start = app._settings_win, [], os.startfile
+        try:
+            os.startfile = lambda q, *a: opened.append(q)
+            win._btn_shows.invoke()
+        finally:
+            os.startfile = start
+        self.check("Instellingen: Je bestanden, Map openen opent de vaste map", opened == [home_dir()] and win._lbl_shows.cget("text") == home_dir(), opened)
+        win.destroy()
         app.show_lenses()
         self.root.update()
         if app._lens_win is not None:
