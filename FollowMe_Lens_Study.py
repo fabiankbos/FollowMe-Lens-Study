@@ -62,7 +62,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.046.1"
+VERSION = "v0.047"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -180,6 +180,8 @@ TEXTS = {
     # --- hoe lees je dit ---
     "cv_live": ("Live show", None),
     "cv_calib": ("Gekalibreerd", None),
+    "cv_stand": ("Stand van het decor", None),
+    "ov_stand": ("%s  •  stand: %s", None),
     "hw_title": ("Hoe lees je dit", None),
     "hw_sub": ("Uitleg bij de begrippen, kleuren en tekeningen in deze lensstudie", None),
     "hw_pxm_h": ("Pixels per meter (px/m)", None),
@@ -1690,6 +1692,8 @@ class StageModel:
         self.area_bbox = (0.0, 0.0, 1.0, 1.0)   # omvang van het speelvlak
         self.block_counts = {}      # blok -> [lijnen, vlakken]
         self.hidden = []            # verborgen lagen/blokken [("L"/"B", naam)] (v0.030)
+        self.isl = None             # losse stukken van deze stand, zie stage_islands
+        self.ref = None             # dezelfde keuze zonder losse delen en standen: daar komen de gebieden vandaan (v0.047)
 
     def floor_low_at(self, x, y):
         """Onderste vloer met minstens MIN_HEADROOM vrije hoogte erboven (bv. zaalvloer onder een tribune),
@@ -2397,6 +2401,194 @@ class StageParts:
         return plan, view, sph, [self.plan[g] for g in groups]
 
 
+# ---------------------------------------------------------------------------
+#  LOSSE DELEN EN STANDEN (v0.047): een lift in het podiumblok verbergen of op een andere hoogte zetten
+# ---------------------------------------------------------------------------
+LOOSE_TOL = 0.02           # m; vlakken die zo dicht bij elkaar liggen, horen bij hetzelfde losse deel
+LOOSE_MAX = 200000         # vlakken; in een groter blok of een grotere laag zoeken we geen losse delen (te traag)
+LOOSE_FAR = 1.0            # m; zover mag een deel in een nieuwe tekening verschoven zijn om het nog te herkennen
+LOOSE_SIZE = 0.05          # m; en zoveel mag zijn maat dan verschillen
+STAND_MAX = 6              # eigen standen per project, naast Basis
+BASE_STAND = "Basis"
+
+
+def loose_id(kind, name, box):
+    """Kenmerk van een los deel: blok of laag, en zijn omhullende in de tekening. De naam achteraan, die kan alles zijn."""
+    return "%s|%s|%s" % (kind, ",".join("%.3f" % (v + 0.0) for v in box), name)
+
+
+def loose_split(key):
+    """-> (soort, naam, (x0, y0, z0, x1, y1, z1)) of None als het geen kenmerk is."""
+    q = str(key).split("|", 2)
+    try:
+        box = tuple(float(v) for v in q[1].split(","))
+    except (ValueError, IndexError):
+        return None
+    return (q[0], q[2], box) if len(q) == 3 and q[0] in ("L", "B") and len(box) == 6 and all(math.isfinite(v) for v in box) else None
+
+
+def loose_name(key):
+    """Naam voor in de lijst, zolang je er zelf geen geeft: maat en hoogte."""
+    got = loose_split(key)
+    if got is None:
+        return "Los deel"
+    b = got[2]
+    return "Deel %s x %s m op %s" % (fmt(b[3] - b[0], 1), fmt(b[4] - b[1], 1), fmt(b[5], 2))
+
+
+class LoosePart:
+    """Een los deel van een blok of laag. box = omhullende zoals getekend; items = {groep: (vlakken, lijnen, lange en korte contourlijnen)},
+    als nummers in de lijsten van StageParts."""
+
+    def __init__(self, key, box):
+        self.key, self.box, self.items = key, box, {}
+
+
+def _root(par, a):
+    while par[a] != a:
+        par[a] = par[par[a]]
+        a = par[a]
+    return a
+
+
+def find_loose(sp, groups, kind, name, fine=False):
+    """Losse delen van een blok of laag -> [LoosePart], grootste eerst. Vlakken met een gedeeld hoekpunt (1 mm) horen bij elkaar, en
+    stukjes waarvan de omhullenden elkaar raken ook. fine = die laatste stap niet: een lift die gelijk met het podium getekend is, zit in de
+    omhullende van het podium maar is wel een los stuk. Lijnen gaan mee met het deel waar ze in liggen."""
+    par, where, boxes, mine = [], {}, [], []
+    near = lambda p: (round(p[0] * 1000.0), round(p[1] * 1000.0), round(p[2] * 1000.0))
+    for g in groups:
+        for q, t in enumerate(sp.tris[g]):
+            r = None
+            for p in t:
+                k = near(p)
+                a = where.get(k)
+                if a is None:
+                    a = where[k] = len(par)
+                    par.append(a)
+                a = _root(par, a)
+                if r is None:
+                    r = a
+                elif a != r:
+                    par[a] = r
+            mine.append((r, g, q, t))
+    comp = {}
+    for r, g, q, t in mine:
+        r = _root(par, r)
+        c = comp.get(r)
+        if c is None:
+            c = comp[r] = len(boxes)
+            boxes.append([math.inf] * 3 + [-math.inf] * 3)
+        b = boxes[c]
+        for p in t:
+            for a in range(3):
+                if p[a] < b[a]:
+                    b[a] = p[a]
+                if p[a] > b[a + 3]:
+                    b[a + 3] = p[a]
+    join = list(range(len(boxes)))
+    live = []
+    for c in () if fine else sorted(range(len(boxes)), key=lambda c: boxes[c][0]):               # van links naar rechts: alleen buren vergelijken
+        b = boxes[c]
+        live = [d for d in live if boxes[d][3] >= b[0] - LOOSE_TOL]
+        for d in live:
+            e = boxes[d]
+            if (b[1] <= e[4] + LOOSE_TOL and e[1] <= b[4] + LOOSE_TOL and b[2] <= e[5] + LOOSE_TOL and e[2] <= b[5] + LOOSE_TOL):
+                join[_root(join, c)] = _root(join, d)
+        live.append(c)
+    parts = {}
+    for c, b in enumerate(boxes):
+        r = _root(join, c)
+        w = parts.get(r)
+        parts[r] = list(b) if w is None else [min(w[a], b[a]) for a in range(3)] + [max(w[a], b[a]) for a in range(3, 6)]
+    out = {r: LoosePart(loose_id(kind, name, b), tuple(b)) for r, b in parts.items()}
+
+    def put(r, g, k, q):
+        out[r].items.setdefault(g, ([], [], [], []))[k].append(q)
+    for r, g, q, _t in mine:
+        put(_root(join, comp[_root(par, r)]), g, 0, q)
+    size = {r: (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2] + 0.01) for r, b in parts.items()}
+    cells = {}                                                                   # vakjes van 1 m: welke delen liggen daar, kleinste eerst
+    for r, b in sorted(parts.items(), key=lambda v: size[v[0]]):
+        for i in range(int(math.floor(b[0] - LOOSE_TOL)), int(math.floor(b[3] + LOOSE_TOL)) + 1):
+            for j in range(int(math.floor(b[1] - LOOSE_TOL)), int(math.floor(b[4] + LOOSE_TOL)) + 1):
+                cells.setdefault((i, j), []).append(r)
+    T = LOOSE_TOL
+    inside = lambda p, b: (b[2] - T <= p[2] <= b[5] + T and b[0] - T <= p[0] <= b[3] + T and b[1] - T <= p[1] <= b[4] + T)
+    for g in groups:
+        for k, lines in ((1, sp.segs[g]), (2, sp.con_long[g]), (3, sp.con_short[g])):
+            for q, (a, b) in enumerate(lines):
+                v, w = where.get(near(a)), where.get(near(b))
+                if v is not None and w is not None and _root(par, v) == _root(par, w):
+                    put(_root(join, comp[_root(par, v)]), g, k, q)
+                    continue
+                hit = next((r for r in cells.get((int(math.floor(a[0])), int(math.floor(a[1]))), ()) if inside(a, parts[r]) and inside(b, parts[r])), None)
+                if hit is not None:
+                    put(hit, g, k, q)
+    return [q for _r, q in sorted(out.items(), key=lambda v: (-size[v[0]], v[1].key))]
+
+
+def shifted_parts(geo, pre, edits):
+    """De voorbereide tekening met losse delen weg of op een andere hoogte -> (geo, pre) voor build_stage. edits = [(LoosePart, dz of None)];
+    None = weg. Alleen de groepen waar een deel uit komt, worden opnieuw gemaakt; de rest wordt gedeeld. Een verplaatst deel krijgt een
+    eigen groep met dezelfde laag en hetzelfde blok, dus met dezelfde rol."""
+    old = pre["parts"]
+    sp = StageParts.__new__(StageParts)
+    sp.__dict__.update(old.__dict__)
+    lists = ("segs", "con_long", "con_short", "tris", "tris_h", "levels", "plan", "view", "spheres", "dup", "box", "tops", "gstat")
+    for k in lists:
+        setattr(sp, k, list(getattr(old, k)))
+    groups = list(geo.groups)
+    gone = {}                                                                    # groep -> vier verzamelingen nummers die eruit gaan
+    for part, _dz in edits:
+        for g, its in part.items.items():
+            for a, b in zip(gone.setdefault(g, (set(), set(), set(), set())), its):
+                a.update(b)
+    names = ("tris", "segs", "con_long", "con_short")
+    removed = set()                                                              # lijnen (plattegrond) die uit hun eigen groep verdwijnen
+    flat = lambda sg: tuple(sorted(((round(sg[0][0], 2), round(sg[0][1], 2)), (round(sg[1][0], 2), round(sg[1][1], 2)))))
+    for g, out in gone.items():
+        for k, nm in list(enumerate(names))[1:]:
+            removed.update(flat(getattr(old, nm)[g][q]) for q in out[k])
+        for k, nm in enumerate(names):
+            getattr(sp, nm)[g] = [v for q, v in enumerate(getattr(old, nm)[g]) if q not in out[k]]
+    for part, dz in edits:
+        if dz is None:
+            continue
+        up = lambda p, dz=dz: (p[0], p[1], p[2] + dz)
+        for g, its in part.items.items():
+            for k in lists:
+                getattr(sp, k).append(None)
+            for nm, qs in zip(names, its):
+                src = getattr(old, nm)[g]
+                getattr(sp, nm)[-1] = [tuple(up(p) for p in src[q]) for q in qs]
+            groups.append(groups[g])
+    fresh = list(gone) + list(range(len(geo.groups), len(groups)))
+    for g in fresh:
+        tris = sp.tris[g]
+        sp.tris_h[g] = [t for t, h in zip(tris, tri_flags(tris)) if h]
+        sp.levels[g] = StageParts._level(sp.tris_h[g])
+        sp.tops[g] = array.array("d", sorted(max(a[2], b[2], c[2]) for a, b, c in sp.tris_h[g]))
+        pts = [p for t in tris for p in t]
+        sp.gstat[g] = None if not pts else [min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts),
+                                            min(p[2] for p in pts)]
+        plan, view, _dup, sp.box[g] = StageParts._own(sp.segs[g] + sp.con_long[g], g, {}, {})
+        sp.plan[g] = chain_segments(plan, 2)
+        sp.view[g] = subdivide_chains(chain_segments(view, 3), 0.4)
+        sp.spheres[g], sp.dup[g] = chain_spheres(sp.view[g]), []
+    for h in range(len(geo.groups)):                                             # een lijn die ook bij een andere groep hoort, blijft daar staan
+        extra = [sg for sg, w in old.dup[h] if w in gone and flat(sg) in removed] if h not in gone else ()
+        if extra:
+            a, b, c = sp.lines(extra)
+            sp.plan[h], sp.view[h], sp.spheres[h] = old.plan[h] + a, old.view[h] + b, old.spheres[h] + c
+    sp._rast = {k: v for k, v in old._rast.items() if k[0] not in gone}
+    sp._deck = {k: v for k, v in old._deck.items() if k not in gone}
+    sp._floor, sp._obst = {}, {}
+    out = FlatGeometry()
+    out.groups = groups
+    return out, dict(pre, parts=sp)
+
+
 HIGH_LOOK = 3.0            # m boven de hoogste vloer: zo ver kijken naar een vlak dat er net buiten valt (lift omhoog, hoge riser)
 HIGH_MIN = 0.5             # m²; kleiner is geen plek om op te staan
 
@@ -2435,11 +2627,12 @@ def high_gaps(low, top, x0, y0):
 
 
 def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_blocks=(), floor_max=None, pre=None,
-                hidden=(), auto=True):
+                hidden=(), auto=True, least=None):
     """FlatGeometry -> StageModel. Geometrie op een obstakellaag of in een obstakelblok telt niet als
     speelvlak; de vlakken ervan blokkeren het zicht (st.obst_tris). floor_layers / floor_blocks: alleen
     die vlakken vormen het speelvlak (leeg = automatisch: alles, zonder grote zaalvloer).
     pre: uitkomst van stage_prep (hergebruik). hidden: [("L"/"B", naam)] die helemaal wegblijven (v0.030).
+    least: de automatische hoogste vloer wordt nooit lager dan dit (een stand met een lift diep in de vloer, v0.047).
     Sinds v0.038 per groep voorbereid (StageParts): een andere keuze voegt alleen samen."""
     st = StageModel()
     if pre is None:
@@ -2496,6 +2689,8 @@ def build_stage(geo, obst_layers=(), obst_blocks=(), floor_layers=(), floor_bloc
     res = HEIGHTMAP_RES
     zlow = sp.lowest_floor(g_free, zmin_t)
     zfloor_max = 0.0 if zlow is None else zlow + MAX_FLOOR_HEIGHT
+    if least is not None:
+        zfloor_max = max(zfloor_max, least)
     st.floor_max = floor_max
     st.auto_floor_max = zfloor_max
     # vloerkaart van álle geometrie (voor getekende heatmap-gebieden) en van het gekozen speelvlak;
@@ -4694,6 +4889,11 @@ class AreaPart:
     def key(self):
         return (self.island, self.hz, self.off)
 
+    def copy(self):
+        p = AreaPart(self.name, self.x, self.y, self.hz, self.off)
+        p.island = self.island
+        return p
+
 
 class Island:
     """Eén los stuk van het speelvlak uit de tekening: cellen (index in stage.grid.cells), oppervlakte, hoogtes, rand."""
@@ -4710,6 +4910,14 @@ class Island:
         self.grid = grid
         self._rim = None
 
+    @staticmethod
+    def empty(like, grid):
+        """Een gebied dat er in deze stand niet is (lift verborgen, gat in het podium): zelfde naam en nummer, nul m² (v0.047)."""
+        isl = Island.__new__(Island)
+        isl.idxs, isl.area, isl.grid, isl._rim = [], 0.0, grid, []
+        isl.x, isl.y, isl.z0, isl.z1 = like.x, like.y, like.z0, like.z1
+        return isl
+
     @property
     def rim(self):
         """Buitenrand als polylijnen [(x, y), ...]; één keer uitrekenen."""
@@ -4724,8 +4932,11 @@ class Island:
 def stage_islands(stage):
     """Losse stukken van het speelvlak uit de tekening, grootste eerst -> ([Island], nummer per cel). Kieren tot PART_GAP tellen
     niet. Eén keer per stage."""
-    got = stage.floor_share.get("islands")
+    got = stage.floor_share.get("islands") if stage.ref is None else stage.isl
     if got is not None:
+        return got
+    if stage.ref is not None and stage.ref.grid.cells:
+        got = stage.isl = _islands_like(stage, stage.ref)    # niet in floor_share: die deelt hij met Basis
         return got
     grid = stage.grid
     where = {(c[0], c[1]): k for k, c in enumerate(grid.cells)}
@@ -4755,8 +4966,41 @@ def stage_islands(stage):
     for q, it in enumerate(isl):
         for k in it.idxs:
             num[k] = q
-    got = stage.floor_share["islands"] = (isl, num)
+    got = (isl, num)
+    if stage.ref is None:
+        stage.floor_share["islands"] = got
+    else:
+        stage.isl = got
     return got
+
+
+def _islands_like(stage, ref):
+    """Losse stukken van een stand: dezelfde als zonder standen, plek voor plek (v0.047). Anders verliest een gebied zijn naam zodra een
+    lift zakt of weg is. Wat alleen in deze stand vloer is, hoort bij het stuk dat er het dichtst bij ligt."""
+    isl0, num0 = stage_islands(ref)
+    grid, g0 = stage.grid, ref.grid
+    at = {(c[0], c[1]): num0[k] for k, c in enumerate(g0.cells)}
+    num = [at.get((c[0], c[1]), -1) for c in grid.cells]
+    todo = [k for k, q in enumerate(num) if q < 0]
+    if todo:
+        where = {(c[0], c[1]): k for k, c in enumerate(grid.cells)}
+        edge = [k for k, q in enumerate(num) if q >= 0]
+        for k in edge:                                       # vanaf wat bekend is naar buiten lopen
+            i, j = grid.cells[k][:2]
+            for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                m = where.get((i + a, j + b))
+                if m is not None and num[m] < 0:
+                    num[m] = num[k]
+                    edge.append(m)
+        known = [(c[2], c[3], num0[k]) for k, c in enumerate(g0.cells)][::max(1, len(g0.cells) // 3000)]
+        for k in todo:
+            if num[k] < 0:
+                x, y = grid.cells[k][2:4]
+                num[k] = min(known, key=lambda q: (q[0] - x) ** 2 + (q[1] - y) ** 2)[2]
+    idxs = [[] for _ in isl0]
+    for k, q in enumerate(num):
+        idxs[q].append(k)
+    return [Island(grid, v) if v else Island.empty(o, grid) for o, v in zip(isl0, idxs)], num
 
 
 def match_parts(stage, parts, names=()):
@@ -4766,6 +5010,8 @@ def match_parts(stage, parts, names=()):
     if not isl:
         return []
     grid = stage.grid
+    if stage.ref is not None and stage.ref.grid.cells:       # de nummers zijn gelijk; de plek zoeken we in de gewone tekening
+        grid, num = stage.ref.grid, stage_islands(stage.ref)[1]
     where = {(c[0], c[1]): k for k, c in enumerate(grid.cells)}
     took = {}
     for p in parts:
@@ -5008,7 +5254,7 @@ class StageGrid:
         self.coarse = res > GRID_RES + 1e-9
         self.zone_n = len(zones)
         self.dxf_n = n_dxf                       # zoveel cellen vooraan komen uit de tekening zelf
-        self.shapes = []                         # [(naam, rand, (x, y))] van de stukken uit de tekening, voor de plattegrond
+        self.shapes = []                         # rand leeg = in deze stand is het gebied er niet; [(naam, rand, (x, y))] van de stukken uit de tekening, voor de plattegrond
         if parts:
             isl = stage_islands(stage)[0]
             self.shapes = [(p.name, isl[p.island].rim, (isl[p.island].x, isl[p.island].y)) for p in parts if not p.off]
@@ -7045,7 +7291,7 @@ def pdf_parts(d=None):
 
 
 # Controlelijst vóór de PDF (v0.046): attenderen, nooit tegenhouden. Volgorde = volgorde in het venster.
-CHECK_KEYS = ("geen", "mist", "leeg", "hoogte", "opstelling", "revisie")
+CHECK_KEYS = ("geen", "mist", "stand", "weg", "kwijt", "leeg", "hoogte", "opstelling", "revisie")
 CHECK_FIELDS = (("venue", "venue"), ("client", "klant"), ("showdate", "showdatum"))
 CHECK_WORSE = 2              # %-punt; vanaf zoveel erger komt een genegeerde 'mist' terug
 
@@ -7062,9 +7308,9 @@ def read_pdf_check(d):
 def check_covered(key, old, now):
     """Is dit punt genegeerd in de stand van nu? Wordt het erger of anders, dan telt negeren niet meer."""
     try:
-        if key == "mist":
+        if key in ("mist", "stand"):
             return all(k in old and v < old[k] + CHECK_WORSE for k, v in now.items())
-        if key in ("geen", "leeg"):
+        if key in ("geen", "leeg", "kwijt", "weg"):
             return set(now) <= set(old)
         return old == now
     except TypeError:                                        # met de hand aangepast bestand
@@ -7141,7 +7387,7 @@ def _pdf_para(pdf, x, y, text, maxw, size=9.0, col=PDF_TEXT, bold=False):
     return y
 
 
-def _pdf_cover(pdf, show, info, author, export_date, analysis, live=""):
+def _pdf_cover(pdf, show, info, author, export_date, analysis, live="", stand=""):
     """Voorblad: logo, 'Lensstudie', Show, de ingevulde projectgegevens, opmerking en wie het programma maakte."""
     w = pdf.cur["w"]
     x0 = 56.0
@@ -7164,7 +7410,7 @@ def _pdf_cover(pdf, show, info, author, export_date, analysis, live=""):
     fields = [(tx("cv_venue"), info.get("venue", "")), (tx("cv_client"), info.get("client", "")),
               (tx("cv_date"), info.get("showdate", "")), (tx("cv_author"), author),
               (tx("cv_rev"), tx("rev", info.get("revision", 1))), (tx("cv_export"), export_date),
-              (tx("cv_cams"), "%d  (%s)" % (len(analysis.cameras), ", ".join(lenses)) if analysis.cameras else ""), (tx("cv_calib"), live)]
+              (tx("cv_cams"), "%d  (%s)" % (len(analysis.cameras), ", ".join(lenses)) if analysis.cameras else ""), (tx("cv_calib"), live), (tx("cv_stand"), stand)]
     fields = [(k, str(v).strip()) for k, v in fields if str(v).strip()]
     colw = (w - 2 * x0) / 3.0
     for i, (lab, val) in enumerate(fields):
@@ -7699,11 +7945,12 @@ def _pdf_person_table(pdf, x, y, people, width, max_rows):
 
 
 def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None, parts=None, persons=(),
-               author="", occ=None, export_date=None, screens="naast", live=""):
+               author="", occ=None, export_date=None, screens="naast", live="", stand=""):
     """Het PDF-pakket: voorblad, (hoe lees je dit), overzicht, (opstelling), (multicam), (per camera),
     (Follow-Me-instellingen), (operator view). De analyse moet compleet zijn.
     project = Show (projectnaam); info = projectgegevens (project_info); parts = onderdelen aan/uit (pdf_parts);
     persons = [(persoon, z0)] (staan op de vloer z0); occ = OccIndex voor hun zichtlijn (None = zelf maken).
+    stand: naam van de stand van het decor (v0.047), leeg = geen standen.
     context: zaal en rig meetekenen. zones: gebieden met omtrek en naam op de plattegronden.
     -> lijst met paginatitels (in volgorde)."""
     info = project_info(info)
@@ -7881,7 +8128,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
     pages = [("cover", None, None, None)]
     if parts["howto"]:
         pages.append((tx("hw_title"), tx("hw_sub"), lambda: _pdf_howto(pdf, analysis, multi, parts["fm"]), "howto"))
-    pages.append((tx("ov_title"), tx("subtitle_model", CAMERA_MODEL), page_overview, "overview"))
+    pages.append((tx("ov_title"), tx("ov_stand", tx("subtitle_model", CAMERA_MODEL), stand) if stand else tx("subtitle_model", CAMERA_MODEL), page_overview, "overview"))
     if parts["heat"] and n_cam > 1:
         fit = pdf_plan_extent(stage, analysis, range(n_cam), False)
         out = [q for zn in zones or () for q in zn.corners()]                    # een zelf getekend gebied hoort er helemaal op
@@ -7921,7 +8168,7 @@ def export_pdf(path, project, stage, analysis, context=True, zones=(), info=None
         pdf.new_page()
         pdf.area_names = kind in ("multicam", "camera")          # op de andere pagina's geen namen van gebieden
         if fn is None:                                           # het voorblad; een camera mag gewoon 'cover' heten
-            _pdf_cover(pdf, show, info, author, export_date, analysis, live)
+            _pdf_cover(pdf, show, info, author, export_date, analysis, live, stand)
             titles.append(("cover", tx("pdf_doc")))
             continue
         _pdf_header(pdf, title, sub, show, info)
@@ -8737,6 +8984,24 @@ def file_stamp(path):
         return None
 
 
+class NoGc:
+    """Geen GC-pauzes tijdens zwaar werk; ook als er twee tegelijk bezig zijn (laden, en een stand op de achtergrond, v0.047). Na afloop wordt
+    de geometrie bevroren: die hoeft de GC nooit meer te bekijken."""
+    lock, busy = threading.Lock(), 0
+
+    def __enter__(self):
+        with NoGc.lock:
+            NoGc.busy += 1
+            gc.disable()
+
+    def __exit__(self, *_exc):
+        with NoGc.lock:
+            NoGc.busy -= 1
+            if not NoGc.busy:
+                gc.freeze()
+                gc.enable()
+
+
 def write_json(path, data):
     write_safe(path, json.dumps(data, indent=2, ensure_ascii=False))
 
@@ -8840,21 +9105,92 @@ ROLE_LABEL_LONG = {"heat": "Volgen", "obst": "Obstakel", None: "Klik om te kieze
 ROLE_MENU = {"heat": "Volgen", "obst": "Obstakel", None: "Niets"}
 
 
-class Layout:
-    """DXF-indeling: wat Heatmap (speelvlak) en Obstakel is, wat verborgen is, en de hoogste vloer."""
+class Stand:
+    """Een stand van het decor (v0.047), zoals 'Lift omlaag': wat er alleen in deze stand weg is, en welke losse delen op een andere hoogte
+    staan (moves: kenmerk -> hoogte van de bovenkant). Verandert nooit; een wijziging geeft een nieuwe Stand."""
 
-    def __init__(self, heat_layers=(), heat_blocks=(), obst_layers=(), obst_blocks=(), hidden=(), floor_max=None, auto=True):
+    def __init__(self, name, hidden=(), moves=()):
+        self.name = name
+        self.hidden = sorted(set((str(k), str(n)) for k, n in hidden))
+        self.moves = dict(moves)
+
+    def to_dict(self):
+        return {"name": self.name, "hidden": [list(t) for t in self.hidden], "moves": [[k, v] for k, v in sorted(self.moves.items())]}
+
+    @staticmethod
+    def from_dict(d):
+        hid = [(str(t[0]), str(t[1])) for t in d.get("hidden") or [] if isinstance(t, (list, tuple)) and len(t) == 2 and good_target(t)]
+        mov = [(str(t[0]), float(t[1])) for t in d.get("moves") or [] if isinstance(t, (list, tuple)) and len(t) == 2 and loose_split(t[0]) and
+               isinstance(t[1], (int, float)) and math.isfinite(t[1])]
+        return Stand(str(d.get("name") or "Stand")[:40], hid, mov)
+
+
+def good_target(t):
+    """Laag ("L"), blok ("B") of los deel ("P")?"""
+    return t[0] in ("L", "B") or t[0] == "P" and loose_split(t[1]) is not None
+
+
+def read_stands(d):
+    """Uit het projectbestand -> (verborgen losse delen in Basis, [Stand], welke openstaat). Oud of raar bestand: geen standen."""
+    d = d if isinstance(d, dict) else {}
+    base = [("P", str(k)) for k in d.get("base") or [] if loose_split(k)] if isinstance(d.get("base"), list) else []
+    out = []
+    for q in d.get("list") if isinstance(d.get("list"), list) else []:
+        if isinstance(q, dict) and len(out) < STAND_MAX:
+            out.append(Stand.from_dict(q))
+    now = d.get("open")
+    return base, out, now if isinstance(now, int) and 0 <= now <= len(out) else 0
+
+
+class Layout:
+    """DXF-indeling: wat Heatmap (speelvlak) en Obstakel is, wat verborgen is, en de hoogste vloer. Sinds v0.047 ook de standen: base = in
+    elke stand verborgen, stands = eigen standen, stand = welke openstaat (0 = Basis). hidden en moves gelden voor de open stand. In base en
+    hidden staan lagen ("L"), blokken ("B") en losse delen ("P", kenmerk)."""
+
+    def __init__(self, heat_layers=(), heat_blocks=(), obst_layers=(), obst_blocks=(), hidden=(), floor_max=None, auto=True, stands=(), stand=0):
         self.heat_layers = sorted(set(heat_layers))
         self.heat_blocks = sorted(set(heat_blocks))
         self.obst_layers = sorted(set(obst_layers))
         self.obst_blocks = sorted(set(obst_blocks))
-        self.hidden = sorted(set((k, n) for k, n in hidden))
+        self.base = sorted(set((k, n) for k, n in hidden))
+        self.stands = list(stands)
+        self.stand = stand if 0 <= stand <= len(self.stands) else 0
+        own = self.stands[self.stand - 1] if self.stand else None
+        self.hidden = self.base if own is None else sorted(set(self.base) | set(own.hidden))
+        self.moves = {} if own is None else {k: v for k, v in own.moves.items() if ("P", k) not in self.hidden}
         self.floor_max = floor_max
         self.auto = auto or bool(self.heat_layers or self.heat_blocks)     # zonder keuze: zelf een vloer zoeken (oude projecten)
 
     def key(self):
+        """Waar de tekening van afhangt. Namen van standen en wat er in een andere stand verandert, tellen niet."""
         return (tuple(self.heat_layers), tuple(self.heat_blocks), tuple(self.obst_layers), tuple(self.obst_blocks),
-                tuple(self.hidden), self.floor_max, self.auto)
+                tuple(self.hidden), self.floor_max, self.auto, tuple(sorted(self.moves.items())))
+
+    def copy(self, **new):
+        """Dezelfde indeling met iets anders; hidden = base."""
+        d = dict(heat_layers=self.heat_layers, heat_blocks=self.heat_blocks, obst_layers=self.obst_layers, obst_blocks=self.obst_blocks,
+                 hidden=self.base, floor_max=self.floor_max, auto=self.auto, stands=self.stands, stand=self.stand)
+        d.update(new)
+        return Layout(**d)
+
+    def plain(self):
+        """Geen losse delen en geen eigen verschillen: precies zoals voor v0.047."""
+        return not self.moves and self.hidden == self.base and not any(k == "P" for k, _n in self.base)
+
+    def ref(self):
+        """Dezelfde keuze zonder losse delen en standen: daar komen de gebieden vandaan."""
+        return self.copy(hidden=[t for t in self.base if t[0] != "P"], stands=(), stand=0)
+
+    def loose_keys(self):
+        """Alle losse delen in het project, van elke stand."""
+        return sorted({n for q in [self.base] + [s.hidden for s in self.stands] for k, n in q if k == "P"} | {k for s in self.stands for k in s.moves})
+
+    def renamed(self, fix):
+        """Losse delen met een ander kenmerk (nieuwe tekening): {oud: nieuw}."""
+        if not fix:
+            return self
+        to = lambda q: [(k, fix.get(n, n) if k == "P" else n) for k, n in q]
+        return self.copy(hidden=to(self.base), stands=[Stand(s.name, to(s.hidden), [(fix.get(k, k), v) for k, v in s.moves.items()]) for s in self.stands])
 
     def role(self, kind, name):
         """'heat', 'obst' of None voor een laag ('L') of blok ('B')."""
@@ -8866,8 +9202,7 @@ class Layout:
 
     def with_role(self, kind, name, role):
         """Nieuwe indeling met deze rol (None = Niets) voor één laag/blok."""
-        lay = Layout(self.heat_layers, self.heat_blocks, self.obst_layers, self.obst_blocks, self.hidden,
-                     self.floor_max, self.auto)
+        lay = self.copy()
         had = bool(self.heat_layers or self.heat_blocks)
         for lst_role, lst in (("heat", lay.heat_layers if kind == "L" else lay.heat_blocks),
                               ("obst", lay.obst_layers if kind == "L" else lay.obst_blocks)):
@@ -8882,16 +9217,46 @@ class Layout:
             lay.auto = self.auto or bool(lay.heat_layers or lay.heat_blocks)
         return lay
 
+    def _own(self, edit):
+        """Nieuwe indeling waarin de open stand is aangepast: edit(verborgen, hoogtes)."""
+        s = self.stands[self.stand - 1]
+        hid, mov = set(s.hidden), dict(s.moves)
+        edit(hid, mov)
+        new = list(self.stands)
+        new[self.stand - 1] = Stand(s.name, hid, mov)
+        return self.copy(stands=new)
+
     def with_hidden(self, kind, name, hide):
-        h = set(self.hidden)
-        if hide:
-            h.add((kind, name))
+        """Verbergen in de open stand (in Basis: in alle standen). Weer tonen haalt hem overal weg waar hij nu verborgen is."""
+        t = (kind, name)
+        if self.stand == 0 or not hide and t in self.base:
+            base = set(self.base)
+            (base.add if hide else base.discard)(t)
+            lay = self.copy(hidden=base)
+            if self.stand == 0:
+                return lay
         else:
-            h.discard((kind, name))
-        return Layout(self.heat_layers, self.heat_blocks, self.obst_layers, self.obst_blocks, h, self.floor_max, self.auto)
+            lay = self
+        return lay._own(lambda hid, mov: (hid.add if hide else hid.discard)(t))
+
+    def with_move(self, key, top):
+        """Los deel op een andere hoogte in de open stand; None = weer zoals getekend. In Basis kan dat niet: die is de tekening."""
+        if self.stand == 0:
+            return self
+        box = loose_split(key)[2]
+
+        def edit(hid, mov):
+            if top is None or abs(top - box[5]) < 0.005:
+                mov.pop(key, None)
+            else:
+                mov[key] = round(top, 3)
+        return self._own(edit)
+
+    def with_stand(self, k):
+        return self.copy(stand=k)
 
     def with_floor_max(self, fmax):
-        return Layout(self.heat_layers, self.heat_blocks, self.obst_layers, self.obst_blocks, self.hidden, fmax, self.auto)
+        return self.copy(floor_max=fmax)
 
 
 def repaired_names(groups):
@@ -8904,12 +9269,12 @@ def repaired_names(groups):
 def repair_layout(lay, groups):
     """Indeling uit een ouder project met de namen zoals ze echt in de tekening staan; niets te doen = dezelfde Layout."""
     fix = repaired_names(groups)
-    named = list(lay.heat_layers) + list(lay.heat_blocks) + list(lay.obst_layers) + list(lay.obst_blocks) + [n for _k, n in lay.hidden]
+    named = list(lay.heat_layers) + list(lay.heat_blocks) + list(lay.obst_layers) + list(lay.obst_blocks) + [n for k, n in lay.base if k != "P"]
     if not any(n in fix for n in named):
         return lay
     new = lambda q: [fix.get(n, n) for n in q]
-    return Layout(new(lay.heat_layers), new(lay.heat_blocks), new(lay.obst_layers), new(lay.obst_blocks), [(k, fix.get(n, n)) for k, n in lay.hidden],
-                  lay.floor_max, lay.auto)
+    return lay.copy(heat_layers=new(lay.heat_layers), heat_blocks=new(lay.heat_blocks), obst_layers=new(lay.obst_layers), obst_blocks=new(lay.obst_blocks),
+                    hidden=[(k, fix.get(n, n)) for k, n in lay.base])
 
 
 def dxf_cache_paths(path):
@@ -8953,6 +9318,10 @@ class DxfScene:
         self._pick = None
         self._pick_lock = threading.Lock()
         self._print = None
+        self._loose = {}                     # (laag/blok, kleinste stukken) -> [LoosePart] (v0.047)
+        self._shifted = {}                   # losse delen weg of verplaatst -> (geo, pre), de laatste paar
+        self._stages = {}                    # StageModel per stand, de laatste paar: wisselen gaat dan direct
+        self._stage_lock = threading.RLock()
         self.cache_path = None
         self.cache_note = ""
         self.stamp = None
@@ -8961,12 +9330,8 @@ class DxfScene:
     # ---- openen ----
     @classmethod
     def open(cls, path, unit=None, progress=None, use_cache=True, write_cache=True):
-        gc.disable()          # miljoenen tijdelijke objecten: geen GC-pauzes tijdens het laden
-        try:
+        with NoGc():
             return cls._open(path, unit, progress, use_cache, write_cache)
-        finally:
-            gc.freeze()       # geometrie nooit meer laten scannen: geen haperingen achteraf
-            gc.enable()
 
     @classmethod
     def _open(cls, path, unit, progress, use_cache, write_cache):
@@ -9091,14 +9456,117 @@ class DxfScene:
     def stage(self, layout, progress=None):
         if progress is not None:
             progress("Speelvlak bepalen", 0.9)
-        gc.disable()
-        try:
-            return build_stage(self.geo, layout.obst_layers, layout.obst_blocks, layout.heat_layers,
-                               layout.heat_blocks, layout.floor_max, pre=self.pre, hidden=layout.hidden,
-                               auto=layout.auto)
-        finally:
-            gc.freeze()
-            gc.enable()
+        with self._stage_lock, NoGc():               # de standen rekenen op de achtergrond mee
+            if layout.plain() and not layout.stands:
+                self._stages.clear()
+                return self._build(layout, self.geo, self.pre)
+            return self._kept(layout)
+
+    def _build(self, layout, geo, pre, least=None):
+        return build_stage(geo, layout.obst_layers, layout.obst_blocks, layout.heat_layers, layout.heat_blocks, layout.floor_max, pre=pre,
+                           hidden=layout.hidden, auto=layout.auto, least=least)
+
+    def _kept(self, layout):
+        """StageModel van een stand; de laatste paar blijven klaarstaan."""
+        key = layout.key()
+        st = self._stages.get(key)
+        if st is None:
+            if layout.plain():
+                st = self._build(layout, self.geo, self.pre)
+            else:
+                ref = self._kept(layout.ref())
+                st = self._build(layout, *self._edited(layout), ref.auto_floor_max)
+                st.ref = ref
+        else:
+            del self._stages[key]                    # achteraan zetten: net gebruikt
+        lru_put(self._stages, key, st, STAGE_KEEP + 1)
+        return st
+
+    # ---- losse delen (v0.047) ----
+    def parts(self):
+        """De voorbereide stukken van de tekening (StageParts); de eerste keer maken."""
+        with self._stage_lock:
+            if self.pre.get("parts") is None:
+                self.pre["parts"] = StageParts(self.geo, self.pre)
+            return self.pre["parts"]
+
+    def loose(self, target, fine=False):
+        """Losse delen van een laag of blok -> [LoosePart]. Leeg als hij maar uit één deel bestaat, geen vlakken heeft of te groot is.
+        fine = in de kleinste stukken, zie find_loose."""
+        got = self._loose.get((target, fine))
+        if got is None:
+            sp, groups = self.parts(), self.members(target)
+            n = sum(len(sp.tris[g]) for g in groups)
+            got = find_loose(sp, groups, *target, fine=fine) if 0 < n <= LOOSE_MAX else []
+            self._loose[target, fine] = got = got if len(got) > 1 else []
+        return got
+
+    def loose_part(self, key):
+        """LoosePart bij een kenmerk, of None als hij niet in deze tekening zit."""
+        kind, name, _b = loose_split(key)
+        return next((p for fine in (False, True) for p in self.loose((kind, name), fine) if p.key == key), None)
+
+    def loose_at(self, g, x, y, tol, gone=(), fine=False):
+        """Kenmerk van het losse deel onder (x, y) in het blok (of de laag) van groep g: de dichtstbijzijnde lijn, bij gelijke afstand het
+        hoogste deel. gone = delen die er nu niet zijn."""
+        best, sp = None, self.parts()
+        for p in self.loose(self.target(g), fine):
+            b = p.box
+            if p.key in gone or not (b[0] - tol <= x <= b[3] + tol and b[1] - tol <= y <= b[4] + tol):
+                continue
+            d = min((_dist2_seg(x, y, a[0], a[1], c[0], c[1]) for h, its in p.items.items()
+                     for lines, qs in zip((sp.segs[h], sp.con_long[h], sp.con_short[h]), its[1:]) for a, c in (lines[q] for q in qs)), default=None)
+            if d is not None and d <= tol * tol and (best is None or (round(d, 6), -b[5]) < best[:2]):
+                best = (round(d, 6), -b[5], p.key)
+        return None if best is None else best[2]
+
+    def loose_lines(self, key):
+        """Lijnen van een los deel op de plattegrond [(x0, y0, x1, y1)], voor het oplichten."""
+        p, sp = self.loose_part(key), self.parts()
+        if p is None:
+            return []
+        return [(a[0], a[1], b[0], b[1]) for g, its in p.items.items() for lines, qs in zip((sp.segs[g], sp.con_long[g]), its[1:3])
+                for a, b in (lines[q] for q in qs) if abs(a[0] - b[0]) + abs(a[1] - b[1]) > 0.02]
+
+    def find_again(self, keys):
+        """Losse delen in deze tekening terugvinden -> ({oud kenmerk: nieuw}, [niet gevonden]). Zelfde plek en maat, of iets verschoven na
+        een nieuwe export."""
+        fix, lost, took = {}, [], set()
+        for key in keys:
+            if self.loose_part(key) is not None:
+                took.add(key)
+        for key in keys:
+            if key in took:
+                continue
+            kind, name, b = loose_split(key)
+            best = None
+            for p in self.loose((kind, name)) + self.loose((kind, name), True):
+                q = p.box
+                if p.key in took or any(abs((q[a + 3] - q[a]) - (b[a + 3] - b[a])) > LOOSE_SIZE for a in range(3)):
+                    continue
+                d = math.sqrt(sum(((q[a] + q[a + 3] - b[a] - b[a + 3]) / 2.0) ** 2 for a in range(3)))
+                if d <= LOOSE_FAR and (best is None or d < best[0]):
+                    best = (d, p.key)
+            if best is None:
+                lost.append(key)
+            else:
+                fix[key] = best[1]
+                took.add(best[1])
+        return fix, lost
+
+    def _edited(self, layout):
+        """(geo, pre) met de losse delen van deze stand weg of verplaatst."""
+        want = [(n, None) for k, n in layout.hidden if k == "P"] + sorted(layout.moves.items())
+        edits = [(p, None if top is None else top - p.box[5]) for p, top in ((self.loose_part(k), top) for k, top in want) if p is not None]
+        if not edits:
+            return self.geo, self.pre
+        key = tuple((p.key, dz) for p, dz in edits)
+        got = self._shifted.pop(key, None)
+        if got is None:
+            self.parts()
+            got = shifted_parts(self.geo, self.pre, edits)
+        lru_put(self._shifted, key, got, STAGE_KEEP)
+        return got
 
     # ---- aanwijzen ----
     def prepare_pick(self):
@@ -10225,10 +10693,24 @@ def setup_changed(a, b, now=0):
     return max(0, min(k, len(b) - 1))
 
 
+def stand_changed(a, b, now=0):
+    """Welke stand (0 = Basis) moet open na de stap van a naar b? a en b: standen als dict. Zelfde regels als bij opstellingen."""
+    if a == b:
+        return min(now, len(b))
+    k = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), min(len(a), len(b)))
+    if len(b) < len(a):                                      # er ging er een weg
+        return now if 0 < now <= k else min(max(0, now - 1), len(b)) if now else 0
+    if len(a) == len(b) and 0 < now <= len(b) and a[now - 1] != b[now - 1]:
+        return now
+    return k + 1
+
+
 def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, obstacles=(),
                     obst_layers=(), obst_blocks=(), multicam=False, floor_layers=(), floor_blocks=(), zones=(),
                     context=True, floor_max=None, zones_pdf=True, persons=(), info=None, parts=None, hidden=(), quality=None, fm_origin=None,
-                    area_parts=(), names=None, auto=True, screens="naast", setups=(), setup=0, result=None, dxf_from=None, pdf_check=None):
+                    area_parts=(), names=None, auto=True, screens="naast", setups=(), setup=0, result=None, dxf_from=None, pdf_check=None,
+                    stands=(), stand=0):
+    loose = sorted(n for k, n in hidden if k == "P")
     return {
         "app": APP_NAME,
         "version": VERSION,
@@ -10255,7 +10737,7 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         "persons": [p.to_dict() for p in persons],
         "info": project_info(info),
         "pdf_parts": pdf_parts(parts),
-        "hidden": [[k, n] for k, n in sorted(set((k, n) for k, n in hidden))],
+        "hidden": [[k, n] for k, n in sorted(set((k, n) for k, n in hidden)) if k != "P"],
         "quality": None if quality is None else list(quality),     # v0.033: eigen grenzen [Goed, Matig]; None = ijking
         "fm_origin": list(valid_origin(fm_origin)),                # v0.034: nulpunt van Follow-Me in de tekening
         "monitors": screens,                                       # v0.040: schermen naast of boven elkaar
@@ -10263,6 +10745,7 @@ def project_to_dict(project, dxf, unit, target_h, res_name, heat_mode, cameras, 
         **({"dxf_from": dxf_from} if dxf_from else {}),            # v0.044.2: bron van de kopie in de map DXF
         **({"result": result} if result else {}),                  # v0.044: antwoorden van Show afronden
         **({"pdf_check": pdf_check} if pdf_check and any(pdf_check.values()) else {}),       # v0.046: genegeerde punten en de laatste PDF
+        **({"stands": {"base": loose, "list": [q.to_dict() for q in stands], "open": stand}} if stands or loose else {}),      # v0.047: standen van het decor
     }
 
 
@@ -10270,7 +10753,7 @@ KNOWN_KEYS = frozenset("""app version project dxf unit target_height resolution 
 floor_blocks zones parts auto_floor names context floor_max zones_pdf persons info pdf_parts hidden quality fm_origin monitors setups dxf_from result
 name lens x y z pan tilt roll color mc flip areas mon live id active against w d h rot level pts hz cx cy off who island old angle area rim origin newest
 venue client showdate revision note howto heat setup fm operator path time
-pdf_check ignored last sig rev""".split())
+pdf_check ignored last sig rev dxf stands base list open moves""".split())
 
 
 def carry_unknown(old, new):
@@ -10283,7 +10766,7 @@ def carry_unknown(old, new):
         if k not in new:
             if k not in KNOWN_KEYS:
                 out[k] = v
-        elif k in ("names", "result", "live", "dxf_from", "pdf_check"):
+        elif k in ("names", "result", "live", "dxf_from", "pdf_check", "moves"):
             continue
         elif isinstance(v, dict):
             out[k] = carry_unknown(v, new[k])
@@ -10318,6 +10801,7 @@ def project_from_dict(data):
     setups, setup = read_setups(data, Setup("Opstelling 1", cams, multicam, screens))
     fix_ids(data, setups)
     src = data.get("dxf_from")
+    loose, stands, stand = read_stands(data.get("stands"))
     if version_tuple(str(data.get("version") or "")) < (0, 44, 4):          # namen met é, ö … stonden verkeerd in de tekening
         data = dict(data, hidden=[[k, old_name(str(n))] for k, n in data.get("hidden", [])],
                     **{q: [old_name(str(v)) for v in data.get(q, [])] for q in ("obstacle_layers", "obstacle_blocks", "floor_layers", "floor_blocks")})
@@ -10345,7 +10829,9 @@ def project_from_dict(data):
         "auto": bool(data.get("auto_floor", True)),
         "context": bool(data.get("context", True)),
         "floor_max": _num_or_none(data.get("floor_max")),
-        "hidden": [(str(k), str(n)) for k, n in data.get("hidden", []) if k in ("L", "B")],
+        "hidden": [(str(k), str(n)) for k, n in data.get("hidden", []) if k in ("L", "B")] + loose,
+        "stands": stands,                                    # v0.047; oud bestand: geen standen
+        "stand": stand,
         "zones_pdf": bool(data.get("zones_pdf", True)),
         "persons": [Person.from_dict(p) for p in data.get("persons", []) if isinstance(p, dict)],
         "info": project_info(data.get("info")),              # v0.028; oud bestand: revisie 1, rest leeg
@@ -11421,7 +11907,8 @@ class TrackPanel:
     """De lijst in Tracking area (v0.037), getekend op een canvas. Drie groepen:
       Volgen     stukken uit de tekening ("part") en zelf getekende gebieden ("zone"), met een rondje per camera
       Obstakels  zelf getekende blokken ("obst") en blokken/lagen uit de tekening ("world")
-      Verborgen  blokken/lagen die niet getekend worden ("hid")
+      Anders in deze stand   losse delen die in de open stand op een andere hoogte staan ("mov", v0.047)
+      Verborgen  blokken, lagen en losse delen die niet getekend worden ("hid")
     Interface: refresh(), select((soort, wat)), sel, focus ("zone"/"obst"/"world": wie de velden en grepen krijgt),
     rows (wat er staat, voor klikken en de zelftest), rename(), delete(), toggle(rij, camera)."""
     ROW, HEAD, CHIP = 30, 26, 20
@@ -11471,8 +11958,18 @@ class TrackPanel:
         obst = [("obst", i, o.name, None) for i, o in enumerate(app.obstacles)]
         obst += [("world", ("B", n), app.world_name(("B", n)), None) for n in lay.obst_blocks]
         obst += [("world", ("L", n), app.world_name(("L", n)), None) for n in lay.obst_layers]
+        mov = [("mov", ("P", k), app.world_name(("P", k)), None) for k in sorted(lay.moves)]
         hid = [("hid", t, app.world_name(t), None) for t in lay.hidden]
-        return [("Volgen", follow)] + ([("Obstakels", obst)] if obst else []) + ([("Verborgen", hid)] if hid else [])
+        return [("Volgen", follow)] + [(kop, q) for kop, q in (("Obstakels", obst), ("Anders in deze stand", mov), ("Verborgen", hid)) if q]
+
+    def side(self, kind, what):
+        """Tekst rechts in de regel: de hoogte, of in welke stand iets verborgen is."""
+        app, lay = self.app, self.app.layout()
+        if what[0] == "P" and what[1] in app.loose_lost:
+            return "niet in tekening"
+        if kind == "mov":
+            return fmt(lay.moves[what[1]], 2, "m") if what[1] in lay.moves else ""
+        return "" if not lay.stands else "alle standen" if what in lay.base else "deze stand"
 
     def refresh(self):
         """Opnieuw tekenen, hooguit één keer per ronde."""
@@ -11529,6 +12026,16 @@ class TrackPanel:
                     if cams and not any(chips):
                         t = cv.create_text(right - S(2), mid, text="geen camera", anchor="e", fill=THEME["miss"], font=fs, tags="geen")
                         right = cv.bbox(t)[0]
+                if kind in ("mov", "hid"):                       # rechts: met één klik terug (v0.047)
+                    t = cv.create_text(right, mid, text="Terug" if kind == "mov" else "Toon", anchor="e", fill=COL_ACCENT, font=fs, tags="terug")
+                    back = cv.bbox(t)[0] - S(4)
+                    right = back - S(6)
+                    side = self.side(kind, what)
+                    if side:
+                        t = cv.create_text(right, mid, text=side, anchor="e", fill=THEME["miss"] if side == "niet in tekening" else COL_MUTED, font=fs, tags="waar")
+                        right = cv.bbox(t)[0]
+                else:
+                    back = None
                 room = right - S(26) - S(6)
                 text = name
                 while meas.measure(text) > room and len(text) > 3:
@@ -11538,7 +12045,7 @@ class TrackPanel:
                     app.cut_item(cv, item, name)
                     self._tipped = True
                 self.rows.append({"kind": kind, "what": what, "name": name, "y0": y, "y1": y + S(self.ROW), "chips": boxes,
-                                  "on": chips})
+                                  "on": chips, "back": back})
                 y += S(self.ROW)
             y += S(8)
         cv.configure(scrollregion=(0, 0, w, y))
@@ -11562,7 +12069,7 @@ class TrackPanel:
         self.sel = sel
         self.refresh()
         app = self.app
-        if sel is not None and sel[0] in ("world", "hid"):
+        if sel is not None and sel[0] in ("world", "hid", "mov"):
             app.world_select([sel[1]])
         elif app.world_sel and app.mode != "pick":
             app.world_select([])
@@ -11619,10 +12126,12 @@ class TrackPanel:
                 self.app.toggle_area(i, r["name"])
                 return
         self.select((r["kind"], r["what"]))
+        if r["back"] is not None and ev.x >= r["back"]:
+            self.delete()
 
     def _double(self, ev):
         r = self.row_at(ev)
-        if r is None or any(x0 <= ev.x <= x1 for x0, x1, _i in r["chips"]):
+        if r is None or r["back"] is not None and ev.x >= r["back"] or any(x0 <= ev.x <= x1 for x0, x1, _i in r["chips"]):
             return self._press(ev) if r is not None else None
         self.select((r["kind"], r["what"]))
         self.rename()
@@ -11657,13 +12166,13 @@ class TrackPanel:
         if r["kind"] in ("zone", "obst"):
             m.add_command(label="Kopie", command=self.copy)
             m.add_command(label="Plaats op tekening", command=self.app._shapes(r["kind"]).start_place)
-        if r["kind"] in ("world", "hid"):
+        if r["kind"] in ("world", "hid", "mov"):
             m.add_command(label="Info", command=lambda: self.app.world_info([r["what"]]))
             if r["kind"] == "world":
                 m.add_command(label="Volgen", command=lambda: self.app.world_set_role([r["what"]], "heat"))
                 m.add_command(label="Verbergen", command=lambda: self.app.world_hide([r["what"]]))
         m.add_separator()
-        m.add_command(label="Tonen" if r["kind"] == "hid" else "Wissen", command=self.delete)
+        m.add_command(label={"hid": "Tonen", "mov": "Terug naar de tekening"}.get(r["kind"], "Wissen"), command=self.delete)
         self.app.popup(m, ev.x_root, ev.y_root)
 
     def copy(self):
@@ -11684,6 +12193,8 @@ class TrackPanel:
             app.remove_part(what)
         elif kind == "world":
             app.world_set_role([what], None)
+        elif kind == "mov":
+            app.world_move([what], None)
         else:
             app.world_hide([what], False)
         app._on_left_tab()
@@ -11739,6 +12250,38 @@ class PartProps:
         self.info.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         self.lbl_info = ttk.Label(fr, text="", style="Muted.TLabel", justify="left", wraplength=app.S(400))
         self.lbl_info.grid(row=3, column=0, sticky="w", pady=(10, 0))
+        mv = self.move_box = ttk.Frame(fr, style="Inner.TFrame")                  # los deel op een andere hoogte (v0.047)
+        mv.grid(row=4, column=0, sticky="ew")
+        self.lbl_move = ttk.Label(mv, text="Hoogte bovenkant (m)", style="Muted.TLabel")
+        self.lbl_move.grid(row=0, column=0, sticky="w", pady=(10, 0))
+        self.move = HeightField(app, mv, self._move_info, self._move_set)
+        self.move.entry.grid(row=1, column=0, sticky="w")
+        self.move.note.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.btn_level = ttk.Button(mv, text="Gelijk met vloer ernaast", style="Soft.TButton", width=0, command=self._level)
+        self.btn_level.grid(row=1, column=1, sticky="w", padx=(8, 0))
+
+    def _moving(self):
+        """Kenmerk van het gekozen losse deel dat op een andere hoogte staat, of None."""
+        sel = self.app.track.sel
+        return sel[1][1] if sel is not None and sel[0] == "mov" else None
+
+    def _move_info(self):
+        k = self._moving()
+        z = None if k is None else loose_split(k)[2][5]
+        return None if k is None else (z, z, 1.0, self.app.layout().moves.get(k))
+
+    def _move_set(self, v):
+        k = self._moving()
+        if k is not None:
+            self.app.world_move([("P", k)], v)
+
+    def _level(self):
+        k = self._moving()
+        z = None if k is None else self.app.floor_beside([k])
+        if z is None:
+            self.app.status("Er ligt geen vloer naast dit deel.")
+        elif k is not None:
+            self.app.world_move([("P", k)], z)
 
     def part(self):
         sel = self.app.track.sel
@@ -11762,13 +12305,18 @@ class PartProps:
         if sel is None:
             return
         kind, what = sel
+        if kind == "mov":
+            self.move.show()
+            self.move_box.grid()
+        else:
+            self.move_box.grid_remove()
         if kind == "part":
             self.var_name.set(what.name)
             self.height.show()
             self.info.show(what.name)
             self.area_box.grid()
             self.lbl_info.grid_remove()
-        elif kind in ("world", "hid"):
+        elif kind in ("world", "hid", "mov"):
             self.var_name.set(self.app.world_name(what))
             self.area_box.grid_remove()
             self.lbl_info.configure(text="\n".join(self.app.world_lines(what)))
@@ -11777,12 +12325,15 @@ class PartProps:
     def apply(self):
         name = self.var_name.get().strip()
         sel = self.app.track.sel
-        if sel is None or sel[0] not in ("part", "world", "hid"):
+        if sel is None or sel[0] not in ("part", "world", "hid", "mov"):
             return
         old = sel[1].name if sel[0] == "part" else self.app.world_name(sel[1])
         if name and name != old:
             self.app.rename_track(sel, name)
-        self.height.apply()
+        if sel[0] == "part":
+            self.height.apply()
+        elif sel[0] == "mov" and self.app.track.sel == sel:
+            self.move.apply()
 
 
 class TrackShapes(ShapeSet):
@@ -12242,9 +12793,23 @@ def hist_label(before, after):
         k = setup_changed(sa, sb)
         a.update({q: sa[k][q] for q in ("cameras", "multicam", "monitors")})
         b.update({q: sb[k][q] for q in ("cameras", "multicam", "monitors")})
+    ta, tb = a.get("stands", []), b.get("stands", [])
+    names = b.get("names", {})
+    if ta != tb:
+        k = next((i for i in range(min(len(ta), len(tb))) if ta[i] != tb[i]), min(len(ta), len(tb)))
+        if len(ta) != len(tb):
+            return "Stand '%s' %s" % ((tb if len(tb) > len(ta) else ta)[k]["name"], "toegevoegd" if len(tb) > len(ta) else "gewist"), None, ("track", None)
+        qa, qb = ta[k], tb[k]
+        if qa["name"] != qb["name"]:
+            return "Naam van stand '%s'" % qb["name"], None, ("track", None)
+        word = lambda t: names.get("%s:%s" % tuple(t)) or (loose_name(t[1]) if t[0] == "P" else t[1])
+        for what, diff in (("verborgen", [t for t in qb["hidden"] if t not in qa["hidden"]]), ("weer getoond", [t for t in qa["hidden"] if t not in qb["hidden"]]),
+                           ("andere hoogte", [("P", q[0]) for q in qb["moves"] if q not in qa["moves"]]),
+                           ("weer zoals getekend", [("P", q[0]) for q in qa["moves"] if q[0] not in [v[0] for v in qb["moves"]]])):
+            if diff:
+                return "%s: %s%s %s" % (qb["name"], word(diff[0]), " …" if len(diff) > 1 else "", what), None, ("track", None)
     la, lb = a.get("layout"), b.get("layout")
     if la != lb and la and lb:
-        names = b.get("names", {})
         for k, word, kinds in ((0, "Volgen", "L"), (1, "Volgen", "B"), (2, "Obstakel", "L"), (3, "Obstakel", "B")):
             diff = sorted(set(lb[k]) - set(la[k]))
             if diff:
@@ -12253,7 +12818,8 @@ def hist_label(before, after):
         hid_a, hid_b = [tuple(h) for h in la[4]], [tuple(h) for h in lb[4]]
         for word, diff in (("Verborgen", sorted(set(hid_b) - set(hid_a))), ("Weer getoond", sorted(set(hid_a) - set(hid_b)))):
             if diff:
-                return "%s: %s%s" % (word, diff[0][1], " …" if len(diff) > 1 else ""), None, ("track", None)
+                t = diff[0]
+                return "%s: %s%s" % (word, names.get("%s:%s" % t) or (loose_name(t[1]) if t[0] == "P" else t[1]), " …" if len(diff) > 1 else ""), None, ("track", None)
         if la[5] != lb[5]:
             return "Hoogste vloer", None, ("track", None)
         return "Gebied uit de tekening gewist", None, ("track", None)
@@ -12481,7 +13047,7 @@ def help_values():
     good, fair = DEFAULT_THRESHOLDS
     return {"goed": fmt(good, 0), "slecht": fmt(fair, 0), "persoon": fmt(good * PERSON_HEIGHT, 0), "plat": fmt(ANGLE_FLAT, 0),
             "steil": fmt(ANGLE_STEEP, 0), "vrij": fmt(MIN_HEADROOM, 0), "mist": fmt(MISS_MIN, 0), "shows": IJKING_SHOWS,
-            "opstellingen": SETUP_MAX, "live": fmt(LIVE_WARN, 0), "minuten": AUTOSAVE_S // 60, "dagen": AUTOSAVE_DAYS, "lenzen": len(LENSES), "kier": fmt(PART_GAP, 0), "versie": VERSION}
+            "opstellingen": SETUP_MAX, "standen": STAND_MAX, "live": fmt(LIVE_WARN, 0), "minuten": AUTOSAVE_S // 60, "dagen": AUTOSAVE_DAYS, "lenzen": len(LENSES), "kier": fmt(PART_GAP, 0), "versie": VERSION}
 
 
 HELP = [
@@ -12605,13 +13171,37 @@ In een grote tekening zit alles, ook dingen die niet in de weg hangen of niet do
 """),
     HelpTopic("verbergen", 1, "Iets verbergen", "Hoe haal ik iets uit beeld?",
               "verbergen weg weghalen verwijderen onzichtbaar tonen stoelen rommel uit de tekening hide", "aanwijzen",
-              ("lagen", "context", "obstakel"), None, """
+              ("standen", "lagen", "context", "obstakel"), None, """
 1. Klik op **Aanwijzen** en klik aan wat weg mag.
 2. Kies **Verbergen**.
 
-Wat verborgen is, wordt niet getekend en blokkeert niets. In de lijst staat het onder **Verborgen**. Daar haal je het ook weer terug.
+Wat verborgen is, wordt niet getekend en blokkeert niets. In de lijst staat het onder **Verborgen**. Klik daar op **Toon** om het terug te halen.
+
+# Maar een deel van een blok?
+Zit een lift in hetzelfde blok als je podium? Kies in het menu **Alleen dit deel**. Daarna kun je alleen dat deel verbergen of op een andere hoogte zetten.
 
 Wil je alleen even rust in beeld? Gebruik dan het oogje boven de tekening. Dat verandert niets aan je project.
+"""),
+    HelpTopic("standen", 1, "Standen: lift omhoog, lift omlaag", "Mijn decor beweegt tijdens de show. Hoe reken ik dat door?",
+              "stand standen decor lift liften omhoog omlaag bewegen beweegt hoogte zakken los deel alleen dit deel verplaatsen basis automation doek", "stand",
+              ("verbergen", "waarden", "pdf"), None, """
+1. Klik op **Aanwijzen** en klik op de rand van de lift.
+2. Kies **Alleen dit deel**. Is de lift gelijk met het podium getekend, dan heet het **Alleen dit stuk**. Bij meer liften: houd daarna **Shift** vast en klik de andere erbij.
+3. Kies **Andere hoogte…** en typ de nieuwe hoogte, of klik op **Gelijk met vloer ernaast**.
+4. Sta je in Basis, geef dan de nieuwe stand een naam, zoals 'Lift omlaag'. In een eigen stand verandert de hoogte meteen.
+
+Boven de tekening staat nu de keuzelijst **Stand**. Daar wissel je, maak je nog een stand, of verander en wis je de open stand. Je kunt er {standen} maken.
+
+# Basis
+**Basis** is de tekening zoals hij uit SCAD komt. Verberg je iets in Basis, dan is het in alle standen weg. Verberg je iets in een andere stand, dan is het alleen daar weg.
+
+# Wat verandert er mee?
+Camera's, gebieden en opstellingen zijn in elke stand gelijk. Alleen het decor staat anders. In **Waarden** zie je per stand hoe goed de camera het ziet, de slechtste bovenaan. In de PDF komt de stand die openstaat, met zijn naam.
+
+# Kun je de lift niet los kiezen?
+Dan zit hij in de tekening vast aan het podium. Teken hem in SCAD los, met een kier van een paar millimeter.
+
+!Laat een lift liever zakken dan hem te verbergen. Verbergen laat een gat in je podium achter.
 """),
     HelpTopic("lagen", 1, "Lagen en blokken", "Waar vind ik alles uit de tekening?",
               "lagen blokken layer block lijst zoeken wereld alles hoogste vloer solids naam", "lagen", ("podium", "verbergen"), None, """
@@ -15171,6 +15761,108 @@ class SetupStats:
                 self.an = None
 
 
+class StandStats:
+    """Dekking per stand van het decor (v0.047), voor Waarden en de controlelijst. De open stand komt uit de gewone analyse; de andere rekent
+    een thread helemaal uit (tekening, raster, zichtlijn), zodat het venster blijft werken.
+    Interface: wake() (er zijn standen), ready(), rows(camera) -> [(stand, naam, dekking of None)], split(k, camera)."""
+    WAIT = 400                 # ms tussen twee keer kijken
+
+    def __init__(self, app):
+        self.app, self.done, self.keep = app, {}, {}          # stand -> (sleutel, {camera: (split, hall)}); en wat er opnieuw te gebruiken is
+        self._job, self._busy, self._last, self._shown = None, None, None, None
+
+    def wake(self):
+        if self._job is None:
+            self._job = self.app.root.after(self.WAIT, self.tick)
+
+    def key(self, k):
+        """Waar de cijfers van stand k van afhangen (namen en kleuren niet)."""
+        app, an = self.app, self.app.analysis
+        lay = app.layout().with_stand(k)
+        return (id(app.scene), lay.key(), lay.ref().key(), tuple((c.id, camera_key(c, an.target_h, an.res), c.no_area(), tuple(c.areas or ())) for c in an.cameras),
+                tuple(z.key() + (z.name,) for z in app.zones), tuple(p.key() + (p.name,) for p in app.parts), tuple(o.key() for o in app.obstacles), an.quality)
+
+    def _able(self):
+        app, an = self.app, self.app.analysis
+        return (app.stage is not None and not app._loading and app.world_pending is None and app.drag is None and app._analysis_usable() and
+                not an.grid.coarse and an.complete and not app.previewing() and not app._blind and bool(app.cameras))
+
+    def ready(self):
+        """Zijn alle standen voor nu uitgerekend?"""
+        lay = self.app.layout()
+        return self._able() and all(k == lay.stand or self.done.get(k, (None,))[0] == self.key(k) for k in range(len(lay.stands) + 1))
+
+    def split(self, k, cam):
+        """(split, hall) van deze camera in stand k, of None als dat nog niet bekend is."""
+        app, an = self.app, self.app.analysis
+        if k == app.stand and app._analysis_usable() and not app._loading:
+            i = same_camera(an.cameras, cam.id)
+            return None if i is None else (an.stats[i]["split"], an.stats[i]["hall"])
+        if not self._able():
+            return None
+        got = self.done.get(k)
+        return got[1].get(cam.id) if got is not None and got[0] == self.key(k) else None
+
+    def rows(self, cam):
+        """Per stand de dekking van deze camera, slechtste voorop (minste goed en matig samen, dan minste goed); wat nog niet bekend is
+        of waar zijn gebied er niet is achteraan."""
+        out = [(k, name, self.split(k, cam)) for k, name in enumerate(self.app.stand_names())]
+        return sorted(out, key=lambda q: (q[2] is None or not any(q[2][0]), (0.0, 0.0) if q[2] is None else (round(q[2][0][0] + q[2][0][1], 3), q[2][0][0]), q[0]))
+
+    def tick(self):
+        self._job = None
+        app = self.app
+        if not app.stands:
+            self.done, self.keep = {}, {}
+            return
+        if self._able() and self._busy is None:
+            keys = [self.key(k) for k in range(len(app.stands) + 1)]
+            todo = next((k for k, q in enumerate(keys) if k != app.stand and self.done.get(k, (None,))[0] != q), None)
+            if todo is not None and keys == self._last:           # even niets veranderd: nu rekenen
+                self._start(todo, keys[todo])
+            self._last = keys
+        now = (app.stand, self.ready(), app.sel, len(app.stands))
+        if now != self._shown:
+            self._shown = now
+            app.invalidate("values", throttle=True)
+        self.wake()
+
+    def _start(self, k, key):
+        app, an = self.app, self.app.analysis
+        self._busy = key
+        lay, scene = app.layout().with_stand(k), app.scene
+        cams, zones = [c.copy() for c in an.cameras], [HeatZone.from_dict(z.to_dict()) for z in app.zones]
+        parts, obst = [q.copy() for q in app.parts], [o.copy() for o in app.obstacles]        # intussen kan de gebruiker ze veranderen
+        for q in [q for q in self.keep if q != k][:-2]:             # hooguit drie standen bewaren (geheugen)
+            del self.keep[q]
+        old = self.keep.get(k)
+
+        def work(_report):
+            stage = scene.stage(lay)
+            sig = grid_signature(stage, zones, parts, GRID_RES)
+            same = old is not None and old["stage"] is stage
+            grid = old["grid"] if same and old["sig"] == sig else StageGrid(stage, zones, parts=parts)
+            sight = old["sight"] if same else Sightline()
+            own = Analysis(stage, cams, an.target_h, an.res, previous=old["an"] if same else None, obstacles=obst, masks=sight.masks, grid=grid)
+            if sight.finish(own):
+                own = Analysis(stage, cams, an.target_h, an.res, previous=own, obstacles=obst, masks=sight.masks, grid=grid)
+            return {"stage": stage, "grid": grid, "sig": sig, "sight": sight, "an": own}
+
+        def done(got, err):
+            self._busy = None
+            if err is None and app.scene is scene:
+                self.keep.pop(k, None)
+                self.keep[k] = got
+                self.done[k] = (key, {c.id: (st["split"], st["hall"]) for c, st in zip(cams, got["an"].stats)})
+            elif err is not None:
+                self.done[k] = (key, {})                             # niet elke keer opnieuw proberen
+            self._shown = None
+        run_in_background(app.root, work, done, interval=60)
+
+
+STAND_WORSE = 5.0            # %-punt minder goed, of minder goed en matig samen, dan in de open stand: dan noemt de controlelijst hem
+
+
 class SetupCompare(SetupStats):
     """Venster Opstellingen vergelijken (v0.041): alle opstellingen naast elkaar, per camera lens, px/m, inkijkhoek en per gebied
     hoeveel hij bruikbaar ziet. Geen eindcijfer: de keuze is aan de gebruiker. Komt nooit in de PDF."""
@@ -16476,7 +17168,8 @@ class PdfCheck:
 
     def busy(self):
         an = self.app.analysis
-        return self.app._loading or not self.app._analysis_usable() or not an.complete
+        return self.app._loading or not self.app._analysis_usable() or not an.complete or (
+            bool(self.app.stands and self.app.cameras) and not self.app._blind and not self.app.stand_stats.ready())
 
     def tick(self):
         self.refresh()
@@ -16628,7 +17321,10 @@ class App:
         self.floor_layers = []           # gekozen speelvlak (leeg = automatisch)
         self.floor_blocks = []
         self.floor_max = None            # hoogste vloer (Z, m) voor de heatmap-lagen; None = automatisch
-        self.hidden = []                 # verborgen lagen/blokken [("L"/"B", naam)] (v0.030)
+        self.hidden = []                 # in elke stand verborgen: lagen, blokken en losse delen [("L"/"B"/"P", naam)] (v0.030)
+        self.stands, self.stand = [], 0  # eigen standen van het decor, en welke openstaat; 0 = Basis (v0.047)
+        self._stand_to = None            # naar deze stand wordt nu gewisseld (melding na het rekenen)
+        self.loose_lost = set()          # losse delen uit het project die niet in deze tekening zitten
         self.scene = None                # DxfScene: de DXF in het geheugen (v0.030)
         self.world_pending = None        # Layout die nog doorgerekend moet worden (er loopt er al een)
         self.world_sel = []              # gekozen lagen/blokken [("L"/"B", naam)] (Tracking area / Aanwijzen)
@@ -16636,7 +17332,10 @@ class App:
         self._hang_win = None            # venster Camerapositie zoeken (v0.043)
         self._hang_memo = None           # wat daar het laatst is aangewezen en gevonden; alleen in het geheugen, nooit in het project
         self._lens_win = None            # venster Lenzen vergelijken; open = lens is een voorbeeld, geen stap in Ctrl+Z
-        self._pick_level = "outer"       # wat een klik kiest: outer (buitenste blok), inner, layer
+        self._pick_level = "outer"       # wat een klik kiest: outer (buitenste blok), inner, layer, part en piece (alleen dit deel of stuk, v0.047)
+        self._pick_at_w = None           # waar het laatst geklikt is: (x, y, marge) in meters
+        self.stand_bar = None            # keuzelijst Stand boven de tekening (v0.047)
+        self.stand_stats = StandStats(self)
         self._pick_xy = None             # waar het laatst met Shift geklikt is (menu bij loslaten)
         self._sel_key = None             # wat de blauwe markering nu toont (niet opnieuw tekenen als gelijk)
         self._hold_bg = False            # zelftest: achtergrondwerk even stil om alleen de klik zelf te meten
@@ -16973,6 +17672,12 @@ class App:
                                      state="readonly", width=8)
         self.cmb_view.pack(side="left")
         self.cmb_view.bind("<<ComboboxSelected>>", lambda e: self.on_view_change())
+        self.stand_bar = ttk.Frame(tb, style="Inner.TFrame")
+        ttk.Label(self.stand_bar, text="Stand", style="Muted.TLabel").pack(side="left", padx=(0, S(6)))
+        self.var_stand = tk.StringVar(value=BASE_STAND)
+        self.cmb_stand = ttk.Combobox(self.stand_bar, textvariable=self.var_stand, state="readonly", width=16)
+        self.cmb_stand.pack(side="left")
+        self.cmb_stand.bind("<<ComboboxSelected>>", lambda e: self._stand_chosen())
         self.btn_one = ttk.Button(tb, text="1:1", style="Soft.TButton", width=0, command=lambda: self._op_set_one(True))
         self.var_opdots = tk.BooleanVar(value=False)
         self.chk_opdots = ttk.Checkbutton(tb, text="Heatmap-punten", variable=self.var_opdots, style="Card.TCheckbutton",
@@ -17529,7 +18234,7 @@ class App:
         key = (top.winfo_width(), self.status_bar.winfo_width(), self.tool_bar.winfo_width(),
                getattr(self, "_status_full", ""), self._loading, self.view_mode(), THEME_KEY[0],
                str(self.lbl_occ.cget("text")),
-               str(sub.cget("text")), self.btn_calc.winfo_ismapped())
+               str(sub.cget("text")), self.btn_calc.winfo_ismapped(), bool(self.stand_bar.winfo_manager()))
         if key == getattr(self, "_fit_key", None):
             return
         self._fit_key = key
@@ -17599,11 +18304,15 @@ class App:
                 tb.winfo_width()
         if op:
             return
-        width = 19
+        width, stand = 19, 16
         self.cmb_heat.configure(width=width)
+        self.cmb_stand.configure(width=stand)
         while width > 9 and too_wide():
             width -= 1
             self.cmb_heat.configure(width=width)
+        while stand > 6 and self.stand_bar.winfo_manager() and too_wide():      # smal venster met standen (v0.047)
+            stand -= 1
+            self.cmb_stand.configure(width=stand)
 
 
     def _fit_left(self):
@@ -17680,7 +18389,7 @@ class App:
                         ("podium", [self.btn_pick, self.banner, self.part_props.frame]), ("tekenen", [self.btn_draw, self.areas.props]),
                         ("obstakel", [self.blocks.props]), ("lagen", [self.fold_head, self.fold_body, self.lbl_world_solid]),
                         ("doelhoogte", [self.ent_target, self.cmb_res]), ("grenzen", [self.chk_own, self.fr_own]), ("eenheid", [self.cmb_unit]),
-                        ("aanzicht", [self.cmb_view, self.btn_one, self.chk_opdots]), ("context", [self.btn_eye]), ("zoomen", [self.btn_fit, self.canvas]),
+                        ("standen", [self.stand_bar, self.cmb_stand]), ("aanzicht", [self.cmb_view, self.btn_one, self.chk_opdots]), ("context", [self.btn_eye]), ("zoomen", [self.btn_fit, self.canvas]),
                         ("pxm", [self.cmb_heat, self.legend]), ("camerabeeld", [self.view, self.lbl_view.master]), ("lens", [self.btn_lenses, self.cmb_lens]),
                         ("ondersteboven", [self.chk_flip]), ("hangplek", [self.btn_hang]), ("waarden", [vals[1]]), ("blokkeert", [self.occ_bar]), ("toetsen", [self.keys_bar]),
                         ("hoogte", [self.areas.height.entry, self.part_props.height.entry])):
@@ -17784,6 +18493,7 @@ class App:
             "dxf": (none, lambda: [self.btn_dxf]),
             "eenheid": (sec("project"), lambda: [self.cmb_unit]),
             "aanwijzen": (sec("track"), lambda: [self.btn_pick]),
+            "stand": (sec("track"), lambda: [self.stand_bar] if self.stands else [self.btn_pick]),
             "ta": (sec("track"), lambda: [self.track.frame]),
             "tekenen": (sec("track"), lambda: [self.btn_draw]),
             "lagen": (fold, lambda: [self.fold_head, self.fold_body]),
@@ -18343,7 +19053,7 @@ class App:
         """? bij Eigenschappen: het onderwerp van wat er nu staat."""
         tab = self._left_tab()
         kind = self.track.sel[0] if self.on_track_page() and self.track.sel is not None else None
-        self.show_help({"part": "ta", "zone": "tekenen", "obst": "obstakel", "hid": "verbergen", "world": "obstakel"}.get(kind, "podium")
+        self.show_help({"part": "ta", "zone": "tekenen", "obst": "obstakel", "hid": "verbergen", "mov": "standen", "world": "obstakel"}.get(kind, "podium")
                        if self.on_track_page() else {"person": "persoon", "project": "gegevens"}.get(tab, "camera"))
 
     def on_heat_change(self):
@@ -18705,7 +19415,7 @@ class App:
 
     def world_name(self, t):
         """Naam van een laag of blok in de lijst: de eigen naam, anders die uit de tekening."""
-        return self.names.get("%s:%s" % t) or t[1]
+        return self.names.get("%s:%s" % t) or (loose_name(t[1]) if t[0] == "P" else t[1])
 
     def rename_track(self, sel, text):
         """Naam wijzigen vanuit de lijst of de eigenschappen."""
@@ -18726,7 +19436,7 @@ class App:
             self.blocks.load()
             self.invalidate("obst")
         else:
-            if text == what[1]:
+            if text == (loose_name(what[1]) if what[0] == "P" else what[1]):
                 self.names.pop("%s:%s" % what, None)
             else:
                 self.names["%s:%s" % what] = text
@@ -18735,7 +19445,8 @@ class App:
         self._hist_soon(force=True)
 
     def _part_box(self, p):
-        pts = [q for rim in [stage_islands(self.stage)[0][p.island].rim] for line in rim for q in line]
+        isl = stage_islands(self.stage)[0][p.island]
+        pts = [q for line in isl.rim for q in line] or [(isl.x, isl.y)]
         return min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts)
 
     def parts_of(self, t):
@@ -19065,7 +19776,7 @@ class App:
     KEEP = ("cameras", "sel", "obstacles", "osel", "zones", "zsel", "floor_layers", "floor_blocks", "obst_layers", "obst_blocks", "hidden", "floor_max",
             "floor_auto", "parts", "_lost", "_parts_next", "names", "_convert", "_cad_names", "_new_dxf", "_ta_known", "world_pending", "setups", "setup",
             "result", "dxf_from", "project_path", "_unsaved_next", "_hist_reset_next", "_first_cam", "mc_screens", "own_quality", "pdf_parts", "analysis",
-            "_newer", "_pick_new", "pdf_ignored", "pdf_last", "_file_stamp")
+            "_newer", "_pick_new", "pdf_ignored", "pdf_last", "_file_stamp", "stands", "stand", "loose_lost")
 
     def _keep_project(self):
         """Het hele project onthouden vóór er een ander voor in de plaats komt; zie _project_back."""
@@ -19149,8 +19860,10 @@ class App:
 
         def work(report):
             sc = scene if reuse else DxfScene.open(path, unit, report)
-            st = sc.stage(repair_layout(layout, sc.geo.groups), report)
-            return sc, st, guess_podium(sc) if new else []
+            lay = repair_layout(layout, sc.geo.groups)
+            fix, lost = sc.find_again(lay.loose_keys())                # losse delen in deze tekening terugvinden (v0.047)
+            st = sc.stage(lay.renamed(fix), report)
+            return sc, st, guess_podium(sc) if new else [], fix, lost
         self._load_t0 = time.perf_counter()
         run_in_background(self.root, work, lambda result, err: self._load_done(path, result, err), progress,
                           interval=15 if reuse else 100)
@@ -19158,7 +19871,7 @@ class App:
     def layout(self):
         """De toegepaste DXF-indeling."""
         return Layout(self.floor_layers, self.floor_blocks, self.obst_layers, self.obst_blocks, self.hidden,
-                      self.floor_max, self.floor_auto)
+                      self.floor_max, self.floor_auto, self.stands, self.stand)
 
     def _load_done(self, path, result, err):
         self._loading = False
@@ -19174,6 +19887,7 @@ class App:
                 self._project_back()
             self.var_unit.set(self.unit)
             self._pending_cams = None
+            self._stand_to = None
             self.status("DXF laden mislukt. %s" % ("Je vorige project staat er nog." if back and self.stage is not None else ""))
             messagebox.showerror(APP_NAME, "De DXF kon niet worden gelezen:\n\n%s\n\n"
                                            "Exporteer als ASCII-DXF (R2013 of R2018)." % (str(err) or err.__class__.__name__))
@@ -19188,7 +19902,7 @@ class App:
                     self._set_layout(self._layout_ok)
                     self.world_refresh()
             return
-        scene, stage, guess = result
+        scene, stage, guess, moved, lost = result
         self._before = None
         unit = scene.unit
         self.scene = scene
@@ -19198,6 +19912,11 @@ class App:
             self._set_layout(good)
             fix = repaired_names(scene.geo.groups)
             self.names = {"%s:%s" % (k.partition(":")[0], fix.get(k.partition(":")[2], k.partition(":")[2])): v for k, v in self.names.items()}
+        if moved:                                    # iets verschoven na een nieuwe export: voortaan het nieuwe kenmerk
+            self._set_layout(self.layout().renamed(moved))
+            self.world_pending = None if self.world_pending is None else self.world_pending.renamed(moved)
+            self.names = {"P:" + moved[k[2:]] if k[:2] == "P:" and k[2:] in moved else k: v for k, v in self.names.items()}
+        gone, self.loose_lost = set(lost) - self.loose_lost, set(lost)
         self._layout_ok = self.layout()
         self.last_load_s = time.perf_counter() - self._load_t0
         self.clicks.record("DXF %s" % ("toepassen" if self._keep_view else "openen"), self.last_load_s)
@@ -19219,7 +19938,8 @@ class App:
         w = stage.area_bbox[2] - stage.area_bbox[0]
         d = stage.area_bbox[3] - stage.area_bbox[1]
         far = "  •  %s objecten ver buiten de tekening doen niet mee" % "{:,}".format(stage.dropped).replace(",", ".") if stage.dropped else ""
-        self.status("DXF geladen: %s  •  %s x %s m%s" % (os.path.basename(path), fmt(w, 1), fmt(d, 1), far))
+        to, self._stand_to = self._stand_to, None
+        self.status("DXF geladen: %s  •  %s x %s m%s" % (os.path.basename(path), fmt(w, 1), fmt(d, 1), far) if to is None else "Stand: %s" % to)
         self._grid = self._cgrid = None
         area = len(stage.grid) * stage.grid.cell_area
         if (stage.floor_layers or stage.floor_blocks) and area > FLOOR_WARN_AREA:
@@ -19233,9 +19953,9 @@ class App:
         if self._pending_cams is not None:
             self.cameras = self._pending_cams
             self._pending_cams = None
-        if self._first_untouched():
+        if self._first_untouched() and to is None:
             self.cameras = []                    # nog niet aangeraakt: opnieuw neerzetten, bij het podium dat er nu is
-        if not self.cameras:
+        if not self.cameras and to is None:
             self.add_camera(initial=True)
         want, self._parts_next = self._parts_next, None
         new = self.sync_parts(self.parts if want is None else want)
@@ -19282,6 +20002,8 @@ class App:
             self._new_dxf = False
             self.show_banner(guess)
         self.ask_high()
+        if gone:
+            self.root.after_idle(lambda: self.loose_warn(gone))
         if self.world_pending is not None:   # tijdens het rekenen alweer iets gekozen
             if self.world_pending.key() == self.layout().key():
                 self.world_pending = None
@@ -19308,7 +20030,7 @@ class App:
                                self.floor_max, self.var_zones_pdf.get(), self.persons.items,
                                self.project_info(), self.pdf_parts, self.hidden, self.own_quality,
                                FM_ORIGIN[0], self.parts, self.names, self.floor_auto, self.mc_screens, self.setups, self.setup, self.show_result(), self.dxf_from,
-                               {"ignored": self.pdf_ignored, "last": self.pdf_last})
+                               {"ignored": self.pdf_ignored, "last": self.pdf_last}, self.stands, self.stand)
         if self._newer is None:
             return data
         return dict(carry_unknown(self._newer, data), newest=self._newer.get("newest") or self._newer["version"])
@@ -19638,6 +20360,7 @@ class App:
         self.floor_max = proj["floor_max"]
         self.floor_auto = proj["auto"]
         self.hidden = list(proj["hidden"])
+        self.stands, self.stand, self.loose_lost = proj["stands"], proj["stand"], set()
         self.names = dict(proj["names"])
         self.parts = []
         self._lost = []
@@ -20638,6 +21361,8 @@ class App:
         chosen = self.part_props.part() if page else None
         shapes = an.grid.shapes
         for name, rim, _c in shapes:
+            if not rim:
+                continue                                     # dit gebied is er in deze stand niet
             sel = chosen is not None and chosen.name == name
             tcol = self.tracking_color(name)
             if not (page or tcol):
@@ -21423,6 +22148,9 @@ class App:
 
     def _aux_show(self, view, an, result, w, h):
         cv = self.aux
+        if view == "camera" and (self.sel is None or self.sel >= len(an.cameras)):       # camera intussen gewist (v0.047)
+            self._aux_key = None
+            return
         cv.delete("all")
         self._aux_geom = None
         if view == "operator":
@@ -21753,6 +22481,10 @@ class App:
         self.val_areas.pack(fill="x")
         self.val_areas.columnconfigure(0, weight=1)
         self._val_area_rows = []
+        self.val_stands = ttk.Frame(fr, style="Inner.TFrame")          # dekking per stand, alleen als er standen zijn (v0.047)
+        self.val_stands.columnconfigure(0, weight=1)
+        ttk.Label(self.val_stands, text="Per stand", style="Value.TLabel").grid(row=0, column=0, sticky="w", pady=(S(6), 0))
+        self._val_stand_rows = []
         self._more_open = False
         self.btn_more = ttk.Button(self.values, text="▸ Meer gegevens", style="Soft.TButton", width=0,
                                    command=self.toggle_more)
@@ -21886,6 +22618,34 @@ class App:
         elif not areas and self.val_areas.winfo_manager():
             self.val_areas.pack_forget()
 
+    def _show_stand_rows(self, cam):
+        """Tabelletje in Waarden: dekking van deze camera per stand, slechtste voorop. ● = de stand die openstaat."""
+        rows = self.stand_stats.rows(cam) if self.stands and cam is not None and not self._blind else []
+        while len(self._val_stand_rows) < len(rows):
+            n = len(self._val_stand_rows) + 1
+            a, b = ttk.Label(self.val_stands, style="Muted.TLabel", cursor="hand2"), ttk.Label(self.val_stands, style="Card.TLabel")
+            a.grid(row=n, column=0, sticky="w")
+            b.grid(row=n, column=1, sticky="e")
+            self._val_wheel(a)
+            self._val_wheel(b)
+            self._val_stand_rows.append((a, b))
+        for n, (a, b) in enumerate(self._val_stand_rows):
+            if n < len(rows):
+                k, name, got = rows[n]
+                self.cut_label(a, ("● " if k == self.stand else "") + name, 190)
+                a.bind("<Button-1>", lambda e, k=k: self.use_stand(k))
+                text = "gebied is er niet" if got is not None and not any(got[0]) and not cam.no_area() else cover_short(*got) if got is not None else "…" if self.var_auto.get() or self.analysis is None or self.analysis.complete else "na Bereken"
+                b.configure(text=text, style="Miss.TLabel" if got is not None and text == miss_text(*got) else "Card.TLabel")
+                a.grid()
+                b.grid()
+            else:
+                a.grid_remove()
+                b.grid_remove()
+        if rows and not self.val_stands.winfo_manager():
+            self.val_stands.pack(fill="x")
+        elif not rows and self.val_stands.winfo_manager():
+            self.val_stands.pack_forget()
+
     def _values_note(self, note):
         """Melding onderin Waarden; neemt geen plek in (geen lege regel, de waarden verspringen niet; v0.033)."""
         lb = self.lbl_total
@@ -21914,6 +22674,7 @@ class App:
                 cam, st = an.cameras[self.sel], an.stats[self.sel]
                 rows = camera_more_rows(cam, st, an)
         self._show_value_blocks(cam, st)
+        self._show_stand_rows(cam)
         while len(self._val_rows) < len(rows):
             r = len(self._val_rows)
             kl = ttk.Label(self.val_more, text="", style="Muted.TLabel")
@@ -22053,7 +22814,7 @@ class App:
             kind = self.track.sel[0]
             self.part_props.frame.pack(fill="x")
             self.part_props.show()
-            self.lbl_props.configure(text={"part": "Gebied", "hid": "Verborgen"}.get(kind, "Obstakel"))
+            self.lbl_props.configure(text={"part": "Gebied", "hid": "Verborgen", "mov": "Los deel"}.get(kind, "Obstakel"))
         else:
             self.cam_props.pack(fill="x")
             self.lbl_props.configure(text="Camera")
@@ -22156,7 +22917,13 @@ class App:
 
     def _world_set(self, layout):
         """Nieuwe indeling: meteen doorrekenen (v0.037). Loopt er nog een, dan komt deze erna."""
-        self.world_pending = None if layout.key() == self.layout().key() else layout
+        if layout.key() == self.layout().key():          # de tekening blijft gelijk; naam, volgorde of een andere stand misschien niet
+            self.world_pending, self._stand_to = None, None
+            self._set_layout(layout)
+            self.world_refresh()
+            self._hist_soon(force=True)
+            return
+        self.world_pending = layout
         self.world_refresh()
         if not self._loading:
             self.world_apply()
@@ -22186,6 +22953,7 @@ class App:
         self.lbl_fmax.configure(text="" if st is None else "leeg = %s" % fmt(st.auto_floor_max, 1))
         self._fold_title()
         self.world_fill()
+        self._show_stands()
         self.cmb_unit.state(["!disabled"] if st is not None else ["disabled"])
         if self.track is not None:
             self.track.refresh()
@@ -22380,6 +23148,268 @@ class App:
         if hide:
             self.world_sel = [t for t in self.world_sel if t not in targets]
         self._world_set(lay)
+        self._show_stands()
+
+    # ---- losse delen en standen (v0.047) ----
+    def world_move(self, targets, top):
+        """Losse delen in de open stand op een andere hoogte (bovenkant); None = weer zoals getekend."""
+        lay = self.world_layout()
+        for _k, key in targets:
+            lay = lay.with_move(key, top)
+        self._world_set(lay)
+        self._show_stands()
+
+    def floor_beside(self, keys):
+        """Hoogte van de vloer rondom deze losse delen, of None. Liggen er meer hoogtes omheen (een andere lift), dan de hoogte die op het
+        podium het meest voorkomt."""
+        st = self.stage
+        if st is None:
+            return None
+        boxes, found = [loose_split(k)[2] for k in keys], {}
+        for x0, y0, _z0, x1, y1, _z1 in boxes:
+            nx, ny = max(2, int((x1 - x0) / 0.2)), max(2, int((y1 - y0) / 0.2))
+            for off in (0.15, 0.35):
+                pts = [(x0 + (x1 - x0) * k / nx, y) for k in range(nx + 1) for y in (y0 - off, y1 + off)] + [
+                       (x, y0 + (y1 - y0) * k / ny) for k in range(ny + 1) for x in (x0 - off, x1 + off)]
+                for x, y in pts:
+                    if any(b[0] <= x <= b[3] and b[1] <= y <= b[4] for b in boxes):
+                        continue                                 # daar ligt een deel dat zelf meegaat
+                    z = st.height_at(x, y)
+                    if z is None:
+                        z = st.floor_all_at(x, y)
+                    if z is not None:
+                        rec = found.setdefault(round(z / 0.05), [0, []])
+                        rec[0] += 1
+                        rec[1].append(z)
+        if not found:
+            return None
+        many = max(n for n, _z in found.values())
+        zs = [sorted(z)[len(z) // 2] for n, z in found.values() if n >= 0.25 * many]
+        return round(min(zs, key=lambda z: abs(z - st.surface_z)), 2)
+
+    def use_stand(self, k):
+        """Andere stand openen. Net als bij een opstelling: geen wijziging, dus niets in Ctrl+Z en geen ● in de titel."""
+        lay = self.world_layout()
+        if k == lay.stand or not 0 <= k <= len(lay.stands) or self.stage is None or self.previewing() or self._loading:
+            self._show_stands()
+            return
+        self.apply_props()
+        if self.mode is not None:
+            self._escape()
+        self._hist_check(force=True)
+        new = lay.with_stand(k)
+        self._stand_to = self.stand_names()[k]
+        self._world_set(new)
+        self._show_stands()
+
+    def stand_names(self):
+        return [BASE_STAND] + [q.name for q in self.world_layout().stands]
+
+    def free_stand_name(self):
+        return next_number(self.stand_names(), "Stand", 1)
+
+    def add_stand(self, name, edit=None):
+        """Nieuwe stand als kopie van de open stand, en die openen. edit(Layout) -> Layout: meteen iets aanpassen, samen één stap."""
+        lay = self.world_layout()
+        if self.stage is None or len(lay.stands) >= STAND_MAX:
+            self.status("Je hebt al %d standen. Wis er eerst een." % STAND_MAX)
+            return False
+        self._hist_check(force=True)
+        self._stand_to = name
+        own = lay.stands[lay.stand - 1] if lay.stand else Stand("")
+        new = lay.copy(stands=lay.stands + [Stand(name, own.hidden, own.moves)], stand=len(lay.stands) + 1)
+        self._world_set(new if edit is None else edit(new))
+        self._show_stands()
+        self.status("Stand '%s' gemaakt. Wisselen doe je boven de tekening." % name)
+        return True
+
+    def rename_stand(self, name):
+        lay = self.world_layout()
+        if not lay.stand or not name or name == lay.stands[lay.stand - 1].name:
+            return
+        if name in self.stand_names():
+            self.status("Er is al een stand '%s'." % name)
+            return
+        new = list(lay.stands)
+        new[lay.stand - 1] = Stand(name, new[lay.stand - 1].hidden, new[lay.stand - 1].moves)
+        self._world_set(lay.copy(stands=new))
+        self._show_stands()
+
+    def del_stand(self):
+        """De open stand wissen; Ctrl+Z zet hem terug."""
+        lay = self.world_layout()
+        if not lay.stand:
+            return
+        name = lay.stands[lay.stand - 1].name
+        self._hist_check(force=True)
+        self._stand_to = BASE_STAND
+        self._world_set(lay.copy(stands=lay.stands[:lay.stand - 1] + lay.stands[lay.stand:], stand=0))
+        self._show_stands()
+        self.status("Stand '%s' gewist.  •  Ctrl+Z = terug" % name)
+
+    STAND_NEW, STAND_NAME, STAND_DEL = "Nieuwe stand…", "Naam wijzigen…", "Wissen"
+
+    def _show_stands(self):
+        """Keuzelijst Stand boven de tekening: pas te zien als er een eigen stand is."""
+        lay = self.world_layout()
+        if self.stand_bar is None:
+            return
+        if not lay.stands:
+            if self.stand_bar.winfo_manager():
+                self.stand_bar.pack_forget()
+                self._fit_key = None
+                self.root.after_idle(self._fit_bars)
+            return
+        names = self.stand_names()
+        self.cmb_stand.configure(values=names + [self.STAND_NEW] + ([self.STAND_NAME, self.STAND_DEL] if lay.stand else []))
+        self.var_stand.set(names[lay.stand])
+        if not self.stand_bar.winfo_manager():
+            self.stand_bar.pack(side="left", padx=(self.S(10), 0), after=self.cmb_view)
+            self._fit_key = None
+            self.root.after_idle(self._fit_bars)
+        self.stand_stats.wake()
+
+    def _stand_chosen(self):
+        k = self.cmb_stand.current()
+        n = len(self.stand_names())
+        self.cmb_stand.selection_clear()
+        self._show_stands()                                  # een opdracht is geen stand: de keuze blijft staan
+        if k < n:
+            self.use_stand(k)
+        elif k == n:
+            self.ask_name("Nieuwe stand", "Hoe heet deze stand?", self.free_stand_name(), self.add_stand)
+        elif k == n + 1:
+            self.ask_name("Naam van de stand", "Hoe heet deze stand?", self.stand_names()[self.world_layout().stand], self.rename_stand)
+        else:
+            self.del_stand()
+
+    def ask_name(self, title, text, value, done):
+        """Klein venster met één tekstveld; done(naam) na OK. Een naam die al bestaat wordt niet geaccepteerd."""
+        S = self.S
+        win = self._name_win = tk.Toplevel(self.root)
+        win.title("%s – %s" % (title, APP_NAME))
+        win._help = "standen"
+        self._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(self.root)
+        set_window_icon(win)
+        outer, box = self._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        ttk.Label(box, text=text, style="Head.TLabel").pack(anchor="w", pady=(0, S(8)))
+        win._var = tk.StringVar(master=win, value=value)
+        ent = win._ent = ttk.Entry(box, textvariable=win._var, width=34)
+        ent.pack(fill="x")
+        win._note = ttk.Label(box, text="Bijvoorbeeld: Lift omlaag", style="Muted.TLabel")
+        win._note.pack(anchor="w", pady=(S(4), 0))
+        row = ttk.Frame(box, style="Inner.TFrame")
+        row.pack(fill="x", pady=(S(14), 0))
+
+        def go():
+            name = re.sub(r"\s+", " ", win._var.get()).strip()[:40]
+            if not name or name != value and name in self.stand_names() or name in (self.STAND_NEW, self.STAND_NAME, self.STAND_DEL):
+                win._note.configure(text="Er is al een stand '%s'." % name if name else "Vul een naam in.", style="Warn.TLabel")
+                return
+            win.destroy()
+            done(name)
+        win._ok = ttk.Button(row, text="OK", style="Accent.TButton", command=go)
+        win._ok.pack(side="right")
+        ttk.Button(row, text="Annuleren", style="Soft.TButton", command=win.destroy).pack(side="right", padx=(0, S(8)))
+        self._small_window(win, ent, go)
+        return win
+
+    def _small_window(self, win, ent, go):
+        S = self.S
+        win.bind("<Return>", lambda e: go())
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.geometry("+%d+%d" % (self.root.winfo_rootx() + S(480), self.root.winfo_rooty() + S(140)))
+        later(win, 50, lambda: set_titlebar(win))
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+        ent.focus_set()
+        ent.select_range(0, "end")
+
+    def ask_height(self, keys):
+        """Venster Andere hoogte voor een of meer losse delen. In Basis hoort er een nieuwe stand bij: Basis blijft de tekening."""
+        S, lay = self.S, self.world_layout()
+        if not lay.stand and len(lay.stands) >= STAND_MAX:
+            messagebox.showinfo(APP_NAME, "Je hebt al %d standen. Open er een om de hoogte daar aan te passen, of wis er eerst een." % STAND_MAX)
+            return None
+        win = self._height_win = tk.Toplevel(self.root)
+        win.title("Andere hoogte – %s" % APP_NAME)
+        win._help = "standen"
+        self._themed(win, background="bg")
+        win.resizable(False, False)
+        win.transient(self.root)
+        set_window_icon(win)
+        outer, box = self._card(win)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        tops = sorted({round(loose_split(k)[2][5], 2) for k in keys})
+        self.cut_label(ttk.Label(box, style="Head.TLabel"), self.world_name(("P", keys[0])) if len(keys) == 1 else "%d losse delen" % len(keys), 300).pack(anchor="w")
+        ttk.Label(box, text="In de tekening: %s" % and_list([fmt(z, 2, "m") for z in tops[:4]]), style="Muted.TLabel").pack(anchor="w", pady=(2, S(10)))
+        ttk.Label(box, text="Nieuwe hoogte van de bovenkant (m)", style="Muted.TLabel").pack(anchor="w")
+        row = ttk.Frame(box, style="Inner.TFrame")
+        row.pack(fill="x")
+        now = {lay.moves.get(k) for k in keys}
+        win._var = tk.StringVar(master=win, value=fmt(now.pop(), 2) if len(now) == 1 and None not in now else fmt(tops[0], 2) if len(tops) == 1 else "")
+        ent = win._ent = ttk.Entry(row, textvariable=win._var, width=10)
+        ent.pack(side="left")
+        beside = self.floor_beside(keys)
+        win._level = ttk.Button(row, text="Gelijk met vloer ernaast" + ("" if beside is None else " (%s)" % fmt(beside, 2)), style="Soft.TButton", width=0,
+                                command=lambda: win._var.set(fmt(beside, 2)))
+        win._level.pack(side="left", padx=(S(8), 0))
+        if beside is None:
+            win._level.state(["disabled"])
+        win._stand = None
+        if not lay.stand:
+            ttk.Label(box, text="Naam van de nieuwe stand", style="Muted.TLabel").pack(anchor="w", pady=(S(10), 0))
+            win._stand = tk.StringVar(master=win, value=self.free_stand_name())
+            ttk.Entry(box, textvariable=win._stand, width=34).pack(anchor="w", fill="x")
+            ttk.Label(box, text="Basis blijft zoals de tekening. In de nieuwe stand staat dit deel op zijn andere hoogte.", style="Muted.TLabel",
+                      wraplength=S(360), justify="left").pack(anchor="w", pady=(S(4), 0))
+        win._note = ttk.Label(box, text="", style="Warn.TLabel")
+        win._note.pack(anchor="w", pady=(S(4), 0))
+        bf = ttk.Frame(box, style="Inner.TFrame")
+        bf.pack(fill="x", pady=(S(10), 0))
+
+        def go():
+            try:
+                top = parse_num(win._var.get())
+            except ValueError:
+                top = math.nan
+            name = "" if win._stand is None else re.sub(r"\s+", " ", win._stand.get()).strip()[:40]
+            bad = "Vul een hoogte in tussen -20 en 60 m." if not -20.0 <= top <= 60.0 else "" if win._stand is None else "Vul een naam in." if not name else \
+                "Er is al een stand '%s'." % name if name in self.stand_names() else ""
+            if bad:
+                win._note.configure(text=bad)
+                return
+            win.destroy()
+
+            def move(q):
+                for k in keys:
+                    q = q.with_move(k, top)
+                return q
+            if win._stand is None:
+                self.world_move([("P", k) for k in keys], top)
+            elif not self.add_stand(name, move):
+                return
+            self.show_section("track")
+            self.track.select(("mov", ("P", keys[0])), quiet=True)
+            self._on_left_tab()
+        win._ok = ttk.Button(bf, text="OK", style="Accent.TButton", command=go)
+        win._ok.pack(side="right")
+        ttk.Button(bf, text="Annuleren", style="Soft.TButton", command=win.destroy).pack(side="right", padx=(0, S(8)))
+        self._small_window(win, ent, go)
+        return win
+
+    def loose_warn(self, keys):
+        """Losse delen die in deze tekening niet terug te vinden zijn: zeggen, niet stil overslaan."""
+        lay = self.layout()
+        where = lambda k: and_list(["'%s'" % q for q in ([BASE_STAND] if ("P", k) in lay.base else []) + [q.name for q in lay.stands if k in q.moves or ("P", k) in q.hidden]])
+        names = ["%s  (stand %s)" % (self.world_name(("P", k)), where(k)) for k in sorted(keys)]
+        messagebox.showwarning(APP_NAME, "In deze tekening zijn losse delen niet teruggevonden:\n\n%s\n\nZe staan nog in je standen, maar doen nu niet mee. "
+                               "Open de stand en wijs ze opnieuw aan, of klik ze daar in Tracking area weg." % "\n".join(names[:8] + (["en nog %d" % (len(names) - 8)] if len(names) > 8 else [])))
 
     def _world_fmax(self):
         txt = self.var_fmax.get().strip()
@@ -22409,12 +23439,21 @@ class App:
     def _set_layout(self, lay):
         self.floor_layers, self.floor_blocks = list(lay.heat_layers), list(lay.heat_blocks)
         self.obst_layers, self.obst_blocks = list(lay.obst_layers), list(lay.obst_blocks)
-        self.hidden = list(lay.hidden)
+        self.hidden = list(lay.base)
         self.floor_max = lay.floor_max
         self.floor_auto = lay.auto
+        self.stands, self.stand = list(lay.stands), lay.stand
 
     def world_lines(self, t):
-        """Gegevens van een laag of blok, als regels tekst."""
+        """Gegevens van een laag, blok of los deel, als regels tekst."""
+        if t[0] == "P":
+            kind, name, b = loose_split(t[1])
+            lay = self.world_layout()
+            own = lay.moves.get(t[1])
+            return ["Los deel van %s %s" % ("laag" if kind == "L" else "blok", self.world_name((kind, name))),
+                    "Afmeting: %s x %s m, %s m hoog" % (fmt(b[3] - b[0], 2), fmt(b[4] - b[1], 2), fmt(b[5] - b[2], 2)),
+                    "Bovenkant in de tekening: %s" % fmt(b[5], 2, "m")] + (["In deze stand: %s" % fmt(own, 2, "m")] if own is not None else []) + (
+                    ["Zit niet meer in deze tekening."] if t[1] in self.loose_lost else [])
         inf = self.scene.info(t)
         lay = self.world_layout()
         role = "Verborgen" if tuple(t) in lay.hidden else {"heat": "Volgen", "obst": "Obstakel", None: "gewone lijnen"}[lay.role(*t)]
@@ -22484,19 +23523,47 @@ class App:
             cur = None                                   # gewist gebied: Volgen zet hem terug
         m.add_command(label=self.world_name(targets[0]) if len(targets) == 1 else "%d gekozen" % len(targets), state="disabled")
         m.add_separator()
-        for role in ("heat", "obst"):
+        loose = [n for k, n in targets if k == "P"]
+        for role in ("heat", "obst") if not loose else ():           # een los deel heeft de rol van zijn blok
             m.add_command(label=("✓ " if cur == role else "    ") + ROLE_LABEL[role],
                           command=lambda r=role: self.world_set_role(targets, None if cur == r else r))
-        m.add_command(label="    Verbergen", command=lambda: self.world_hide(targets, True))
+        stand = lay.stands[lay.stand - 1].name if lay.stand else ""
+        m.add_command(label="    Verbergen" + (" in '%s'" % stand if stand else ""), command=lambda: self.world_hide(targets, True))
+        if not stand and len(lay.stands) < STAND_MAX and (loose or lay.stands):
+            m.add_command(label="    Verbergen in een nieuwe stand…", command=lambda: self.ask_name(
+                "Nieuwe stand", "Hoe heet deze stand?", self.free_stand_name(), lambda name: self.add_stand(name, lambda q: self._hide_all(q, targets))))
+        if loose and len(loose) == len(targets):
+            m.add_command(label="    Andere hoogte…", command=lambda: self.ask_height(loose))
         if gid is not None and self.scene is not None and len(targets) == 1:
             m.add_separator()
-            for lvl, lab in (("outer", "Buitenste blok"), ("inner", "Binnenste blok"), ("layer", "Hele laag")):
-                t = self.scene.target(gid, lvl)
+            part, piece = self.loose_here(gid), self.loose_here(gid, True)
+            for lvl, lab in (("outer", "Buitenste blok"), ("inner", "Binnenste blok"), ("layer", "Hele laag")) + (
+                    (("part", "Alleen dit deel"),) if part else ()) + ((("piece", "Alleen dit stuk"),) if piece and piece != part else ()):
+                t = part if lvl == "part" else piece if lvl == "piece" else self.scene.target(gid, lvl)
                 m.add_command(label="%s%s:  %s" % ("✓ " if lvl == self._pick_level else "    ", lab, self.world_name(t)),
                               command=lambda lv=lvl, tt=t: self._set_pick_level(lv, tt, x, y, gid))
         m.add_separator()
         m.add_command(label="    Info", command=lambda: self.world_info(targets[:1]))
         self.popup(m, x, y)
+
+    @staticmethod
+    def _hide_all(lay, targets):
+        for k, n in targets:
+            lay = lay.with_hidden(k, n, True)
+        return lay
+
+    def loose_here(self, gid, fine=False):
+        """Het losse deel (fine = kleinste stuk) waar je het laatst klikte ("P", kenmerk), of None als dit blok uit één stuk bestaat."""
+        if self._pick_at_w is None or self.scene is None:
+            return None
+        x, y, tol = self._pick_at_w
+        lay = self.world_layout()
+        self.root.configure(cursor="watch")
+        try:
+            k = self.scene.loose_at(gid, x, y, tol, {n for q, n in lay.hidden if q == "P"}, fine)
+        finally:
+            self.root.configure(cursor="")
+        return None if k is None else ("P", k)
 
     def _set_pick_level(self, level, target, x, y, gid):
         """Ander niveau gekozen: dat oplichten en meteen weer het menu, want je wilt er iets mee."""
@@ -22510,6 +23577,17 @@ class App:
             self.set_mode(None)
         else:
             self.set_mode("pick")
+            self._find_loose_early()
+
+    def _find_loose_early(self):
+        """Losse delen van wat je volgt en van obstakels alvast zoeken, op de achtergrond: dan komt het menu bij een klik meteen (v0.047)."""
+        sc, lay = self.scene, self.layout()
+        if sc is None:
+            return
+        todo = [t for t in [("B", q) for q in lay.heat_blocks + lay.obst_blocks] + [("L", q) for q in lay.heat_layers + lay.obst_layers]
+                if (t, True) not in sc._loose]
+        if todo:
+            run_in_background(self.root, lambda _r: [sc.loose(t, fine) for t in todo for fine in (False, True)] and None, lambda r, e: None)
 
     def _pick_key(self, ev):
         """Sneltoets A (niet tijdens typen in een veld)."""
@@ -22550,6 +23628,10 @@ class App:
         g = self.scene.pick(wx, wy, tol, self._pick_skip())
         if g is None:
             return None, None
+        if self._pick_level in ("part", "piece"):
+            hid = {n for q, n in self.world_layout().hidden if q == "P"}
+            k = self.scene.loose_at(g, wx, wy, tol, hid, self._pick_level == "piece")
+            return g, self.scene.target(g) if k is None else ("P", k)
         return g, self.scene.target(g, self._pick_level)
 
     def _pick_motion(self, ev):
@@ -22561,13 +23643,14 @@ class App:
                 self._widget_tip_hide()
             else:
                 lay = self.world_layout()
-                self._canvas_tip(ev, "%s › %s\n%s" % (t[1], self.scene.target(_g, "layer")[1] if t[0] == "B"
+                self._canvas_tip(ev, self.world_name(t) if t[0] == "P" else "%s › %s\n%s" % (t[1], self.scene.target(_g, "layer")[1] if t[0] == "B"
                                                       else "laag", ROLE_LABEL_LONG[lay.role(*t)]))
         elif t is not None:
             self._canvas_tip_move(ev)
 
     def _pick_click(self, ev, add=False):
         """Klik = kiezen en meteen het menu; met Shift erbij kiezen, het menu komt bij het loslaten van Shift."""
+        self._pick_at_w = self.s2w(ev.x, ev.y) + (PICK_TOL_PX / max(self.view_s, 1e-9),)
         g, t = self._pick_at(ev.x, ev.y)
         if t is None:
             if not add:
@@ -22588,6 +23671,7 @@ class App:
         self._pick_xy = None
 
     def _pick_menu(self, ev):
+        self._pick_at_w = self.s2w(ev.x, ev.y) + (PICK_TOL_PX / max(self.view_s, 1e-9),)
         g, t = self._pick_at(ev.x, ev.y)
         if t is None:
             return
@@ -22647,7 +23731,7 @@ class App:
         cache = self.stage.__dict__.setdefault("_hl_chains", {})
         ch = cache.get(t)
         if ch is None:
-            segs = self.stage.preview.get(t, [])
+            segs = self.stage.preview.get(t, []) if t[0] != "P" else self.scene.loose_lines(t[1]) if self.scene is not None else []
             if len(segs) > HL_MAX_SEGS:
                 segs = sorted(segs, key=lambda sg: -(abs(sg[0] - sg[2]) + abs(sg[1] - sg[3])))[:HL_MAX_SEGS]
             ch = cache[t] = chain_segments([((ax, ay, 0.0), (bx, by, 0.0)) for ax, ay, bx, by in segs], 2)
@@ -22918,6 +24002,8 @@ class App:
         d["info"].pop("revision", None)
         d["target"] = fmt(self.target_h(), 2)            # niet zoals getypt: '1,5' en '1,50' zijn gelijk (v0.046.1)
         d["setups"] = [q for q in d["setups"] if not q.get("live")]
+        if self.stands:
+            d["stand"] = repr(self.layout().key())       # in de PDF staat de open stand
         return hashlib.sha256(json.dumps(d, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
     def pdf_points(self):
@@ -22945,6 +24031,19 @@ class App:
             if miss:
                 out.append(("mist", "Mist een deel van de tracking area: %s" % ", ".join("%s (%s)" % (cams[i].name, fmt(v, 0, "%")) for i, v in miss.items()),
                             {cams[i].id: v for i, v in miss.items()}, *cam_first(max(miss, key=miss.get), "waarden")))
+        worse = [] if self._blind or not self.stands else self.stands_worse()
+        if worse:
+            text = "In een andere stand ziet je camera minder goed: %s" % "; ".join(
+                "%s in '%s' (%s, nu %s)" % (c.name, name, v, w) for c, name, v, w, _d in worse)
+            out.append(("stand", text, {"%s|%s" % (c.id, name): round(d) for c, name, _v, _w, d in worse}, *cam_first(self.cameras.index(worse[0][0]), "waarden")))
+        void = [c for c in self.cameras if self.follows(c) and not any(self.stand_stats.split(self.stand, c)[0])] if (
+            self.stands and self._analysis_usable() and not self._loading and not self._blind) else []
+        if void:
+            out.append(("weg", "In de stand die openstaat is het gebied er niet van: %s" % and_list([c.name for c in void]), sorted(c.id for c in void),
+                        *cam_first(self.cameras.index(void[0]), "ta")))
+        away = sorted(k for k in self.loose_lost if k in self.layout().moves or ("P", k) in self.layout().hidden)
+        if away:
+            out.append(("kwijt", "Niet teruggevonden in deze tekening, dus nog zoals getekend: %s" % and_list([self.world_name(("P", k)) for k in away[:4]]), away, *to["ta"]))
         info = self.project_info()
         empty = [(k, lab) for k, lab in CHECK_FIELDS if not info[k]]
         if empty:
@@ -22964,6 +24063,25 @@ class App:
         if last is not None and rev <= last["rev"] and (last["sig"] != self.pdf_state() or last.get("dxf", self.scene.fingerprint()) != self.scene.fingerprint()):
             out.append(("revisie", "Je hebt al een PDF van revisie %d gemaakt en daarna iets veranderd" % self.pdf_last["rev"], [self.pdf_last["rev"], self.pdf_last["sig"]],
                         to["gegevens"][0], lambda: [self.ent_rev]))
+        return out
+
+    def stands_worse(self):
+        """[(camera, stand, tekst daar, tekst nu, hoeveel slechter)]: per camera de slechtste andere stand, als die duidelijk slechter is. Is
+        zijn gebied er in die stand niet, dan zegt het niets over de camera."""
+        out = []
+        for c in self.cameras:
+            now = self.stand_stats.split(self.stand, c)
+            if now is None or not any(now[0]):
+                continue
+            most = None
+            for k, name, got in self.stand_stats.rows(c):
+                if k == self.stand or got is None or not any(got[0]):
+                    continue
+                d = max(now[0][0] - got[0][0], now[0][0] + now[0][1] - got[0][0] - got[0][1])
+                if d >= STAND_WORSE and (most is None or d > most[4]):
+                    most = (c, name, cover_short(*got), cover_short(*now), d)
+            if most is not None:
+                out.append(most)
         return out
 
     def pdf_ignore(self, key, state):
@@ -22992,7 +24110,10 @@ class App:
 
     def run_export_pdf(self):
         """Bestandsnaam vragen en het PDF-pakket maken (met de onderdelen uit self.pdf_parts)."""
-        if self.stage is None or self.analysis is None:
+        if not self.settle_work() or self.stage is None:       # net van stand gewisseld: eerst de goede tekening (v0.047)
+            return
+        self.render_now()
+        if self.analysis is None:
             return
         self.apply_props()
         self.blocks.apply()
@@ -23006,7 +24127,8 @@ class App:
         info = self.project_info()
         path = filedialog.asksaveasfilename(title="PDF exporteren", defaultextension=".pdf",
                                             initialdir=start_dir("PDF"),
-                                            initialfile=pdf_file_name(project, info["revision"], self.setups[self.setup].name if len(self.setups) > 1 else ""),
+                                            initialfile=pdf_file_name(project, info["revision"], " - ".join(
+                                                ([self.setups[self.setup].name] if len(self.setups) > 1 else []) + ([self.stand_names()[self.stand]] if self.stands else []))),
                                             filetypes=[("PDF", "*.pdf")])
         if not path:
             return
@@ -23020,7 +24142,7 @@ class App:
             occ = self._person_occ() if persons else None
             self._pdf_pages = export_pdf(path, project, self.stage, self.analysis, self.var_context.get(),
                                          self.zones if self.var_zones_pdf.get() else None, info, self.pdf_parts,
-                                         persons, self.author(), occ, screens=self.mc_screens)
+                                         persons, self.author(), occ, screens=self.mc_screens, stand=self.stand_names()[self.stand] if self.stands else "")
         except OSError as exc:
             self.root.configure(cursor="")
             messagebox.showerror(APP_NAME, "PDF opslaan mislukt:\n%s\n\nIs het bestand nog open in een PDF-lezer?"
@@ -23059,7 +24181,8 @@ class App:
             dates = sorted({c.live["date"] for c in self.cameras if c.live}, key=lambda t: (t[6:10], t[3:5], t[:2], t[11:]))
             try:
                 self._pdf_pages = export_pdf(path, show, self.stage, self.analysis, self.var_context.get(), self.zones if self.var_zones_pdf.get() else None,
-                                             info, None, (), self.author(), None, screens=self.mc_screens, live=dates[-1] if dates else "–")
+                                             info, None, (), self.author(), None, screens=self.mc_screens, live=dates[-1] if dates else "–",
+                                             stand=self.stand_names()[self.stand] if self.stands else "")
             except OSError as exc:
                 messagebox.showerror(APP_NAME, "PDF opslaan mislukt:\n%s\n\nIs het bestand nog open in een PDF-lezer?" % exc, parent=win)
                 return
@@ -23315,8 +24438,10 @@ class App:
              "obstacles": [o.to_dict() for o in self.obstacles],
              "zones": [z.to_dict() for z in self.zones], "persons": [p.to_dict() for p in self.persons.items],
              "layout": [lay.heat_layers, lay.heat_blocks, lay.obst_layers, lay.obst_blocks,
-                        [list(h) for h in lay.hidden], lay.floor_max, lay.auto],
+                        [list(h) for h in lay.base], lay.floor_max, lay.auto],
              "parts": [p.to_dict() for p in parts], "names": self.names, "result": self.show_result(), "ignored": self.pdf_ignored}
+        if lay.stands:                                   # alleen als ze er zijn: dan blijft de vingerafdruk van oude projecten gelijk
+            d["stands"] = [q.to_dict() for q in lay.stands]
         return json.dumps(d, sort_keys=True, ensure_ascii=False, default=str)
 
     def _hist_soon(self, force=False):
@@ -23476,7 +24601,9 @@ class App:
             if self.persons.sel is not None:
                 self.persons.sel = min(self.persons.sel, len(self.persons.items) - 1) if self.persons.items else None
             hl, hb, ol, ob, hid, fmax, auto = d["layout"]
-            new_lay = Layout(hl, hb, ol, ob, [tuple(h) for h in hid], fmax, auto)
+            was = json.loads(before).get("stands", [])
+            new_lay = Layout(hl, hb, ol, ob, [tuple(h) for h in hid], fmax, auto, [Stand.from_dict(q) for q in d.get("stands", [])],
+                             stand_changed(was, d.get("stands", []), self.stand))
             need_load = new_lay.key() != self.layout().key() or d["unit"] != self.unit
             self._set_layout(new_lay)
             self.world_pending = None
@@ -23974,10 +25101,11 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "personen (meetpoppen)", "projectgegevens", "aanzichten", "tekening en zoom",
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
-ZT_CHANGED = ("controlelijst vóór de PDF", "hele naam bij de muis", "PDF", "PDF-pakket", "PDF: lastige gevallen", "projectgegevens", "werk nooit kwijt",
+ZT_LEAVES = ()                 # onderdelen die het project bewust anders achterlaten
+ZT_CHANGED = ("standen van het decor", "smaller venster", "aanwijzen, lagen en blokken", "gebieden uit de tekening", "zichtlijn", "controlelijst vóór de PDF", "hele naam bij de muis", "PDF", "PDF-pakket", "PDF: lastige gevallen", "projectgegevens", "werk nooit kwijt",
               "ongedaan maken (Ctrl+Z)", "live show", "live show: lastige momenten", "opstellingen", "lenzen vergelijken en dekking", "multicam en heatmap-modi",
               "camerapositie zoeken", "help, wizard en melden", "automatisch bewaren en startvraag", "vensters")
-ZT_ADVICE = ("gericht", "fouten bij opslaan en in de controlelijst: raakt opslaan, Ctrl+Z en de PDF, niet het rekenwerk")
+ZT_ADVICE = ("volledig", "standen van het decor raken de tekening, de gebieden, de zichtlijn, opslaan en Ctrl+Z")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -24068,7 +25196,7 @@ class SelfTest:
                       ("multicam en heatmap-modi", self.t_multicam), ("vensters snel open en dicht", self.t_timers),
                       ("aanzichten", self.t_views), ("tekening en zoom", self.t_lines),
                       ("zijbalk, logo en statusbalk", self.t_chrome), ("thema licht en donker", self.t_theme),
-                      ("aanwijzen, lagen en blokken", self.t_world), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
+                      ("aanwijzen, lagen en blokken", self.t_world), ("standen van het decor", self.t_stands), ("smaller venster", self.t_widths), ("snelle kopie (DXF-cache) en geheugen", self.t_cache),
                       ("ongedaan maken (Ctrl+Z)", self.t_history),
                       ("automatisch bewaren en startvraag", self.t_autosave),
                       ("help, wizard en melden", self.t_help),
@@ -24080,8 +25208,18 @@ class SelfTest:
         self.steps = [st for st in self.steps if st[0] in todo]
 
     # ---- hulpmiddelen ----
+    LINUX = re.compile(r"afgekapt: (TLabel )?'leeg = \d,\d'( \(\d+ van \d+ px\))?[;, ]*")      # bekend: de letters van Linux zijn breder
+
     def check(self, name, ok, info=""):
+        if not ok and self.LINUX.search(str(info)) and not re.search(r"afgekapt: |buiten kolom:", self.LINUX.sub("", str(info))):
+            return self.windows(name, ok, info)
         self.results.append((self.section, name, bool(ok), str(info)))
+        return bool(ok)
+
+    def windows(self, name, ok, info=""):
+        """Telt alleen op Windows. Op de testserver (Linux) zijn letters breder en telt het geheugen anders: dan 'SERVER' in het rapport,
+        geen FOUT. Zo is een rode regel altijd echt (v0.047)."""
+        self.results.append((self.section, name, bool(ok) if ok or sys.platform.startswith("win") else "server", str(info)))
         return bool(ok)
 
     def speed(self, name, ok, info=""):
@@ -24157,6 +25295,7 @@ class SelfTest:
                     self.check("overgeslagen: project niet geopend", False)
                     continue
                 t0 = time.perf_counter()
+                was = self.project_now()
                 try:
                     fn()
                 except Exception as exc:      # zelftest mag nooit stil vastlopen: fout komt in het rapport
@@ -24166,6 +25305,11 @@ class SelfTest:
                     write_crash(type(exc), exc, exc.__traceback__, "zelftest")
                     app.drag = None
                     app.mode = None
+                if was is not None:
+                    app.pdf_last = was["laatste_pdf"]        # een PDF maken hoort die te veranderen; voor het volgende onderdeel weer terug
+                now = self.project_now()
+                if was is not None and now is not None and was != now and title not in ZT_LEAVES:
+                    self.check("laat het project achter zoals het was", False, ", ".join(k for k in was if was[k] != now.get(k)))
                 self.check("duur", True, "%.1f s" % (time.perf_counter() - t0))
         finally:
             (messagebox.showwarning, messagebox.showinfo, messagebox.showerror, messagebox.askyesno,
@@ -24180,6 +25324,13 @@ class SelfTest:
             app.settings.update(settings)
             save_settings(app.settings)
         return self.report(time.perf_counter() - t_all)
+
+    def project_now(self):
+        """Het project van nu, om te zien of een onderdeel iets laat slingeren (v0.047); None zonder project."""
+        app = self.app
+        if app.stage is None or app._loading or self.section in ("project openen", "afronden"):
+            return None
+        return dict(json.loads(app.hist_state()), pad=app.project_path, laatste_pdf=app.pdf_last, stand=app.stand)
 
     # ---- onderdelen ----
     def t_tips(self):
@@ -29362,7 +30513,7 @@ class SelfTest:
         self.check("snelle kopie zonder pickle (geen code uit een bestand)", "import " + "pickle" not in src)
         mb0 = getattr(self, "mem_after_open", None)
         first = getattr(self, "mem_first", not sc.from_cache)   # allereerste keer openen maakt de snelle kopie: eenmalig meer geheugen
-        self.check("geheugen na openen < %d MB" % MEM_OPEN_MAX, first or mb0 is None or mb0 < MEM_OPEN_MAX, "%s MB%s (na alle tests: %s MB)" % (
+        self.windows("geheugen na openen < %d MB" % MEM_OPEN_MAX, first or mb0 is None or mb0 < MEM_OPEN_MAX, "%s MB%s (na alle tests: %s MB)" % (
             "?" if mb0 is None else int(mb0), ", eerste keer openen (telt niet)" if first else "",
             "?" if process_memory_mb() is None else int(process_memory_mb())))
         self.check("info: laadtijd van dit project", True, "%.1f s, %s" % (
@@ -30520,6 +31671,313 @@ class SelfTest:
             self._wait_load()
         self.check("na die keuzes: Ctrl+Z zet alles terug", self.state() == was)
 
+    def t_widths(self):
+        """Drie breedtes (v0.047): knoppen, keuzelijsten en sneltoetsen vallen nooit van de balk of over elkaar."""
+        app, root = self.app, self.root
+        keep, state, stands = root.geometry(), str(root.state()), (app.stands, app.stand)
+        full = root.winfo_width()
+        try:
+            if state == "zoomed":
+                root.state("normal")
+            app.stands = app.stands or [Stand("Een lange naam voor een stand")]
+            for w in (full, int(full * 0.88), int(full * 0.76)):
+                w = max(w, root.minsize()[0])
+                root.geometry("%dx%d" % (w, root.winfo_height()))
+                app._show_stands()
+                app.status("Klaar.")
+                for _ in range(12):
+                    root.update()
+                    time.sleep(0.02)
+                app._fit_bars()
+                root.update()
+                bad = []
+                for bar, ws in ((app.top_bar, list(app.menu_btns.values())), (app.tool_bar, [app.cmb_view, app.stand_bar, app.btn_eye, app.cmb_heat, app.btn_fit]),
+                                (app.status_bar, [app.occ_bar, app.btn_calc, app.chk_auto])):
+                    x0, x1 = bar.winfo_rootx(), bar.winfo_rootx() + bar.winfo_width()
+                    spans = []
+                    for q in ws:
+                        a, b = q.winfo_rootx(), q.winfo_rootx() + q.winfo_width()
+                        if not q.winfo_ismapped() or a < x0 - 1 or b > x1 + 1 or q.winfo_width() < min(q.winfo_reqwidth(), app.S(20)) - 2:
+                            bad.append(str(q.cget("text")) if "text" in q.keys() and q.cget("text") else str(q).rsplit(".", 1)[-1])
+                        spans.append((a, b))
+                    if bar is not app.status_bar:
+                        spans.sort()
+                        bad += ["over elkaar"] if any(p[1] > q[0] + 1 for p, q in zip(spans, spans[1:])) else []
+                keys = app.keys_bar
+                sb = app.status_bar
+                need = sum(c.winfo_reqwidth() for c in sb.winfo_children() if c.winfo_ismapped() and c is not keys) + keys.winfo_reqwidth()
+                if keys.winfo_ismapped():
+                    if keys.winfo_width() < keys.winfo_reqwidth() - 1 or keys.winfo_rootx() < app.lbl_status.winfo_rootx() + app.lbl_status.winfo_width() - 1:
+                        bad.append("sneltoetsen half in beeld")
+                elif need + app.S(150) < sb.winfo_width():
+                    bad.append("sneltoetsen weg terwijl er ruimte is")
+                self.check("venster %d breed: alles op de balken in beeld" % w, not bad, ", ".join(bad) or "%d px, sneltoetsen %s" % (
+                    root.winfo_width(), "aan" if keys.winfo_ismapped() else "uit"))
+        finally:
+            app.stands, app.stand = stands
+            app._show_stands()
+            sel, app.sel = app.sel, len(app.cameras) + 3
+            try:
+                app._aux_show("camera", app.analysis, b"", 100, 100)
+                gone = True
+            except (IndexError, tk.TclError):
+                gone = False
+            app.sel = sel
+            self.check("camera gewist terwijl zijn beeld nog wordt opgebouwd: geen fout", gone)
+            if state == "zoomed":
+                root.state("zoomed")
+            else:
+                root.geometry(keep)
+            for _ in range(10):
+                root.update()
+                time.sleep(0.02)
+            app.status("Klaar.")
+
+    def t_stands(self):
+        """Losse delen en standen (v0.047): een lift in hetzelfde blok als het podium zakken of verbergen, wisselen, bewaren, Ctrl+Z, Waarden,
+        PDF en de controlelijst."""
+        app = self.app
+        path = os.path.join(self.tmp, "zelftest lift.dxf")
+
+        def face(lay, x0, y0, x1, y1, z):
+            nx, ny = int(math.ceil(x1 - x0)), int(math.ceil(y1 - y0))
+            dx, dy = (x1 - x0) / nx, (y1 - y0) / ny
+            return [str(v) for i in range(nx) for j in range(ny) for v in (
+                0, "3DFACE", 8, lay, 10, x0 + i * dx, 20, y0 + j * dy, 30, z, 11, x0 + (i + 1) * dx, 21, y0 + j * dy, 31, z, 12, x0 + (i + 1) * dx, 22, y0 + (j + 1) * dy, 32, z,
+                13, x0 + i * dx, 23, y0 + (j + 1) * dy, 33, z)]
+
+        def drawing(shift=0.0, size=2.0, top=3.0, more=False):
+            """Podium 12 x 8 m op 1,2 m met een lift in het midden; more = een tweede podium als eigen blok."""
+            gap = 0.01 if top == 1.2 else 0.0
+            t = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "6", "0", "ENDSEC", "0", "SECTION", "2", "BLOCKS", "0", "BLOCK", "2", "Liftdek", "10", "0", "20", "0",
+                 "30", "0"] + face("0", 0, 0, 5, 8, 1.2) + face("0", 7, 0, 12, 8, 1.2) + face("0", 5, 0, 7, 3, 1.2) + face("0", 5, 5, 7, 8, 1.2) + \
+                face("0", 5 + shift + gap, 3 + gap, 5 + shift + size + gap, 5 - gap, top) + ["0", "ENDBLK"] + (
+                    ["0", "BLOCK", "2", "Bijdek", "10", "0", "20", "0", "30", "0"] + face("0", 2, -12, 8, -8, 1.0) + ["0", "ENDBLK"] if more else []) + [
+                    "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES", "0", "INSERT", "8", "0", "2", "Liftdek", "10", "0", "20", "0", "30", "0"] + (
+                    ["0", "INSERT", "8", "0", "2", "Bijdek", "10", "0", "20", "0", "30", "0"] if more else []) + face("Zaal", -20, -30, 40, 20, 0.0) + ["0", "ENDSEC", "0", "EOF"]
+            with open(path, "w", encoding="cp1252") as fh:
+                fh.write("\n".join(t) + "\n")
+            return DxfScene.open(path, use_cache=False, write_cache=False)
+        sc = drawing()
+        got = sc.loose(("B", "Liftdek"))
+        lift = next((q for q in got if abs(q.box[5] - 3.0) < 0.01), None)
+        self.check("losse delen: podium en lift in één blok zijn twee delen", len(got) == 2 and lift is not None and [round(v, 2) for v in lift.box] == [5, 3, 3, 7, 5, 3],
+                   [loose_name(q.key) for q in got])
+        g = next(iter(lift.items))
+        self.check("aanwijzen op de rand van de lift kiest de lift, op het podium het podium", sc.loose_at(g, 6.0, 3.02, 0.2) == lift.key and
+                   sc.loose_at(g, 2.0, 0.02, 0.2) not in (None, lift.key) and sc.loose_at(g, 6.0, 3.02, 0.2, {lift.key}) != lift.key)
+        base = Layout(heat_blocks=["Liftdek"])
+        st0 = sc.stage(base)
+        down = base.copy(stands=[Stand("Omlaag", (), {lift.key: 1.2}), Stand("Weg", [("P", lift.key)])], stand=1)
+        st1, st2 = sc.stage(down), sc.stage(down.with_stand(2))
+        at = lambda st: st.height_at(6.0, 4.0)
+        self.check("lift zakken: vloer op de nieuwe hoogte; verbergen: gat in het podium", at(st0) == 3.0 and abs(at(st1) - 1.2) < 1e-9 and at(st2) is None, [at(q) for q in (st0, st1, st2)])
+        self.check("een verplaatst deel blokkeert ook op zijn nieuwe hoogte, een verborgen deel niets", sum(1 for t in st0.heat_tris if t[0][2] == 3.0) == 8 and
+                   not any(t[0][2] == 3.0 for t in st1.heat_tris + st2.heat_tris) and len(st1.heat_tris) == len(st0.heat_tris) == len(st2.heat_tris) + 8)
+        self.check("de tekening zelf verandert niet, het raster schuift niet", st1.bbox == st0.bbox == st2.bbox and sc.stage(base.copy(stands=down.stands)).hm == st0.hm and
+                   sc.stage(down) is st1)
+        fresh = drawing()
+        sc2 = fresh.stage(base)
+        self.check("zonder standen precies dezelfde uitkomst als een verse tekening", sc2.hm == st0.hm and sc2.heat_tris == st0.heat_tris and
+                   [c for c in sc2.grid.cells] == [c for c in st0.grid.cells] and sc2.plan_chains == st0.plan_chains)
+        n = [len(stage_islands(q)[0]) for q in (st0, st1, st2)]
+        parts = match_parts(st0, [])
+        for q in parts:
+            q.name = "Mijn " + q.name
+        names = [[q.name for q in match_parts(st, parts)] for st in (st0, st1, st2)]
+        self.check("gebieden: evenveel en dezelfde namen in elke stand", n[0] == n[1] == n[2] and names[0] == names[1] == names[2], "%s %s" % (n, names))
+        # ---- lift gelijk met het podium getekend, een heel gebied weg, lift diep in de vloer
+        flush = drawing(0.0, 1.98, 1.2)
+        dek = next(q for q in flush.loose(("B", "Liftdek"), True) if abs(q.box[3] - q.box[0] - 1.98) < 0.01)
+        self.check("lift gelijk met het podium: niet als deel, wel als los stuk te kiezen", not flush.loose(("B", "Liftdek")) and flush.loose_part(dek.key) is not None and
+                   flush.loose_at(g, 6.0, 3.02, 0.2, (), True) == dek.key)
+        deep = flush.stage(base.copy(stands=[Stand("Diep", (), {dek.key: -4.0})], stand=1))
+        self.check("lift diep in de vloer: het podium blijft meetellen", deep.height_at(2.0, 2.0) == 1.2 and len(deep.grid.cells) > 0.9 * len(flush.stage(base).grid.cells))
+        two = drawing(0.0, 2.0, 3.0, True)
+        lay2 = Layout(heat_blocks=["Liftdek", "Bijdek"])
+        both = two.stage(lay2)
+        ps = match_parts(both, [])
+        ps[1].name = "B-stage"
+        two.stage(lay2.with_hidden("B", "Liftdek", True))
+        no_big = two.stage(lay2.copy(stands=[Stand("Zonder", [("B", "Liftdek")])], stand=1))
+        after = match_parts(no_big, ps)
+        self.check("heel blok weg in een stand: het andere gebied houdt zijn naam, ook na eerder verbergen in Basis", [q.name for q in after] == [q.name for q in ps] and
+                   [round(q.area) > 0 for q in stage_islands(no_big)[0]] == [False, True] and [round(q.area) > 0 for q in stage_islands(two.stage(lay2.copy(stands=[Stand("x")])))[0]] == [True, True],
+                   [q.name for q in after])
+        fix, lost = drawing(0.4).find_again([lift.key])
+        self.check("nieuwe tekening, lift 40 cm verschoven: teruggevonden", not lost and loose_split(fix[lift.key])[2][0] == 5.4, fix)
+        self.check("nieuwe tekening, lift een andere maat: niet teruggevonden, niet geraden", drawing(0.0, 1.5).find_again([lift.key]) == ({}, [lift.key]))
+        # ---- regels van Basis en de andere standen
+        hid = down.with_stand(0).with_hidden("L", "Zaal", True)
+        self.check("verborgen in Basis = overal weg, in een andere stand = alleen daar", ("L", "Zaal") in hid.with_stand(1).hidden and
+                   ("P", lift.key) in down.with_stand(2).hidden and ("P", lift.key) not in down.hidden and down.with_stand(0).hidden == [])
+        self.check("tonen vanuit een andere stand haalt hem ook uit Basis", hid.with_stand(1).with_hidden("L", "Zaal", False).with_stand(2).hidden == [("P", lift.key)])
+        self.check("Basis blijft de tekening: een andere hoogte kan daar niet", base.with_move(lift.key, 1.0).key() == base.key() and
+                   down.with_move(lift.key, 3.0).moves == {} and down.with_move(lift.key, None).moves == {})
+        d = {"stands": [q.to_dict() for q in down.stands]}
+        self.check("Ctrl+Z gaat naar de stand die veranderde", stand_changed([], d["stands"][:1]) == 1 and stand_changed(d["stands"], d["stands"][:1], 2) == 1 and
+                   stand_changed(d["stands"], d["stands"], 2) == 2 and stand_changed(d["stands"], [d["stands"][0], dict(d["stands"][1], hidden=[])], 0) == 2)
+        self.check("raar of leeg stuk in het bestand: geen standen, geen fout", read_stands("x") == read_stands(None) == ([], [], 0) and
+                   read_stands({"open": 9, "list": [3, {"name": "A", "moves": [["onzin", 2], [lift.key, "x"]], "hidden": [["Z", 1]]}], "base": ["x", lift.key]})[2] == 0)
+        # ---- in het programma, met een los deel uit de show zelf
+        lay = app.layout()
+        pick = None
+        for t in [("B", q) for q in lay.heat_blocks + lay.obst_blocks] + [("L", q) for q in lay.heat_layers + lay.obst_layers]:
+            flat = [q for q in app.scene.loose(t) if 0.5 < (q.box[3] - q.box[0]) * (q.box[4] - q.box[1]) < 200 and app.scene.loose_lines(q.key)]
+            if flat:
+                pick = (t, flat[0])
+                break
+        if pick is None or app.stands:
+            self.check("info: geen los deel in deze show om mee te testen", True)
+            return
+        t, part = pick
+        app._hist_check(force=True)
+        start, was, n_undo = app.hist_state(), json.dumps(app.project_data()["cameras"]), len(app.history.undo_stack)
+        self.check("zonder standen: geen keuzelijst en niets extra in het project", not app.stand_bar.winfo_manager() and "stands" not in app.project_data())
+        areas = app.area_names()
+        self.settle()
+        split0 = [q["split"] for q in app.analysis.stats]
+        n_pop, app.stands = len(self.popups), [Stand("v%d" % q) for q in range(STAND_MAX)]
+        full = app.ask_height([part.key])
+        app.stands = []
+        self.check("al %d standen: melding voordat je iets invult" % STAND_MAX, full is None and len(self.popups) == n_pop + 1)
+        del self.popups[n_pop:]
+        win = app.ask_height([part.key])
+        self.root.update()
+        bad = clipped_widgets(win)
+        self.shot("venster Andere hoogte", win)
+        win._var.set("x")
+        win._ok.invoke()
+        self.check("Andere hoogte: geen getal = melding, venster blijft open; niets afgesneden", win.winfo_exists() and win._note.cget("text") and not bad, bad)
+        win._var.set(fmt(part.box[5] + 0.5, 2))
+        win._stand.set("Zelftest stand")
+        t0 = time.perf_counter()
+        win._ok.invoke()
+        self.wait(lambda: not app._loading, 120)
+        self.settle()
+        dt = time.perf_counter() - t0
+        self.check("Andere hoogte in Basis maakt een nieuwe stand en opent hem", app.stand_names() == [BASE_STAND, "Zelftest stand"] and app.stand == 1 and
+                   app.layout().moves == {part.key: round(part.box[5] + 0.5, 2)} and app.stand_bar.winfo_ismapped() and app.var_stand.get() == "Zelftest stand", app.stand_names())
+        self.check("in de lijst: Anders in deze stand, met de hoogte", dict(app.track.content()).get("Anders in deze stand") is not None and
+                   app.track.side("mov", ("P", part.key)) == fmt(part.box[5] + 0.5, 2, "m"))
+        self.check("gebieden en camera's zijn in elke stand gelijk", app.area_names() == areas and json.dumps(app.project_data()["cameras"]) == was, app.area_names())
+        self.shot("stand open")
+        app._hist_check(force=True)
+        self.check("één stap in Ctrl+Z", len(app.history.undo_stack) == n_undo + 1 and "Zelftest stand" in app.history.label_undo, app.history.label_undo)
+        ready = self.wait(app.stand_stats.ready, 240)
+        rows = app.stand_stats.rows(app.cameras[0])
+        self.check("Waarden: dekking per stand, slechtste voorop", ready and len(rows) == 2 and all(q[2] is not None for q in rows) and rows[0][2][0][0] <= rows[1][2][0][0])
+        self.check("de cijfers van Basis in dat tabelletje zijn gelijk aan Basis zelf", [app.stand_stats.split(0, c)[0] for c in app.cameras] == split0)
+        app.nb_vals.select(TAB_VALUES)
+        app.select(0)
+        app.invalidate("values")
+        self.settle()
+        self.check("tabelletje staat in Waarden", app.val_stands.winfo_ismapped() and not clipped_widgets(app.values), clipped_widgets(app.values))
+        self.shot("dekking per stand")
+        # ---- verbergen, naam, bewaren
+        key = ("P", part.key)
+        app.world_hide([key])
+        self.wait(lambda: not app._loading, 120)
+        self.settle()
+        self.check("verbergen in deze stand", key in app.layout().hidden and key not in app.hidden and app.track.side("hid", key) == "deze stand")
+        app.rename_track(("hid", key), "Mijn lift")
+        app.rename_stand("Lift weg")
+        path2 = os.path.join(self.tmp, "standen.fmls")
+        write_json(path2, app.project_data())
+        with open(path2, encoding="utf-8") as fh:
+            d = json.load(fh)
+        pr = project_from_dict(d)
+        self.check("project: standen, namen en de open stand worden bewaard", [q.to_dict() for q in pr["stands"]] == [q.to_dict() for q in app.stands] and pr["stand"] == 1 and
+                   pr["names"].get("P:" + part.key) == "Mijn lift" and all(q[0] in "LB" for q in d["hidden"]), d.get("stands"))
+        old = {k: v for k, v in d.items() if k != "stands"}
+        self.check("ouder programma gooit standen niet weg (en andersom)", carry_unknown(dict(d, toekomst=1), old).get("toekomst") == 1)
+        # ---- wisselen: geen wijziging
+        app._hist_check(force=True)
+        app.history.mark_saved()
+        n1 = len(app.history.undo_stack)
+        t0 = time.perf_counter()
+        app.use_stand(0)
+        self.wait(lambda: not app._loading, 120)
+        t_sw = time.perf_counter() - t0
+        self.settle()
+        app._hist_check(force=True)
+        self.check("wisselen van stand is geen wijziging: geen stap, geen ●", app.stand == 0 and not app.history.dirty and len(app.history.undo_stack) == n1)
+        self.check("terug in Basis: dezelfde cijfers als voor de standen", [q["split"] for q in app.analysis.stats] == split0)
+        self.speed("stand maken < 3 s, wisselen < 2 s", dt < 3.0 + 30.0 * (not sys.platform.startswith("win")) and t_sw < 2.0, "%.1f s en %.1f s" % (dt, t_sw))
+        # ---- PDF en controlelijst
+        out = os.path.join(self.tmp, "stand.pdf")
+        app.finish_occlusion()
+        export_pdf(out, "Test", app.stage, app.analysis, stand="Lift weg")
+        txt = pdf_text(out)[1]
+        export_pdf(out, "Test", app.stage, app.analysis)
+        self.check("PDF: naam van de stand op voorblad en overzicht, zonder standen niets", txt.count(b"Lift weg") >= 2 and tx("cv_stand").encode() not in pdf_text(out)[1], txt.count(b"Lift weg"))
+        app.loose_lost = {part.key}
+        app.stand = 1
+        lost_text = {q[0]: q[1] for q in app.pdf_points()}.get("kwijt", "")
+        app.stand, app.loose_lost = 0, set()
+        self.check("controlelijst: een los deel dat niet in de tekening zit", "Mijn lift" in lost_text, lost_text)
+        sig = app.pdf_state()
+        app.use_stand(1)
+        name = app.settle_work() and app.stand_names()[app.stand]
+        self.check("PDF direct na wisselen: eerst de goede tekening", name == "Lift weg" and not app._loading and app.stage.ref is not None)
+        other = app.pdf_state()
+        app.use_stand(0)
+        app.settle_work()
+        self.settle()
+        self.check("andere stand open = andere PDF: dat telt voor de revisie", other != sig == app.pdf_state())
+        real, app.stand_stats.split = app.stand_stats.split, lambda k, c: ((90.0, 0, 0, 10.0, 0), False) if k == 0 else ((60.0, 0, 0, 40.0, 0), False)
+        pts = {q[0]: q for q in app.pdf_points()}
+        app.stand_stats.split = lambda k, c: ((90.0, 0, 0, 10.0, 0), False) if k == 0 else ((88.0, 0, 0, 12.0, 0), False)
+        few = "stand" in [q[0] for q in app.pdf_points()]
+        app.stand_stats.split = lambda k, c: ((0.0, 100.0, 0, 0.0, 0), False) if k == 0 else ((0.0, 90.0, 0, 10.0, 0), False)
+        fair = "stand" in [q[0] for q in app.pdf_points()] and app.stand_stats.rows(app.cameras[0])[0][0] == 1
+        app.stand_stats.split = lambda k, c: ((90.0, 0, 0, 10.0, 0), False) if k == 0 else ((0.0, 0.0, 0.0, 0.0, 0.0), False)
+        none = [q[0] for q in app.pdf_points()]
+        app.stand_stats.split = lambda k, c: ((0.0, 0.0, 0.0, 0.0, 0.0), False)
+        void = [q[0] for q in app.pdf_points()]
+        self.check("ook slechter als er nergens goed is; gebied daar weg = niets, gebied hier weg = wel melden", fair and "stand" not in none and
+                   "weg" not in none and "weg" in void, "%s %s" % (none, void))
+        app.stand_stats.split = real
+        self.check("controlelijst: een andere stand is duidelijk slechter, een klein verschil niet", "stand" in pts and "Lift weg" in pts["stand"][1] and not few,
+                   pts.get("stand", ("", ""))[1])
+        # ---- wissen en terug
+        app.use_stand(1)
+        self.wait(lambda: not app._loading, 120)
+        self.settle()
+        heat = [("B", q) for q in app.layout().heat_blocks] + [("L", q) for q in app.layout().heat_layers]
+        self.tab("track")
+        app._hist_check(force=True)
+        n_err, here = len(self.popups), app.hist_state()
+        for q in heat[:-1] or heat:
+            app.world_hide([q])
+        self.wait(lambda: not app._loading, 120)
+        self.settle()
+        app._draw_track_outline()
+        self.check("podium (deels) weg in een stand met Tracking area open: geen fout, zelfde gebieden", app.area_names() == areas and
+                   not any(q[0] == "fout" for q in self.popups[n_err:]), "%s %s" % (app.area_names(), self.popups[n_err:]))
+        for _ in heat:
+            if app.hist_state() == here:
+                break
+            app.undo()
+            self.wait(lambda: not app._loading, 120)
+        self.settle()
+        app.del_stand()
+        self.wait(lambda: not app._loading, 120)
+        self.settle()
+        gone = not app.stands and not app.stand_bar.winfo_manager()
+        app.undo()
+        self.wait(lambda: not app._loading, 120)
+        self.settle()
+        self.check("stand wissen: keuzelijst weg; Ctrl+Z zet hem terug en opent hem", gone and app.stand_names()[1:] == ["Lift weg"] and app.stand == 1, app.stand_names())
+        for _ in range(20):
+            if app.hist_state() == start or not app.history.can_undo:
+                break
+            app.undo()
+            self.wait(lambda: not app._loading, 120)
+        self.settle()
+        self.check("alles terug met Ctrl+Z", app.hist_state() == start and app.stand == 0 and [q["split"] for q in app.analysis.stats] == split0)
+        app.track.select(None)
+
     def t_history(self):
         """v0.031: Ctrl+Z / Ctrl+Y voor elke projectwijziging, 100 stappen, ster in de titel en vragen bij
         afsluiten, Ctrl+Z in een veld, knoppen met tooltip, snelheid."""
@@ -30933,6 +32391,8 @@ class SelfTest:
     # Vragen zoals mensen ze stellen -> het onderwerp dat bovenaan hoort te staan (v0.039). Een vraag uit het Help-log die geen goed
     # antwoord gaf, komt hier bij.
     HELP_ASK = """hoe begin ik|start
+mijn lift gaat omhoog en omlaag|standen
+alleen de lift verbergen|standen
 waar hang ik de camera het beste|hangplek
 beste plek aan de truss zoeken|hangplek
 Welke lens moet ik nemen?|lens
@@ -31247,7 +32707,8 @@ wat is een target|woorden"""
                  ""]
         head = [(s_, n, i) for s_, n, ok, i in self.results if not ok]
         slow = [(s_, n, i) for s_, n, ok, i in self.results if ok == "traag"]
-        for word, rows in (("FOUT", head), ("TRAAG", slow)):
+        serv = [(s_, n, i) for s_, n, ok, i in self.results if ok == "server"]
+        for word, rows in (("FOUT", head), ("TRAAG", slow), ("alleen op de server, telt niet", serv)):
             if rows:
                 lines.append("In het kort – %s:" % word)
                 lines += ["      %s: %s%s" % (s_, n, "  –  " + i[:120] if i else "") for s_, n, i in rows]
@@ -31260,7 +32721,7 @@ wat is een target|woorden"""
             if n == "duur":
                 lines.append("      (%s)" % info)
                 continue
-            lines.append("%s  %s%s" % ("TRAAG" if ok == "traag" else "OK  " if ok else "FOUT", n, ("  –  " + info) if info else ""))
+            lines.append("%s  %s%s" % ({"traag": "TRAAG", "server": "SERVER"}.get(ok, "OK  " if ok else "FOUT"), n, ("  –  " + info) if info else ""))
         lines.append("")
         lines.append("Bestanden (map '%s'):" % os.path.basename(self.filedir))
         for f in self.files:
