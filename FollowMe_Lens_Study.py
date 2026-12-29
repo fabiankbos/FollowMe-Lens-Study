@@ -62,7 +62,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.048"
+VERSION = "v0.049"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -8480,9 +8480,6 @@ def setup_style(root, scale=1.0):
     # tabel
     style.configure("Treeview", background=t["card"], fieldbackground=t["card"], foreground=COL_TEXT,
                     rowheight=int(round(26 * scale)), bordercolor=COL_BORDER, borderwidth=0)
-    style.configure("Cams.Treeview", indent=0)
-    style.layout("Cams.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
-        ("Treeitem.image", {"side": "left", "sticky": ""}), ("Treeitem.text", {"side": "left", "sticky": ""})]})])   # geen pijltje
     style.configure("World.Treeview", indent=int(round(8 * scale)))          # smal inspringen: meer plek voor de naam
     style.map("Treeview", background=[("selected", t["sel"])], foreground=[("selected", COL_TEXT)])
     style.configure("Treeview.Heading", background=t["card2"], foreground=COL_MUTED, relief="flat",
@@ -9334,6 +9331,7 @@ class DxfScene:
         self._pick_lock = threading.Lock()
         self._print = None
         self._loose = {}                     # (laag/blok, kleinste stukken) -> [LoosePart] (v0.047)
+        self._labels = {}                    # (soort, naam) -> {kenmerk: naam}, zie loose_label
         self._shifted = {}                   # losse delen weg of verplaatst -> (geo, pre), de laatste paar
         self._stages = {}                    # StageModel per stand, de laatste paar: wisselen gaat dan direct
         self._stage_lock = threading.RLock()
@@ -9515,6 +9513,27 @@ class DxfScene:
             got = find_loose(sp, groups, *target, fine=fine) if 0 < n <= LOOSE_MAX else []
             self._loose[target, fine] = got = got if len(got) > 1 else []
         return got
+
+    def loose_label(self, key):
+        """Naam van een los deel zolang je er zelf geen geeft (v0.049): 'Deel 2 (2,0 x 2,0 m)'. Delen met dezelfde maat zijn genummerd van links
+        naar rechts, zoals getekend; de nummers verschuiven dus niet als er een deel terug gaat. Is er maar één met die maat: geen nummer."""
+        got = loose_split(key)
+        if got is None:
+            return loose_name(key)
+        t = got[:2]
+        if t not in self._labels:
+            out = {}
+            for fine, word in ((True, "Stuk"), (False, "Deel")):
+                same = {}
+                for p in self.loose(t, fine):
+                    b = p.box
+                    same.setdefault((fmt(b[3] - b[0], 1), fmt(b[4] - b[1], 1)), []).append(p)
+                for (w, d), ps in same.items():
+                    ps.sort(key=lambda p: (round(p.box[0] + p.box[3], 1), -round(p.box[1] + p.box[4], 1), p.key))
+                    for k, p in enumerate(ps, start=1):
+                        out[p.key] = "%s %d (%s x %s m)" % (word, k, w, d) if len(ps) > 1 else "%s %s x %s m" % (word, w, d)
+            self._labels[t] = out
+        return self._labels[t].get(key) or loose_name(key)
 
     def loose_part(self, key):
         """LoosePart bij een kenmerk, of None als hij niet in deze tekening zit."""
@@ -11849,6 +11868,7 @@ class HeightField:
         self.entry.bind("<Return>", lambda e: self.apply())
         self.entry.bind("<FocusOut>", lambda e: self.apply())
         self._shown = ""
+        self.now = False                    # een lift: 'in de tekening 3,58 m, nu 1,41 m' in plaats van 'zelf ingevuld' (v0.049)
 
     def show(self):
         got = self.info()
@@ -11858,7 +11878,7 @@ class HeightField:
             drawn = "" if lo is None else fmt(lo, 2) if hi - lo < 0.05 else "%s – %s" % (fmt(lo, 2), fmt(hi, 2))
             if own is not None:
                 text = fmt(own, 2)
-                note = "zelf ingevuld" + ("" if not drawn or part < 0.5 else "; vloer op %s" % drawn if len(got) > 4 else
+                note = "in de tekening %s m, nu %s m" % (drawn, text) if self.now else "zelf ingevuld" + ("" if not drawn or part < 0.5 else "; vloer op %s" % drawn if len(got) > 4 else
                                           "; in de tekening %s" % drawn)
             elif part >= 0.5:
                 text, note = drawn, got[4] if len(got) > 4 else "uit de tekening"
@@ -11978,17 +11998,17 @@ class TrackPanel:
         obst = [("obst", i, o.name, None) for i, o in enumerate(app.obstacles)]
         obst += [("world", ("B", n), app.world_name(("B", n)), None) for n in lay.obst_blocks]
         obst += [("world", ("L", n), app.world_name(("L", n)), None) for n in lay.obst_layers]
-        mov = [("mov", ("P", k), app.world_name(("P", k)), None) for k in sorted(lay.moves)]
+        mov = sorted([("mov", ("P", k), app.world_name(("P", k)), None) for k in lay.moves], key=lambda q: (natural(q[2]), q[1]))
         hid = [("hid", t, app.world_name(t), None) for t in lay.hidden]
         return [("Volgen", follow)] + [(kop, q) for kop, q in (("Obstakels", obst), ("Anders in deze stand", mov), ("Verborgen", hid)) if q]
 
     def side(self, kind, what):
-        """Tekst rechts in de regel: de hoogte, of in welke stand iets verborgen is."""
+        """Tekst rechts in de regel: de hoogte in de tekening → de hoogte nu (v0.049), of in welke stand iets verborgen is."""
         app, lay = self.app, self.app.layout()
         if what[0] == "P" and what[1] in app.loose_lost:
             return "niet in tekening"
         if kind == "mov":
-            return fmt(lay.moves[what[1]], 2, "m") if what[1] in lay.moves else ""
+            return "%s → %s" % (fmt(loose_split(what[1])[2][5], 2), fmt(lay.moves[what[1]], 2, "m")) if what[1] in lay.moves else ""
         return "" if not lay.stands else "alle standen" if what in lay.base else "deze stand"
 
     def refresh(self):
@@ -12051,6 +12071,10 @@ class TrackPanel:
                     back = cv.bbox(t)[0] - S(4)
                     right = back - S(6)
                     side = self.side(kind, what)
+                    if " → " in side:                            # waar hij nu staat is wit, de tekening grijs
+                        side, now = side.split(" → ")
+                        t = cv.create_text(right, mid, text=now, anchor="e", fill=COL_TEXT, font=fs, tags="waar")
+                        right, side = cv.bbox(t)[0] - S(4), side + " →"
                     if side:
                         t = cv.create_text(right, mid, text=side, anchor="e", fill=THEME["miss"] if side == "niet in tekening" else COL_MUTED, font=fs, tags="waar")
                         right = cv.bbox(t)[0]
@@ -12058,6 +12082,8 @@ class TrackPanel:
                     back = None
                 room = right - S(26) - S(6)
                 text = name
+                if kind in ("mov", "hid") and meas.measure(name) > room and re.match(r"(Deel|Stuk) \d+ \(", name):
+                    text = name.split(" (")[0]               # de maat staat bij Eigenschappen en bij de muis
                 while meas.measure(text) > room and len(text) > 3:
                     text = text[:-2].rstrip("…") + "…"
                 item = cv.create_text(S(26), mid, text=text, anchor="w", fill=COL_MUTED if kind == "hid" else COL_TEXT, font=f, tags="naam")
@@ -12287,6 +12313,7 @@ class PartProps:
         self.lbl_move = ttk.Label(mv, text="Hoogte van de lift (m)", style="Muted.TLabel")
         self.lbl_move.grid(row=0, column=0, columnspan=2, sticky="w", pady=(10, 0))
         self.move = HeightField(app, mv, self._move_info, self._move_set)
+        self.move.now = True
         self.move.entry.grid(row=1, column=0, sticky="w")
         self.move.note.grid(row=2, column=0, columnspan=2, sticky="w")
         self.btn_level = ttk.Button(mv, text="Gelijk met vloer ernaast", style="Soft.TButton", width=0, command=self._level)
@@ -12990,9 +13017,9 @@ class History:
         return self.cur is not None and self.cur != self.saved
 
 
-def hist_label(before, after):
+def hist_label(before, after, own=lambda t: loose_name(t[1]) if t[0] == "P" else t[1]):
     """Wat er veranderd is tussen twee standen -> (label, merge-sleutel, (onderdeel, index) om te kiezen). Eerst de indeling en
-    de gebieden: die kunnen de tracking area van een camera meenemen (v0.037)."""
+    de gebieden: die kunnen de tracking area van een camera meenemen (v0.037). own(doel) = naam van een blok, laag of los deel."""
     try:
         a = json.loads(before) if before else {}
         b = json.loads(after)
@@ -13020,7 +13047,7 @@ def hist_label(before, after):
         qa, qb = ta[k], tb[k]
         if qa["name"] != qb["name"]:
             return "Naam van stand '%s'" % qb["name"], None, ("track", None)
-        word = lambda t: names.get("%s:%s" % tuple(t)) or (loose_name(t[1]) if t[0] == "P" else t[1])
+        word = lambda t: names.get("%s:%s" % tuple(t)) or own(t)
         for what, diff in (("verborgen", [t for t in qb["hidden"] if t not in qa["hidden"]]), ("weer getoond", [t for t in qa["hidden"] if t not in qb["hidden"]]),
                            ("andere hoogte", [("P", q[0]) for q in qb["moves"] if q not in qa["moves"]]),
                            ("weer zoals getekend", [("P", q[0]) for q in qa["moves"] if q[0] not in [v[0] for v in qb["moves"]]])):
@@ -13037,7 +13064,7 @@ def hist_label(before, after):
         for word, diff in (("Verborgen", sorted(set(hid_b) - set(hid_a))), ("Weer getoond", sorted(set(hid_a) - set(hid_b)))):
             if diff:
                 t = diff[0]
-                return "%s: %s%s" % (word, names.get("%s:%s" % t) or (loose_name(t[1]) if t[0] == "P" else t[1]), " …" if len(diff) > 1 else ""), None, ("track", None)
+                return "%s: %s%s" % (word, names.get("%s:%s" % t) or own(t), " …" if len(diff) > 1 else ""), None, ("track", None)
         if la[5] != lb[5]:
             return "Hoogste vloer", None, ("track", None)
         return "Gebied uit de tekening gewist", None, ("track", None)
@@ -13566,7 +13593,7 @@ Klik rechts op **Waarden**. De balk verdeelt de tracking area van deze camera in
 
 **Mist** is alles wat de camera niet ziet: buiten beeld of achter iets. Vanaf {mist} % staat het in het rood en is het gearceerd op de tekening.
 
-In de lijst **Camera's** staat bij Dekking steeds het belangrijkste: hoeveel goed is, of anders wat er misgaat.
+In de lijst **Camera's** staat rechts bij elke camera steeds het belangrijkste: hoeveel goed is, of anders wat er misgaat.
 
 Met **Meer gegevens** klap je de rest open, zoals afstand en beeldhoek.
 """),
@@ -13680,7 +13707,7 @@ Vul na de show in hoe het volgen ging, samen met de operators. De cijfers zijn d
 Is het vlak te groot voor één camera, dan verdeel je het. Vaak doet de ene camera het podium en de andere de zaal. Elke volgspotter ziet alle camera's en kiest zelf wanneer hij van scherm wisselt.
 
 1. Zet in **Camera's** het vinkje **Multicam** aan.
-2. Klik in de kolom **MC** aan welke camera's samenwerken: minstens twee. Een camera zonder vinkje is een losse camera. Die telt niet mee bij de groep, wel in het overzicht.
+2. Klik in de lijst op het knopje **MC** bij de camera's die samenwerken: minstens twee. Licht is aan. Staat het uit, dan is het een losse camera. Die telt niet mee bij de groep, wel in het overzicht.
 3. Kies boven de tekening bij de heatmap **Gedeeld**.
 
 Je ziet nu per plek de beste camera van de groep. Wil je alle camera's samen zien, ook de losse? Kies dan **Alle camera's**. Die keuze is er altijd, en zo staat het ook in het overzicht van de PDF.
@@ -15829,26 +15856,235 @@ class MulticamPanel:
                 self.btns[(i, step)] = b
 
 
+def natural(text):
+    """Sleutel om namen te sorteren zoals je ze leest: Deel 2 komt voor Deel 10."""
+    return [(0, int(q), "") if q.isdigit() else (1, 0, q.lower()) for q in re.split(r"(\d+)", text) if q]
+
+
+class CardList:
+    """Lijst met blokjes op een canvas (v0.049): camera's en opstellingen. Per regel een naam met daaronder een kleine grijze regel, rechts een
+    tekst, en als het er is: een gekleurd nummer, een knopje MC en een balkje.
+    Interface: show(rijen, gekozen), sel, rows (wat er staat, met plek), see(k), rename(k, klaar), edit (open invoerveld).
+    Een rij = {"name", "sub", "right", "bad", "num": (tekst, kleur), "mc": True/False/None, "mark": teken achter de naam, "split": (dekking, zaal),
+    "tip", "tip_right"}. pick(k), double(k), mc(k), delete() worden bij een klik of toets aangeroepen."""
+    ROW = 46
+
+    def __init__(self, app, parent, pick, double, delete, mc=None):
+        self.app, self.pick, self.mc = app, pick, mc
+        self.sel, self.rows, self.edit, self._data, self._drawn, self._hot = None, [], None, [], None, None
+        self._pressed = None                                 # regel van de laatste klik: na scrollen ligt er een andere onder de muis
+        fr = self.frame = ttk.Frame(parent, style="Inner.TFrame")
+        cv = self.cv = app._themed(tk.Canvas(fr, highlightthickness=1, width=10, height=app.S(60), takefocus=1), background="card",
+                                   highlightbackground="border", highlightcolor="border")
+        self.sb = ttk.Scrollbar(fr, orient="vertical", command=lambda *a: self.edit is None and cv.yview(*a))
+        cv.configure(yscrollcommand=self.sb.set, yscrollincrement=1)
+        cv.pack(side="left", fill="both", expand=True)
+        self._seen = None
+        cv._nudge = True                                     # scrolt zelf (zie App._wire_left_scroll)
+        cv.bind("<Configure>", lambda e: self.draw())
+        cv.bind("<Button-1>", self._press)
+        cv.bind("<Double-Button-1>", lambda e: self._double(e, double))
+        cv.bind("<F2>", lambda e: self.sel is not None and double(self.sel))
+        cv.bind("<Delete>", lambda e: delete())
+        cv.bind("<Up>", lambda e: self._step(-1))
+        cv.bind("<Down>", lambda e: self._step(1))
+        cv.bind("<MouseWheel>", lambda e: self._wheel(-1 if e.delta > 0 else 1))
+        cv.bind("<Button-4>", lambda e: self._wheel(-1))
+        cv.bind("<Button-5>", lambda e: self._wheel(1))
+        cv.bind("<Motion>", self._move)
+        cv.bind("<Leave>", lambda e: self._move(None))
+
+    def show(self, rows, sel):
+        """Nieuwe inhoud; tekent alleen als er iets veranderd is (dit komt bij elke verversing langs, ook tijdens slepen)."""
+        self._data, self.sel = rows, sel
+        self.draw()
+
+    def choose(self, k):
+        """Alleen een andere regel gekozen."""
+        if k != self.sel:
+            self.sel = k
+            self.draw()
+
+    def draw(self):
+        cv, S = self.cv, self.app.S
+        w = cv.winfo_width()
+        key = (w, cv.winfo_height(), self.sel, THEME_KEY[0], repr(self._data))
+        if key == self._drawn or self.edit is not None or w < 60:
+            return
+        self._drawn = key
+        cv.delete("all")
+        self._move(None)
+        f, fs = (FONT_FAMILY, 10), (FONT_FAMILY, 9)
+        self.rows, h, pad, y = [], S(self.ROW), S(10), S(3)
+        need = h * len(self._data) + S(3) > cv.winfo_height()
+        if need and not self.sb.winfo_manager():
+            self.sb.pack(side="right", fill="y", before=cv)
+        elif not need and self.sb.winfo_manager():
+            self.sb.pack_forget()
+        for k, q in enumerate(self._data):
+            r = dict(q, y0=y, y1=y + h)
+            y1, y2 = y + S(15), y + S(32)
+            if k == self.sel:
+                cv.create_rectangle(S(3), y, w - S(4), y + h - S(2), fill=THEME["sel"], outline="", tags="keuze")
+            x = pad
+            if q.get("num"):
+                text, col = q["num"]
+                cv.create_oval(x, y + h / 2.0 - S(12), x + S(22), y + h / 2.0 + S(10), fill=col, outline=col, tags="nummer")
+                cv.create_text(x + S(11), y + h / 2.0 - S(1), text=text, font=(FONT_FAMILY, 9, "bold"), fill="#FFFFFF")
+                x += S(32)
+            right = w - pad - S(2)
+            edge = right
+            if q.get("right"):
+                t = cv.create_text(right, y1, text=q["right"], anchor="e", font=f if q.get("num") else fs,
+                                   fill=THEME["miss"] if q.get("bad") else COL_TEXT if q.get("num") else COL_MUTED, tags="rechts")
+                edge = cv.bbox(t)[0]
+            if q.get("split"):
+                bw = S(76)
+                draw_split_bar(cv, right - bw, y + S(29), bw, S(5), q["split"][0], ("balk", "b%d" % k), q["split"][1])
+                edge = min(edge, right - bw)
+            r["right_x"] = edge
+            mw = 0
+            if q.get("mc") is not None:
+                mw = S(28)
+            mark = q.get("mark") or ""
+            t = cv.create_text(x, y1, text=mark, anchor="w", font=f)
+            mk = cv.bbox(t)[2] - x + S(5) if mark else 0
+            cv.delete(t)
+            r["cut"], r["x"] = [], x
+            shown = self._text(x, y1, q["name"], edge - S(8) - mw - mk - x, f, COL_TEXT, "naam", r)
+            nx = shown + S(5)
+            if mark:
+                cv.create_text(nx, y1, text=mark, anchor="w", font=f, fill=THEME["warn"], tags="teken")
+                nx += mk
+            if mw:
+                on, cy = q["mc"], y1
+                r["mc_box"] = (nx - S(3), cy - S(11), nx + S(25), cy + S(11))
+                cv.create_rectangle(nx, cy - S(7), nx + S(22), cy + S(7), fill=COL_TEXT if on else THEME["card"], outline=COL_TEXT if on else COL_DISABLED, tags="mc")
+                cv.create_text(nx + S(11), cy, text="MC", font=(FONT_FAMILY, 8, "bold"), fill=THEME["card"] if on else COL_MUTED, tags="mc")
+            self._text(x, y2, q["sub"], (edge if q.get("split") else right) - S(8) - x, fs, COL_MUTED, "onder", r)
+            self.rows.append(r)
+            y += h
+        cv.configure(scrollregion=(0, 0, w, y))
+        if self._seen != (self.sel, cv.winfo_height()):      # andere keuze, of nu pas zijn echte maat: de gekozen regel in beeld
+            self._seen = (self.sel, cv.winfo_height())
+            self.see(self.sel)
+
+    def _text(self, x, y, text, room, font, col, tag, r):
+        """Tekst die past, anders met een puntje-puntje; wat afgekapt is komt bij de muis. -> waar hij ophoudt"""
+        t = self.cv.create_text(x, y, text=text, anchor="w", font=font, fill=col, tags=tag)
+        short = text
+        while self.cv.bbox(t)[2] - x > room and len(short) > 2:
+            short = short[:-2].rstrip(" …,·") + "…"
+            self.cv.itemconfigure(t, text=short)
+        if short != text:
+            r["cut"].append(text)
+        return self.cv.bbox(t)[2]
+
+    # ---- kiezen
+    def row_at(self, ev):
+        """Regel onder de muis -> nummer of None."""
+        y = self.cv.canvasy(ev.y)
+        return next((k for k, r in enumerate(self.rows) if r["y0"] <= y < r["y1"]), None)
+
+    def _on_mc(self, k, ev):
+        b = self.rows[k].get("mc_box")
+        return b is not None and b[0] <= ev.x <= b[2] and b[1] <= self.cv.canvasy(ev.y) <= b[3]
+
+    def _press(self, ev):
+        self.finish()                                        # hoort bij wat er nu nog gekozen is; FocusOut komt pas later
+        self.cv.focus_set()
+        k = self._pressed = self.row_at(ev)
+        if k is None:
+            return
+        if self._on_mc(k, ev):
+            self.mc(k)
+        elif k != self.sel:
+            self.pick(k)
+
+    def _double(self, ev, double):
+        k = self._pressed
+        if k is not None and k < len(self.rows) and self.edit is None:
+            b = self.rows[k].get("mc_box")
+            if b is not None and b[0] <= ev.x <= b[2]:
+                self.mc(k)
+            elif ev.x < self.rows[k]["right_x"]:
+                double(k)
+        return "break"
+
+    def finish(self):
+        """Een open naamveld sluiten en de naam overnemen, vóór er iets anders gebeurt (camera gewist, andere opstelling, Ctrl+Z)."""
+        if self.edit is not None:
+            self.edit._close(True)
+
+    def _step(self, d):
+        if self.rows and self.sel is not None:
+            k = max(0, min(len(self.rows) - 1, self.sel + d))
+            if k != self.sel:
+                self.pick(k)
+        return "break"
+
+    def _wheel(self, d):
+        if self.sb.winfo_manager() and self.edit is None:
+            self.cv.yview_scroll(d * self.app.S(self.ROW), "units")
+        return "break"
+
+    def see(self, k):
+        """Regel k in beeld schuiven."""
+        if k is None or k >= len(self.rows) or not self.sb.winfo_manager():
+            return
+        top, hi = self.cv.canvasy(0), self.cv.winfo_height()
+        end = self.rows[-1]["y1"]
+        r = self.rows[k]
+        if r["y0"] < top or r["y1"] > top + hi:
+            self.cv.yview_moveto(max(0.0, (r["y0"] if r["y0"] < top else r["y1"] - hi) / float(end)))
+
+    def rename(self, k, name, done):
+        """Naam typen op de plek waar hij staat; done(tekst) na Enter of weggaan, niet na Esc."""
+        self.finish()
+        self.draw()
+        self.see(k)
+        if k >= len(self.rows):
+            return
+        S, r = self.app.S, self.rows[k]
+        self._move(None)
+
+        def closed(text):
+            self.edit = None
+            if text:
+                done(text)
+            self._drawn = None
+            self.draw()
+        self.edit = edit_name(self.cv, r["x"] - S(4), int(r["y0"] - self.cv.canvasy(0)) + S(2), max(S(110), self.cv.winfo_width() - r["x"] - S(8)), S(27), name, closed)
+
+    # ---- tekst bij de muis
+    def _move(self, ev):
+        cv, text, hot = self.cv, "", None
+        k = self.row_at(ev) if ev is not None and self.edit is None else None
+        if k is not None:
+            r = self.rows[k]
+            zone = "mc" if self._on_mc(k, ev) else "right" if ev.x >= r["right_x"] else "name"
+            text = {"mc": "Aan: hoort bij de groep van de volgspotters.\nUit: losse camera." if r.get("mc") is not None else "",
+                    "right": r.get("tip_right") or ""}.get(zone, "\n".join(r["cut"] + [q for q in [r.get("tip")] if q]))
+            hot = (k, zone, text) if text else None
+        if hot == self._hot:
+            return
+        self._hot = hot
+        cv._tip_text = text
+        top = 0 if hot is None else int(self.rows[k]["y0"] - cv.canvasy(0))
+        self.app._widget_tip(cv, hot is not None, None if hot is None else (0, top, 0, self.app.S(self.ROW)))
+
+
 class SetupPanel:
     """Lijst Opstellingen onder de camera's (v0.041): klik = wisselen, dubbelklik = naam, Delete = wissen."""
 
     def __init__(self, app, parent):
         S = app.S
-        self.app, self._edit, self._quiet = app, None, False
+        self.app = app
         fr = self.frame = ttk.Frame(parent, style="Inner.TFrame")
         fr._help = "opstellingen"
-        ttk.Label(fr, text="Opstellingen", style="Head.TLabel").pack(anchor="w", pady=(S(10), S(2)))
-        self.tree = ttk.Treeview(fr, columns=("lens",), show="tree", height=1, selectmode="browse", style="Cams.Treeview")
-        self.tree.column("#0", width=150, stretch=True, minwidth=40)
-        self.tree.column("lens", width=110, stretch=False, anchor="e", minwidth=20)
-        self.tree.pack(fill="x")
-        self._lens_font = tkfont.Font(root=fr, font=ttk.Style(fr).lookup("Cams.Treeview", "font") or (FONT_FAMILY, 10))
-        self.tree.bind("<Configure>", lambda e: self.refresh() if app.setup_panel is self else None)
-        self.tree.bind("<<TreeviewSelect>>", self._pick)
-        self.tree.bind("<Double-Button-1>", lambda e: (self.rename(), "break")[1])
-        app.watch_names(self.tree)
-        self.tree.bind("<F2>", lambda e: self.rename())
-        self.tree.bind("<Delete>", lambda e: self.delete())
+        ttk.Label(fr, text="Opstellingen", style="Head.TLabel").pack(anchor="w", pady=(S(10), S(4)))
+        self.list = CardList(app, fr, app.use_setup, lambda k: self.rename(), self.delete)
+        self.list.frame.pack(fill="x")
         top = ttk.Frame(fr, style="Inner.TFrame")
         top.pack(fill="x", pady=(S(6), 0))
         self.btn_live = ttk.Button(top, text="Live show…", style="Soft.TButton", width=0, command=app.show_live)
@@ -15864,52 +16100,22 @@ class SetupPanel:
         self.btn_del = ttk.Button(row, text="Wissen", style="Soft.TButton", width=0, command=self.delete)
         self.btn_del.grid(row=0, column=1, sticky="ew")
 
-    def lens_texts(self):
-        """Alle lenzen per opstelling (v0.043.2). Past dat niet naast de naam, dan korter: '4 + 2.3 mm', '4+2.3+6+8' of '7 camera's'."""
-        meas, S = self._lens_font.measure, self.app.S
-        name = max([meas("  " + s.name) for s in self.app.setups] or [0])
-        room = max(self.tree.winfo_width(), S(150)) - min(name, S(110)) - S(30)
-        out = []
-        for s in self.app.setups:
-            ls = [c.lens.replace(" mm", "") for c in s.cameras]
-            tries = [" + ".join(ls) + " mm", "+".join(ls) + " mm", "+".join(ls), "%d camera's" % len(ls)] if ls else ["–"]
-            out.append(next((q for q in tries if meas(q) <= room), tries[-1]))
-        w = max([meas(q) for q in out] or [0]) + S(14)
-        if int(self.tree.column("lens", "width")) != w:
-            self.tree.column("lens", width=w)
-        return out
-
     def refresh(self):
-        app, t = self.app, self.tree
+        app, lst = self.app, self.list
         app.store_setup()
-        rows = [("  " + s.name, lens) for s, lens in zip(app.setups, self.lens_texts())]
-        self._quiet = True
-        try:
-            kids = t.get_children()
-            if len(kids) != len(rows):
-                t.delete(*kids)
-                for k in range(len(rows)):
-                    t.insert("", "end", iid=str(k))
-                t.configure(height=min(len(rows), 3))          # meer dan drie: scrollen, de cameralijst houdt zijn plek
-            for k, (name, lens) in enumerate(rows):
-                if t.item(str(k), "text") != name or t.item(str(k), "values") != (lens,):
-                    t.item(str(k), text=name, values=(lens,))
-            if t.selection() != (str(app.setup),):
-                t.selection_set(str(app.setup))
-            t.see(str(app.setup))
-        finally:
-            app.root.after_idle(self._loud)
+        rows = []
+        for s in app.setups:
+            ls = [c.lens.replace(" mm", "") for c in s.cameras]
+            rows.append({"name": s.name, "sub": " + ".join(ls) + " mm" if ls else "nog geen camera's", "right": "%d camera%s" % (len(ls), "" if len(ls) == 1 else "'s")})
+        # meer dan drie: scrollen, de cameralijst houdt zijn plek; laag venster: twee of één
+        n = min(len(rows), 3 if app.root.winfo_height() > app.S(860) else 2 if app.root.winfo_height() > app.S(640) else 1)
+        high = n * app.S(lst.ROW) + app.S(3)
+        if int(lst.cv.cget("height")) != high:
+            lst.cv.configure(height=high)
+        lst.show(rows, app.setup)
         many = len(rows) > 1
         for b, on in ((self.btn_copy, app.stage is not None and plan_count(app.setups) < SETUP_MAX), (self.btn_cmp, app.stage is not None and many), (self.btn_del, many and not (app.is_live() is False and plan_count(app.setups) < 2)), (self.btn_live, app.stage is not None)):
             b.state(["!disabled"] if on else ["disabled"])
-
-    def _loud(self):
-        self._quiet = False
-
-    def _pick(self, _ev=None):
-        s = self.tree.selection()
-        if s and int(s[0]) != self.app.setup:
-            self.app.use_setup(int(s[0]))
 
     def copy(self):
         self.app.add_setup()
@@ -15917,15 +16123,7 @@ class SetupPanel:
 
     def rename(self):
         self.app.root.update_idletasks()
-        box = self.tree.bbox(str(self.app.setup), "#0")
-        if box:
-            S = self.app.S
-            self._edit = edit_name(self.tree, box[0] + S(4), box[1], max(S(110), box[2] - S(8)), box[3], self.app.setups[self.app.setup].name, self._renamed)
-
-    def _renamed(self, text):
-        self._edit = None
-        if text:
-            self.app.rename_setup(text)
+        self.list.rename(self.app.setup, self.app.setups[self.app.setup].name, self.app.rename_setup)
 
     def delete(self):
         app = self.app
@@ -17755,7 +17953,7 @@ class App:
         self.chk_multicam = ttk.Checkbutton(tc, text="Multicam: camera's werken samen", variable=self.var_multicam,
                                             style="Card.TCheckbutton", command=self.on_multicam)
         self.chk_multicam.pack(anchor="w")
-        self.chk_multicam._tip_text = "Kolom MC aan: hoort bij de groep van de volgspotters.\nUit: losse camera, telt wel mee in het overzicht."
+        self.chk_multicam._tip_text = "Per camera komt er een knopje MC.\nAan: hoort bij de groep van de volgspotters.\nUit: losse camera, telt wel mee in het overzicht."
         self.chk_multicam.bind("<Enter>", lambda e: self._widget_tip(self.chk_multicam, True), add="+")
         self.chk_multicam.bind("<Leave>", lambda e: self._widget_tip(self.chk_multicam, False), add="+")
         self.setup_panel = SetupPanel(self, tc)
@@ -17764,28 +17962,8 @@ class App:
         bf.pack(side="bottom", fill="x")
         tv_frame = ttk.Frame(tc, style="Inner.TFrame")
         tv_frame.pack(fill="both", expand=True, pady=(4, 6))
-        self.tree = ttk.Treeview(tv_frame, columns=("mc", "lens", "cov"), show="tree headings", height=5, style="Cams.Treeview",
-                                 selectmode="browse", displaycolumns=("lens", "cov"))
-        self.tree.heading("#0", text="Naam")
-        self.tree.heading("mc", text="MC")
-        self.tree.heading("lens", text="Lens")
-        self.tree.heading("cov", text=tx("col_cover"))
-        self.tree.tag_configure("mist", foreground=THEME["miss"])
-        self.tree.tag_configure("gebied", foreground=COL_MUTED, font=(FONT_FAMILY, 9))
-        self.tree.column("#0", width=110, stretch=False, minwidth=20)
-        self.tree.column("mc", width=36, anchor="center", stretch=False, minwidth=20)
-        self.tree.column("lens", width=60, anchor="center", stretch=False, minwidth=20)
-        self.tree.column("cov", width=66, anchor="e", stretch=False, minwidth=20)
-        sb = ttk.Scrollbar(tv_frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")                     # eerst de schuifbalk: die wordt nooit weggedrukt
-        self.tree.pack(side="left", fill="both", expand=True)
-        self.tree.bind("<Configure>", lambda e: self._fit_tree_cols(), add="+")
-        self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
-        self.tree.bind("<Button-1>", self.on_tree_click, add="+")
-        self._tree_tip_row = None
-        self.tree.bind("<Motion>", self._tree_tip, add="+")
-        self.tree.bind("<Leave>", lambda e: self._tree_tip(None), add="+")
+        self.cam_list = CardList(self, tv_frame, self.pick_camera, self._cam_rename, self.del_camera, self.toggle_mc)
+        self.cam_list.frame.pack(fill="both", expand=True)
         self.btn_add = ttk.Button(bf, text="+ Camera", style="Accent.TButton", command=self.add_camera)
         self.btn_add.grid(row=0, column=0, sticky="ew")
         self.btn_dup = ttk.Button(bf, text="Kopie", style="Soft.TButton", command=self.dup_camera)
@@ -18007,8 +18185,6 @@ class App:
         root.bind("<FocusIn>", self._hist_focus_in, add="+")
         root.bind("<KeyPress-A>", self._pick_key, add="+")
         root.bind("<Control-D>", lambda e: self.toggle_perf())
-        self.tree.bind("<Delete>", lambda e: self.del_camera())
-        self.tree.bind("<Double-Button-1>", self._cam_double)
         self.persons.tree.bind("<Double-Button-1>", self._person_double)
 
         # --- rechts: camerabeeld + Eigenschappen | Waarden (| Multicam) ---
@@ -18411,8 +18587,8 @@ class App:
         self._paint_icons()
         self._rail_marks()
         self._draw_angle_scale()
-        self.tree.tag_configure("mist", foreground=THEME["miss"])
-        self.tree.tag_configure("gebied", foreground=COL_MUTED)
+        self.cam_list.draw()
+        self.setup_panel.list.draw()
         for tag, col in (("empty", COL_DISABLED), ("heat", KIND_COLOR["floor"]), ("obst", KIND_COLOR["obst"])):
             self.world_tree.tag_configure(tag, foreground=col)
         if self._hang_win is not None:
@@ -19680,7 +19856,11 @@ class App:
 
     def world_name(self, t):
         """Naam van een laag of blok in de lijst: de eigen naam, anders die uit de tekening."""
-        return self.names.get("%s:%s" % t) or (loose_name(t[1]) if t[0] == "P" else t[1])
+        return self.names.get("%s:%s" % tuple(t)) or self._own_name(t)
+
+    def _own_name(self, t):
+        """Naam zolang je er zelf geen geeft."""
+        return t[1] if t[0] != "P" else loose_name(t[1]) if self.scene is None else self.scene.loose_label(t[1])
 
     def rename_track(self, sel, text):
         """Naam wijzigen vanuit de lijst of de eigenschappen."""
@@ -19701,7 +19881,7 @@ class App:
             self.blocks.load()
             self.invalidate("obst")
         else:
-            if text == (loose_name(what[1]) if what[0] == "P" else what[1]):
+            if text == self._own_name(what):
                 self.names.pop("%s:%s" % what, None)
             else:
                 self.names["%s:%s" % what] = text
@@ -19873,18 +20053,15 @@ class App:
         save_settings(self.settings)
         self.high_bar.place_forget()
 
-    # ---- naam wijzigen met een dubbelklik (camera's en personen; de lijst Tracking area doet het zelf) ----
+    # ---- naam wijzigen met een dubbelklik (personen; de andere lijsten doen het zelf) ----
     def rename_in_tree(self, tree, iid, name, done):
         box = tree.bbox(iid, "#0")
         if box:
             x, y, w, h = box
             self._name_edit = edit_name(tree, x + 2, y, max(self.S(110), w - 4), h, name, lambda t: done(t) if t else None)
 
-    def _cam_double(self, ev):
-        iid = self.tree.identify_row(ev.y)
-        if not iid or self.tree.identify_column(ev.x) != "#0":
-            return None
-        i = int(iid.rstrip("a"))
+    def _cam_rename(self, i):
+        """Dubbelklik of F2 op een camera: naam typen in de lijst."""
         cam = self.cameras[i]
 
         def done(text):
@@ -19892,8 +20069,7 @@ class App:
             self.load_props()
             self.invalidate("cameras", "tree", "values", "view")
             self._hist_soon(force=True)
-        self.rename_in_tree(self.tree, str(i), cam.name, done)
-        return "break"
+        self.cam_list.rename(i, cam.name, done)
 
     def _person_double(self, ev):
         ps = self.persons
@@ -20106,9 +20282,15 @@ class App:
         self._draw_world_sel()
         self._on_left_tab()
 
+    def names_done(self):
+        """Open naamveld in de lijst met camera's of opstellingen eerst overnemen."""
+        self.cam_list.finish()
+        self.setup_panel.list.finish()
+
     def typed_done(self):
         """Wat er nog getypt staat bij Eigenschappen overnemen, vóór opslaan, sluiten of de PDF. False = er moet eerst een naam voor de nieuwe
         stand komen (v0.048: een hoogte zonder Enter ging zonder vraag verloren)."""
+        self.names_done()
         if self.part_props.frame.winfo_manager():
             self.part_props.apply()
         w = self._name_win
@@ -20510,6 +20692,9 @@ class App:
             self._write_project(path)
             return
         stem, k = os.path.splitext(path)[0], 2
+        m = re.search(r" \((\d{1,2})\)$", stem)          # een kopie van 'Show (2)' heet 'Show (3)' (v0.049); 'Festival (2026)' houdt zijn jaar
+        if m:
+            stem, k = stem[:m.start()], int(m.group(1)) + 1
         while os.path.exists("%s (%d)%s" % (stem, k, PROJECT_EXT)):
             k += 1
         other = "%s (%d)%s" % (stem, k, PROJECT_EXT)
@@ -20745,6 +20930,7 @@ class App:
         return RESOLUTIONS.get(self.var_res.get(), (1920, 1080))
 
     def add_camera(self, initial=False):
+        self.names_done()
         if self.stage is None or self.live_blocked():
             return
         st = self.stage
@@ -20774,6 +20960,7 @@ class App:
             cam.areas = [self.aim_area(cam)]
 
     def dup_camera(self):
+        self.names_done()
         if self.sel is None or self.live_blocked():
             return
         src = self.cameras[self.sel]
@@ -20788,6 +20975,7 @@ class App:
         self.invalidate("analysis")
 
     def del_camera(self):
+        self.names_done()
         if self.sel is None or self.live_blocked():
             return
         cam = self.cameras[self.sel]
@@ -20798,66 +20986,30 @@ class App:
         self.select(min(self.sel, len(self.cameras) - 1) if self.cameras else None)
         self.invalidate("analysis")
 
-    def _fit_tree_cols(self):
-        """Kolommen van de cameralijst precies passend op de breedte (v0.027.2): Lens, Goed en MC
-        zo breed als kop/inhoud nodig hebben, Naam krijgt de rest. Nooit opzij scrollen."""
-        t = self.tree
-        w = t.winfo_width()
-        if w < 40:
-            return
-        st = ttk.Style(t)
-        fb = tkfont.Font(root=t, font=st.lookup("Treeview", "font") or "TkDefaultFont")
-        fh = tkfont.Font(root=t, font=st.lookup("Treeview.Heading", "font") or st.lookup("Heading", "font")
-                         or "TkDefaultFont")
-        pad = int(round(16 * self.ui))
-
-        def need(head, samples):
-            return max([fh.measure(head)] + [fb.measure(x) for x in samples]) + pad
-        shown = list(t.cget("displaycolumns"))
-        cols = {"mc": need("MC", ["✓"]), "lens": need("Lens", ["12.5 mm", "100 mm"]),
-                "cov": need(tx("col_cover"), ["mist 88 %", "88 % slecht", "100 % goed"])}
-        rest = w - sum(v for k, v in cols.items() if k in shown) - 2
-        widths = dict(cols, **{"#0": max(int(round(40 * self.ui)), rest)})
-        for c, v in widths.items():
-            if int(t.column(c, "width")) != v:
-                t.column(c, width=v)
-
     def refresh_tree(self):
+        """Lijst met camera's bijwerken: nummer, naam, lens en gebied, dekking."""
         self._show_ta()
         self.setup_panel.refresh()
-        kids = self.tree.get_children()
-        rebuild = len(kids) != len(self.cameras)
-        if rebuild:
-            self.tree.delete(*kids)
-        an = self.analysis if self._analysis_usable() else None
+        an = self.analysis if self._analysis_usable() and not self._blind else None
+        rows, mc, many = [], self.var_multicam.get(), len(self.area_names()) > 1
         for i, c in enumerate(self.cameras):
-            st = an.stats[i] if an is not None else None
-            cov = cover_short(st["split"], st["hall"]) if st is not None and len(an.grid) else ""      # niets gekozen: leeg
-            if c.no_area():
-                st, cov = None, "geen gebied"
-            if self._blind:
-                st, cov, an = None, "", None
-            tags = ("mist",) if c.no_area() or st is not None and miss_text(st["split"], st["hall"]) else ()
-            vals = ("✓" if c.mc else "–", c.lens, cov)
-            flag = angle_flag(st) if st is not None else None                  # inkijkhoek plat/steil (v0.032)
-            name = "  " + c.name + ("  " + ANGLE_MARK[flag] if flag else "")
-            if rebuild:
-                self.tree.insert("", "end", iid=str(i), text=name, values=vals, tags=tags)
-            else:
-                self.tree.item(str(i), text=name, values=vals, tags=tags)
-            sub = str(i) + "a"                                     # eigen gebieden klein en grijs eronder (v0.037)
+            st = an.stats[i] if an is not None and i < len(an.stats) else None
+            r = {"name": c.name, "num": (str(i + 1), c.color), "mc": bool(c.mc) if mc else None, "sub": c.lens, "right": "", "bad": False}
             if c.areas:
-                text = "      " + ", ".join(c.areas)
-                if self.tree.exists(sub):
-                    self.tree.item(sub, text=text)
-                else:
-                    self.tree.insert(str(i), "end", iid=sub, text=text, tags=("gebied",))
-                    self.tree.item(str(i), open=True)
-            elif self.tree.exists(sub):
-                self.tree.delete(sub)
-        if self.sel is not None and str(self.sel) in self.tree.get_children():
-            if self.tree.selection() != (str(self.sel),):
-                self.tree.selection_set(str(self.sel))
+                r["sub"] += "  ·  " + ", ".join(c.areas)
+            elif not c.no_area() and many:
+                r["sub"] += "  ·  alle gebieden"
+            if c.no_area() and not self._blind:
+                r.update(right="geen gebied", bad=True)
+            elif st is not None and len(an.grid):                      # niets gekozen: leeg
+                cov = cover_short(st["split"], st["hall"])
+                r.update(right=cov, bad=not cov.endswith(QUALITY_STYLE[0][0].lower()),
+                         split=(tuple(round(v, 1) for v in st["split"]), bool(st["hall"])), tip_right=self.cover_tip_text(i))
+                flag = angle_flag(st)                                  # inkijkhoek plat/steil (v0.032)
+                if flag:
+                    r.update(mark=ANGLE_MARK[flag], tip=self.angle_tip_text(i))
+            rows.append(r)
+        self.cam_list.show(rows, self.sel if self.sel is not None and self.sel < len(rows) else None)
 
     def angle_tip_text(self, i):
         """Uitleg bij het teken ▼/▲ achter de cameranaam; leeg als er niets mis is."""
@@ -20871,27 +21023,8 @@ class App:
                                                           angle_class(st["angle_aim"])[0].lower())))
         return "\n".join(lines)
 
-    def _tree_tip(self, ev):
-        """Tooltip bij een cameranaam met ▼ of ▲ (v0.032) en bij de kolom Dekking (v0.035)."""
-        hit, text = None, ""
-        if ev is not None:
-            col, iid = self.tree.identify_column(ev.x), self.tree.identify_row(ev.y)
-            cid = "#0" if col == "#0" else (self.tree.column(col, "id") if col else "")
-            if iid and cid in ("#0", "cov"):
-                area = iid.endswith("a")
-                if cid == "#0":                                      # eerst de hele naam als die niet past, dan de inkijkhoek
-                    text = "\n".join(q for q in (self.cut_name(self.tree, iid), "" if area else self.angle_tip_text(int(iid))) if q)
-                else:
-                    text = "" if area else self.cover_tip_text(int(iid))
-                hit = (iid, cid) if text else None
-        if hit == self._tree_tip_row:
-            return
-        self._tree_tip_row = hit
-        self.tree._tip_text = text if hit is not None else ""
-        self._widget_tip(self.tree, hit is not None, None if hit is None else self.tree.bbox(*hit))
-
     def cover_tip_text(self, i):
-        """Hele verdeling bij de kolom Dekking (v0.035)."""
+        """Hele verdeling, bij de muis op de dekking (v0.035)."""
         an = self.analysis
         if not self._analysis_usable() or not 0 <= i < len(an.stats):
             return ""
@@ -20899,25 +21032,14 @@ class App:
 
     def select(self, idx):
         self.sel = idx
-        if idx is not None and str(idx) in self.tree.get_children():
-            if self.tree.selection() != (str(idx),):
-                self.tree.selection_set(str(idx))
-            self.tree.see(str(idx))
+        self.cam_list.choose(idx)
         self.load_props()
 
-    def on_tree_select(self, _ev=None):
-        s = self.tree.selection()
-        if not s:
-            return
-        idx = int(s[0].rstrip("a"))
-        if idx >= len(self.cameras):
-            return
-        if s[0].endswith("a"):                             # op de naam van het gebied geklikt: de camera zelf
-            self.tree.selection_set(str(idx))
-        if idx != self.sel:
+    def pick_camera(self, idx):
+        """Camera gekozen in de lijst (klik of pijltjes)."""
+        if idx < len(self.cameras) and idx != self.sel:
             self.apply_props()
-            self.sel = idx
-            self.load_props()
+            self.select(idx)
             self.invalidate("heat", "cameras", "values", "view")
 
     def load_props(self):
@@ -21101,6 +21223,7 @@ class App:
 
     def use_setup(self, k):
         """Andere opstelling openen. Dat is geen wijziging: niets in Ctrl+Z en geen ster in de titel."""
+        self.names_done()
         if k == self.setup or not 0 <= k < len(self.setups) or self._loading or self.previewing() or self.stage is None:
             self.setup_panel.refresh()
             return
@@ -21114,6 +21237,7 @@ class App:
 
     def _open_setup(self, k):
         s = self.setups[k]
+        want = s.sel                                     # onthouden: bijwerken van de lijst schrijft hem over (v0.049: was altijd camera 1)
         self.setup = k
         mc = bool(self.var_multicam.get()) != s.multicam
         self.cameras, self.mc_screens = s.cameras, s.screens
@@ -21126,12 +21250,13 @@ class App:
         self.mc_panel.show()
         self.mc_panel.update()
         self.refresh_tree()
-        self.select(None if not s.cameras else min(s.sel or 0, len(s.cameras) - 1))
+        self.select(None if not s.cameras else min(want or 0, len(s.cameras) - 1))
         self._schedule_aux(10)
         self.invalidate("analysis", "cameras")
 
     def add_setup(self, edit=None):
         """Kopie van de open opstelling, en die meteen openen. edit(nieuwe Setup) = nog iets aanpassen, samen één stap in Ctrl+Z."""
+        self.names_done()
         if self.stage is None or plan_count(self.setups) >= SETUP_MAX or self._loading:
             return
         self.apply_props()
@@ -21150,6 +21275,7 @@ class App:
         self._hist_check(force=True)
 
     def del_setup(self):
+        self.names_done()
         if len(self.setups) < 2:
             return
         self._hist_check(force=True)
@@ -21185,6 +21311,7 @@ class App:
 
     def show_live(self):
         """Venster Live show (v0.044)."""
+        self.names_done()
         if self._live_win is not None and self._live_win.winfo_exists():
             self._live_win.lift()
             return
@@ -23072,28 +23199,16 @@ class App:
                 vl.configure(wraplength=wrap)
 
     # ------------------------------------------------------------- multicam
-    def on_tree_click(self, ev):
-        """Klik in de MC-kolom zet een camera in of uit de multicam-groep."""
-        if not self.var_multicam.get() or self.tree.identify_region(ev.x, ev.y) != "cell":
-            return
-        col = self.tree.identify_column(ev.x)
-        try:
-            cid = self.tree.column(col, "id")
-        except tk.TclError:
-            return
-        row = self.tree.identify_row(ev.y)
-        if cid != "mc" or not row or row.endswith("a"):          # de grijze regel met het gebied heeft geen vinkje (v0.043.2)
-            return
-        idx = int(row)
-        if idx < len(self.cameras):
+    def toggle_mc(self, idx):
+        """Knopje MC in de lijst: camera in of uit de groep van de volgspotters."""
+        if self.var_multicam.get() and idx < len(self.cameras):
             self.cameras[idx].mc = not self.cameras[idx].mc
             self.refresh_tree()
             self.invalidate("analysis")
 
     def _sync_multicam_ui(self):
         on = self.var_multicam.get()
-        self.tree.configure(displaycolumns=("mc", "lens", "cov") if on else ("lens", "cov"))
-        self._fit_tree_cols()
+        self.refresh_tree()
         vals = [lab for key, lab in HEAT_MODES if on or key not in HEAT_MULTICAM]
         self.cmb_heat.configure(values=vals)
         if self.var_heat.get() not in vals:
@@ -23128,7 +23243,7 @@ class App:
         for w in fr.winfo_children():
             w.destroy()
         if not heads:
-            ttk.Label(fr, text="Vink in de cameralijst (kolom MC) minstens twee camera's aan: die werken samen.",
+            ttk.Label(fr, text="Zet in de cameralijst bij minstens twee camera's het knopje MC aan: die werken samen.",
                       style="Muted.TLabel", wraplength=420).grid(row=0, column=0, sticky="w")
             return
         for k, (h, col) in enumerate(zip(heads, cols)):
@@ -23860,7 +23975,7 @@ class App:
         """Voor de knoppen bij Eigenschappen: [(tekst, doel, hoort bij Info uit SCAD)] voor iets groters of kleiners dan wat gekozen is."""
         if self.scene is None or len(ts) != 1:
             return []
-        t, g, lay = ts[0], self._pick_g, self.world_layout()
+        t, g = ts[0], self._pick_g
         if not self.picked or g is None or g >= len(self.scene.geo.groups) or self._pick_at_w is None:
             if t[0] != "P":
                 return []
@@ -23874,12 +23989,20 @@ class App:
         out, steps_of = [], next((q for q in steps if q[0] != "P"), None)
         for q in steps:
             if q[0] != "P":
-                word = "het hele podium" if lay.role(*q) == "heat" else "het hele blok" if q[0] == "B" else "de hele laag"
+                word = "het hele podium" if self._followed(q) else "het hele blok" if q[0] == "B" else "de hele laag"
             else:
                 word = "alleen dit deel" if any(p.key == q[1] for p in self.scene._loose.get((steps_of, False), ())) else "een kleiner stuk"
             out.append(("Kies " + word, q, False))
         out += [(lab, q, True) for lab, q in more if q not in steps]
         return [q for q in out if q[1] != t]
+
+    def _followed(self, t):
+        """Volg je dit blok of deze laag, zelf of (het grootste deel) via een laag of blok waar hij in zit?"""
+        lay, groups = self.world_layout(), self.scene.geo.groups
+        if lay.role(*t) is not None:
+            return lay.role(*t) == "heat"
+        own = [lay.role("L", groups[g][0]) == "heat" or any(lay.role("B", b) == "heat" for b in groups[g][1]) for g in self.scene.members(t)]
+        return 2 * sum(own) > len(own)
 
     def pick_target(self, t):
         """Knop bij Eigenschappen: dit kiezen in plaats van wat er gekozen was."""
@@ -24394,7 +24517,7 @@ class App:
         if plans > 1 or live:
             text = "De Live show staat open. Die komt nu in deze PDF, niet je plan" if live else \
                 "Er zijn %d opstellingen. In de PDF komt alleen '%s'" % (plans, self.setups[self.setup].name)
-            out.append(("opstelling", text, [plans, self.setup], to["opstellingen"][0], lambda: [self.setup_panel.tree]))
+            out.append(("opstelling", text, [plans, self.setup], to["opstellingen"][0], lambda: [self.setup_panel.list.cv]))
         rev = info["revision"]
         last = self.pdf_last
         if last is not None and rev <= last["rev"] and (last["sig"] != self.pdf_state() or last.get("dxf", self.scene.fingerprint()) != self.scene.fingerprint()):
@@ -24826,7 +24949,7 @@ class App:
         st = self.hist_state()
         if st == self.history.cur:
             return
-        label, merge, _sel = hist_label(self.history.cur, st)
+        label, merge, _sel = hist_label(self.history.cur, st, self._own_name)
         self.history.record(label, st, merge)
         self._hist_ui()
 
@@ -24874,6 +24997,7 @@ class App:
         return "break"
 
     def undo(self):
+        self.names_done()
         if self.drag is not None:             # Q11: tijdens slepen eerst het slepen afbreken (terug naar vóór)
             self.drag = None
             self.canvas.delete("rubber")
@@ -24899,6 +25023,7 @@ class App:
     def redo(self):
         if self._loading:
             return
+        self.names_done()
         self._hist_check(force=True)          # net iets getypt: dat is een nieuwe stap en mag niet verdwijnen (v0.044.4)
         r = self.history.redo()
         if r is None:
@@ -25143,9 +25268,8 @@ def selftest_layout(app):
     """Lay-out bij de huidige Windows-schaal -> [(naam, ok, info)]."""
     root = app.root
     out = []
-    rh = int(round(26 * app.ui))
-    th = app.tree.winfo_height()
-    out.append(("cameralijst minstens 4 regels", th >= rh * 5 - 4, "%d px (nodig %d)" % (th, rh * 5 - 4)))
+    th, need = app.cam_list.cv.winfo_height(), 2 * app.S(CardList.ROW)
+    out.append(("cameralijst: minstens twee camera's in beeld", th >= need, "%d px (nodig %d)" % (th, need)))
     cv = app.left_canvas
     x0, x1 = cv.winfo_rootx(), cv.winfo_rootx() + cv.winfo_width()
 
@@ -25444,10 +25568,10 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
 ZT_LEAVES = ()                 # onderdelen die het project bewust anders achterlaten
-ZT_CHANGED = ("aanwijzen, lagen en blokken", "standen van het decor", "smaller venster", "gebieden uit de tekening", "gebieden", "obstakels", "controlelijst vóór de PDF",
-              "werk nooit kwijt", "opslaan en openen", "opstellingen", "personen (meetpoppen)", "project openen", "ongedaan maken (Ctrl+Z)", "help, wizard en melden",
-              "automatisch bewaren en startvraag", "hele naam bij de muis", "live show", "vensters")
-ZT_ADVICE = ("gericht", "aanwijzen, Eigenschappen, opslaan en de controlelijst zijn veranderd; het rekenwerk niet")
+ZT_CHANGED = ("camera's", "opstellingen", "standen van het decor", "aanwijzen, lagen en blokken", "smaller venster", "hele naam bij de muis", "lenzen vergelijken en dekking",
+              "inkijkhoek", "multicam en heatmap-modi", "live show", "live show: lastige momenten", "gebieden uit de tekening", "tracking area", "controlelijst vóór de PDF",
+              "werk nooit kwijt", "ongedaan maken (Ctrl+Z)", "help, wizard en melden", "vensters", "slepen: grof/fijn + snelheid")
+ZT_ADVICE = ("gericht", "de lijst met camera's en opstellingen is nieuw; het rekenwerk is niet veranderd")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -26119,18 +26243,17 @@ class SelfTest:
         texts = [str(w.cget("text")) for w in self._descendants(win._about)] if win is not None else []
         self.check("Instellingen: blok Over met '%s'" % CREDIT, CREDIT in texts and any(VERSION in t for t in texts),
                    "; ".join(texts))
-        t = app.tree
+        lst = app.cam_list
         mc0, heat0, tab0 = app.var_multicam.get(), app.var_heat.get(), app.nb_vals.index("current")
         for on in (False, True):
             app.var_multicam.set(on)
             app._sync_multicam_ui()                     # alleen de weergave; analyse en heatmap blijven gelijk
             self.root.update()
-            shown = ["#0"] + list(t.cget("displaycolumns"))
-            need = sum(int(t.column(c, "width")) for c in shown)
-            self.check("Cameralijst past zonder opzij scrollen (multicam %s)" % ("aan" if on else "uit"),
-                       need <= t.winfo_width() + 1 and t.winfo_rootx() + t.winfo_width()
-                       <= app.list_panel.winfo_rootx() + app.list_panel.winfo_width() + 1,
-                       "kolommen %d px, lijst %d px" % (need, t.winfo_width()))
+            wide = [i for i in lst.cv.find_all() if lst.cv.type(i) == "text" and lst.cv.bbox(i)[2] > lst.cv.winfo_width() - 2]
+            rows = self._card_overlap(lst)
+            self.check("cameralijst: alles past, niets over elkaar; knopje MC alleen met Multicam (%s)" % ("aan" if on else "uit"),
+                       not wide and not rows and all(("mc_box" in q) == on for q in lst.rows) and len(lst.rows) == len(app.cameras) and
+                       lst.cv.winfo_rootx() + lst.cv.winfo_width() <= app.list_panel.winfo_rootx() + app.list_panel.winfo_width() + 1, "%s %s" % (wide, rows))
         app.var_multicam.set(mc0)
         app._sync_multicam_ui()
         app.var_heat.set(heat0)
@@ -26269,8 +26392,83 @@ class SelfTest:
         self.check("+ Camera", len(app.cameras) == n + 1 and app.sel == n and c.name.startswith("Camera "), c.name)
         app.var_name.set("Zelftest-camera")
         app.apply_props()
-        self.check("camera hernoemen", c.name == "Zelftest-camera" and app.tree.item(str(n), "text").strip().startswith(
-            "Zelftest-camera"), app.tree.item(str(n), "text"))
+        self.check("camera hernoemen", c.name == "Zelftest-camera" == app.cam_list.rows[n]["name"], app.cam_list.rows[n]["name"])
+        # ---- de lijst zelf (v0.049): klik, MC, dubbelklik, toetsen, hele lange namen
+        lst, was_sel, mc0 = app.cam_list, app.sel, app.var_multicam.get()
+
+        def at(k, x=None):
+            lst.see(k)
+            self.root.update()
+            return SelfTestEvent(lst.rows[k]["x"] + 4 if x is None else x, (lst.rows[k]["y0"] + lst.rows[k]["y1"]) / 2 - lst.cv.canvasy(0))
+        lst._press(at(0))
+        self.check("klik op een blokje kiest de camera", app.sel == 0 == lst.sel and app.var_name.get() == app.cameras[0].name)
+        self.check("elk blokje: nummer in de kleur van de camera, lens onder de naam", all(q["num"] == (str(k + 1), d.color) and q["sub"].startswith(d.lens) for k, (q, d) in enumerate(zip(lst.rows, app.cameras))))
+        app.var_multicam.set(True)
+        app._sync_multicam_ui()
+        b, was_mc = lst.rows[n]["mc_box"], c.mc
+        ev = at(n)
+        ev.x, ev.y = int((b[0] + b[2]) / 2), int((b[1] + b[3]) / 2 - lst.cv.canvasy(0))
+        lst._press(ev)
+        self.check("klik op MC: aan of uit, zonder dat de camera gekozen wordt", c.mc != was_mc and app.sel == 0 and lst.rows[n]["mc"] == c.mc)
+        c.mc = was_mc
+        app.var_multicam.set(mc0)
+        app._sync_multicam_ui()
+        lst._step(1)
+        self.check("pijltje omlaag: volgende camera", app.sel == min(1, n))
+        def double(k):
+            lst._press(at(k))
+            lst._double(at(k), app._cam_rename)
+        double(n)
+        ed = lst.edit
+        if ed is not None:
+            ed._var.set("Zelftest naam die echt veel te lang is om ooit in dit lijstje te passen, wat je ook doet")
+            ed._close(True)
+        self.root.update()
+        self.check("dubbelklik: naam typen in de lijst; te lang = afgekapt, met de hele naam bij de muis", ed is not None and lst.edit is None and c.name.startswith("Zelftest naam die") and
+                   lst.rows[n]["cut"] == [c.name] and not self._card_overlap(lst), "%s %s" % (lst.rows[n]["cut"], self._card_overlap(lst)))
+        double(n)
+        if lst.edit is not None:
+            lst.edit._var.set("Niet dit")
+            lst.edit._close(False)
+        self.check("Esc: de naam blijft", c.name.startswith("Zelftest naam die"))
+        # ---- naamveld nog open terwijl er iets anders gebeurt
+        double(n)
+        lst.edit._var.set("Net getypt")
+        lst._press(at(0))
+        one = (c.name, app.sel, lst.edit)
+        double(n)
+        lst.edit._var.set("Nog iets")
+        app.add_camera()
+        self.root.update()
+        self.check("naam zonder Enter, dan een andere camera of + Camera: de naam komt bij de goede, de lijst klopt", one == ("Net getypt", 0, None) and c.name == "Nog iets" and
+                   lst.edit is None and len(lst.rows) == len(app.cameras), "%s %s" % (one, c.name))
+        while len(app.cameras) < 14 and lst.cv.winfo_height() > app.S(lst.ROW) * len(app.cameras):
+            app.add_camera()
+        app.add_camera()
+        app.add_camera()
+        self.root.update()
+        off = []
+        for k in range(len(app.cameras)):
+            app.select(k)
+            self.root.update()
+            top, r = lst.cv.canvasy(0), lst.rows[k]
+            off += [k] if r["y0"] < top - 1 or r["y1"] > top + lst.cv.winfo_height() + 2 else []
+        self.check("veel camera's: de gekozen regel staat helemaal in beeld", lst.sb.winfo_manager() and not off, off)
+        app.select(0)
+        self.root.update()
+        k = next(k for k, r in enumerate(lst.rows) if r["y1"] > lst.cv.winfo_height() + 2)              # half onder de rand
+        ev = SelfTestEvent(lst.rows[k]["x"] + 4, lst.cv.winfo_height() - 3)
+        part = lst.row_at(ev)
+        lst._press(ev)
+        lst._double(ev, app._cam_rename)
+        self.check("dubbelklik op een half zichtbare regel: naam van die camera, ook als de lijst verschuift", lst.edit is not None and lst.edit._var.get() == app.cameras[part].name == app.cameras[app.sel].name,
+                   "%s %s" % (part, k))
+        lst.finish()
+        del app.cameras[n + 1:]
+        app.refresh_tree()
+        c.name = "Zelftest-camera"
+        app.select(was_sel)
+        app.refresh_tree()
         bad = []
         for l in LENSES:
             app.var_lens.set(l.name)
@@ -28027,6 +28225,13 @@ class SelfTest:
         return r
 
     @staticmethod
+    def _card_overlap(lst):
+        """Teksten in een CardList die over elkaar staan."""
+        cv = lst.cv
+        boxes = [(cv.itemcget(i, "text"), cv.bbox(i)) for i in cv.find_all() if cv.type(i) == "text" and {"naam", "onder", "rechts", "teken"} & set(cv.gettags(i)) and cv.itemcget(i, "text")]
+        return [(a, b) for k, (a, p) in enumerate(boxes) for b, q in boxes[k + 1:] if p[0] < q[2] - 1 and q[0] < p[2] - 1 and p[1] < q[3] - 4 and q[1] < p[3] - 4]
+
+    @staticmethod
     def _labels(menu):
         return [menu.entrycget(i, "label").strip() for i in range(menu.index("end") + 1) if menu.type(i) != "separator"]
 
@@ -28092,9 +28297,7 @@ class SelfTest:
                    [a[0] for a in st["areas"]] == ["Zelftest-TA"],
                    "%s m² van %s m² (gebied %s m²)" % (fmt(st["area"], 1), fmt(st_all["area"], 0), fmt(len(idxs) * ca, 1)))
         app.refresh_tree()
-        self.check("cameralijst: gebied klein onder de naam, geen teken meer", not had or (app.tree.exists("0a") and
-                   "Zelftest-TA" in app.tree.item("0a", "text") and "◧" not in app.tree.item("0", "text")),
-                   app.tree.item("0a", "text") if app.tree.exists("0a") else "-")
+        self.check("cameralijst: gebied klein onder de naam, geen teken meer", not had or "Zelftest-TA" in app.cam_list.rows[0]["sub"], app.cam_list.rows[0]["sub"])
         self.check("camera-eigenschappen tonen de keuze", not had or app.lbl_cam_ta.cget("text") == "Zelftest-TA", app.lbl_cam_ta.cget("text"))
         if had:
             cols = an.colors("selected", 0, "#FFFFFF")
@@ -28194,23 +28397,11 @@ class SelfTest:
         if had:
             app.track.draw()
             self.check("geen gebied: rondjes uit, 'geen gebied' in de lijst, blijft bij opslaan", not any(q["on"][0] for q in app.track.rows if q["on"]) and
-                       "geen gebied" in [str(v) for v in app.tree.item("0", "values")] and Camera.from_dict(json.loads(json.dumps(cam.to_dict()))).no_area())
+                       app.cam_list.rows[0]["right"] == "geen gebied" and app.cam_list.rows[0]["bad"] and "split" not in app.cam_list.rows[0] and Camera.from_dict(json.loads(json.dumps(cam.to_dict()))).no_area())
             one = app.area_names()[-1]
             app.toggle_area(0, one)
             self.settle()
             self.check("één klik op een rondje: alleen dat gebied", cam.areas == [one] or len(app.area_names()) == 1, cam.areas)
-            mc0 = app.var_multicam.get()
-            if cam.areas:
-                app.var_multicam.set(True)
-                app.on_multicam()
-                self.root.update()
-                box, was_mc = app.tree.bbox("0a", "mc"), cam.mc
-                if box:
-                    app.on_tree_click(SelfTestEvent(box[0] + box[2] // 2, box[1] + box[3] // 2))
-                self.check("klik in kolom MC op de regel van het gebied doet niets (crash v0.043.1)", bool(box) and cam.mc == was_mc)
-                app.var_multicam.set(mc0)
-                app.on_multicam()
-                self.settle()
             # wissen en opnieuw tekenen, terwijl een andere camera gekozen is
             x0, y0 = app.aim_point(cam)
             draw = lambda: (app.areas.from_polygon([(x0 - 2, y0 - 2), (x0 + 2, y0 - 2), (x0 + 2, y0 + 2), (x0 - 2, y0 + 2)]), self.settle())
@@ -28741,6 +28932,16 @@ class SelfTest:
             t = app._tip
             return "" if t is None or not t.winfo_exists() else str(t.winfo_children()[0].cget("text"))
 
+        def card(lst, k):
+            self.root.update()
+            lst.see(k)
+            self.root.update()
+            r = lst.rows[k]
+            lst.cv.event_generate("<Motion>", x=int(r["x"] + 5), y=int(r["y0"] + 6 - lst.cv.canvasy(0)))
+            out = tip()
+            lst.cv.event_generate("<Leave>")
+            return out, tip()
+
         def over(tree, iid):
             tree.see(iid)
             self.root.update()
@@ -28754,12 +28955,12 @@ class SelfTest:
             cam.name = st.name = "Kort"
             app.refresh_tree()
             self.root.update()
-            short = (over(app.tree, "0")[0], over(app.setup_panel.tree, str(app.setup))[0])
+            short = (card(app.cam_list, 0)[0], card(app.setup_panel.list, app.setup)[0])
             cam.name = st.name = long
             app.refresh_tree()
             self.root.update()
-            got = (over(app.tree, "0"), over(app.setup_panel.tree, str(app.setup)))
-            self.check("camera's en opstellingen: korte naam geen tekstje, lange naam helemaal, weg als de muis weg is", "Kort" not in short[0] and short[1] == "" and
+            got = (card(app.cam_list, 0), card(app.setup_panel.list, app.setup))
+            self.check("camera's en opstellingen: korte naam geen tekstje, lange naam helemaal, weg als de muis weg is", "Kort" not in short[0] and "Kort" not in short[1] and
                        all(long in q[0] and q[1] == "" for q in got), "%s %s" % (short, got))
             # personen
             p = Person(long, 0.0, 0.0)
@@ -28938,7 +29139,7 @@ class SelfTest:
             self.check("elders gewijzigd: eerst vragen, Annuleren laat het bestand met rust", read(mine) == theirs and "van een collega" in theirs and not seen["cut"] and seen["enter"], seen["cut"])
             drive(lambda w: w._new.invoke(), True)
             app.save_project()
-            self.check("elders gewijzigd: Opslaan als kopie maakt een nieuw bestand", read(mine) == theirs and app.project_path != mine and os.path.isfile(app.project_path) and
+            self.check("elders gewijzigd: Opslaan als kopie maakt een nieuw bestand; na (2) komt (3)", app.project_path.endswith("Zelf test v2.1 (3)" + PROJECT_EXT) and read(mine) == theirs and app.project_path != mine and os.path.isfile(app.project_path) and
                        not app.history.dirty, app.project_path)
             mine = app.project_path
             put(mine, theirs)
@@ -28946,7 +29147,9 @@ class SelfTest:
             app.save_project()
             self.check("elders gewijzigd: Toch overschrijven", app.project_path == mine and "van een collega" not in read(mine))
             spare = os.path.join(self.tmp, "herstelde kopie.fmls")
-            put(spare, read(mine))
+            real = keep[0]                                   # een echte tekening: met een neptekening komt het project er niet in (v0.049)
+            theirs = json.dumps(dict(json.loads(theirs), dxf=real))
+            put(spare, json.dumps(dict(json.loads(read(mine)), dxf=real)))
             put(mine, theirs)
             os.utime(spare, (time.time() - 60, time.time() - 60))
             app.show_section("track")
@@ -28955,7 +29158,8 @@ class SelfTest:
             app.open_project_path(spare, mine)
             self.wait(lambda: not app._loading, 240)
             self.settle()
-            self.check("ander project open: van het vorige is niets meer gekozen", not app.picked and not app.world_sel and app._pick_g is None and app.mode is None, app.world_sel)
+            self.check("ander project open: van het vorige is niets meer gekozen", not app.picked and not app.world_sel and app._pick_g is None and app.mode is None and
+                       app.dxf_path == real and app._file_hash == "", "%s %s" % (app.world_sel, app.dxf_path))
             asked = []
             drive(lambda w: (asked.append(1), w._cancel.invoke()), True)
             app.save_project()
@@ -29256,7 +29460,7 @@ class SelfTest:
         app._hist_check(force=True)
         s_start, pp = app.hist_state(), app.project_path
         lens = lambda: [[c.lens for c in s.cameras] for s in app.setups]
-        rows = lambda: [str(sp.tree.item(i, "text")).strip() for i in sp.tree.get_children()]
+        rows = lambda: [q["name"] for q in sp.list.rows]
         n0 = len(app.setups)
         base = app.setups[app.setup].name
         # alle lenzen zichtbaar (v0.043.2)
@@ -29264,9 +29468,8 @@ class SelfTest:
         keep_s, app.setups = app.setups, app.setups + [lots]
         sp.refresh()
         self.root.update()
-        got = str(sp.tree.item(str(n0), "values")[0])
-        fits = sp._lens_font.measure(got) <= int(sp.tree.column("lens", "width")) - 4
-        self.check("vijf lenzen: allemaal te lezen, niets valt weg", fits and all(q in got for q in ("4", "2.3", "6", "8")), got)
+        got = sp.list.rows[n0]
+        self.check("vijf lenzen: allemaal te lezen, met het aantal camera's", got["sub"] == "4 + 2.3 + 6 + 8 + 4 mm" and got["right"] == "5 camera's" and not got["cut"], got)
         app.setups = keep_s
         sp.refresh()
         self.root.update()
@@ -29274,12 +29477,32 @@ class SelfTest:
                    (n0 > 1 or sp.btn_del.instate(["disabled"]) and sp.btn_cmp.instate(["disabled"])), rows())
         # ---- kopie en wijzigen ----
         sp.btn_copy.invoke()
-        if sp._edit is not None:
-            sp._edit._var.set("Zelftest B")
-            sp._edit._close(True)
+        if sp.list.edit is not None:
+            sp.list.edit._var.set("Zelftest B")
+            sp.list.edit._close(True)
         self.settle()
         self.check("Kopie als opstelling: staat open, met eigen naam", app.setup == n0 and rows()[-1] == "Zelftest B" and
                    lens()[n0] == lens()[n0 - 1 if n0 > 1 else 0], rows())
+        # ---- naamveld open en dan wisselen; gekozen camera per opstelling (v0.049)
+        sp.rename()
+        sp.list.edit._var.set("Zelftest getypt")
+        sp.list._press(SelfTestEvent(sp.list.rows[0]["x"] + 4, sp.list.rows[0]["y0"] + 5 - sp.list.cv.canvasy(0)))
+        self.settle()
+        if app.setup != 0:                                   # de eerste stond niet in beeld
+            app.use_setup(0)
+            self.settle()
+        self.check("naam zonder Enter en dan een andere opstelling: de naam komt bij de goede", app.setups[n0].name == "Zelftest getypt" and app.setups[0].name != "Zelftest getypt" and app.setup == 0, rows())
+        app.use_setup(n0)
+        self.settle()
+        app.rename_setup("Zelftest B")
+        last = len(app.cameras) - 1
+        app.select(last)
+        app.use_setup(0)
+        self.settle()
+        app.use_setup(n0)
+        self.settle()
+        self.check("terug naar een opstelling: dezelfde camera is weer gekozen", app.sel == last, app.sel)
+        app._hist_check(force=True)
         app.select(0)
         old = app.cameras[0].lens
         new = "8 mm" if old != "8 mm" else "6 mm"
@@ -29292,7 +29515,7 @@ class SelfTest:
         h.mark_saved()
         n = len(h.undo_stack)
         t0 = time.perf_counter()
-        sp.tree.selection_set("0")
+        sp.list.pick(0)
         self.root.update()
         app.render_now()
         dt = time.perf_counter() - t0
@@ -29372,7 +29595,10 @@ class SelfTest:
         sp.refresh()
         self.root.update()
         self.check("maximaal %d opstellingen" % SETUP_MAX, sp.btn_copy.instate(["disabled"]) and app.add_setup() is None and len(app.setups) == SETUP_MAX)
-        self.check("cameralijst houdt genoeg ruimte", app.tree.winfo_height() >= app.S(60), "%d px" % app.tree.winfo_height())
+        self.check("cameralijst houdt genoeg ruimte", app.cam_list.cv.winfo_height() >= 2 * app.S(CardList.ROW), "%d px" % app.cam_list.cv.winfo_height())
+        lst, k = sp.list, app.setup
+        self.check("veel opstellingen: scrollen, en de open opstelling staat in beeld", lst.sb.winfo_manager() and lst.rows[k]["y0"] >= lst.cv.canvasy(0) - 2 and
+                   lst.rows[k]["y1"] <= lst.cv.canvasy(0) + lst.cv.winfo_height() + 4, "%s van %s" % (k, len(lst.rows)))
         self.shot("opstellingen")
         ask = messagebox.askyesno
         try:
@@ -29604,7 +29830,7 @@ class SelfTest:
         lw.show(2)
         self.root.update()
         self.check("Show afronden: geen cijfers in beeld", app.heat_mode() == "off" and not any(
-            "%" in str(q) for it in app.tree.get_children() for q in app.tree.item(it, "values")), app.heat_mode())
+            q["right"] or q.get("split") for q in app.cam_list.rows), app.heat_mode())
         first = next(iter(lw.form["cams"][0][2].values()))
         first.set("Matig")
         lw.form["trouble"]["rook"].set(True)
@@ -31120,7 +31346,7 @@ class SelfTest:
             app.invalidate("analysis")
             app.render_now()
             self.settle()
-            return app.tree.item("0", "text"), app.angle_tip_text(0)
+            return app.cam_list.rows[0].get("mark", ""), app.angle_tip_text(0)
         low, low_tip = put(30.0, 5.0)
         mid, mid_tip = put(10.0, 10.0)
         high, high_tip = put(0.5, 12.0)
@@ -31332,9 +31558,9 @@ class SelfTest:
                    w["split"].cget("text") == split_text(st["split"]) and
                    sum(1 for q in bar if app.split_bar.type(q) == "rectangle") == len(split_parts(st["split"])) and
                    app.split_bar.winfo_ismapped(), w["split"].cget("text"))
-        self.check("cameralijst: kolom Dekking met het belangrijkste voorop", str(app.tree.heading("cov", "text")) == tx("col_cover")
-                   and cover_short(st["split"], st["hall"]) in app.tree.item("0", "values") and
-                   app.cover_tip_text(0).split("\n")[0] == split_text(st["split"]).split(", ")[0], app.tree.item("0", "values"))
+        row = app.cam_list.rows[0]
+        self.check("cameralijst: dekking met het belangrijkste voorop, en een balkje met elk deel", cover_short(st["split"], st["hall"]) == row["right"] and
+                   row["tip_right"].split("\n")[0] == split_text(st["split"]).split(", ")[0] and sum(1 for q in app.cam_list.cv.find_withtag("b0") if app.cam_list.cv.type(q) == "rectangle") >= 1, row["right"])
         self.shot("dekking in Waarden")
         # andere grenzen = andere verdeling (niets uit het geheugen)
         app.set_own_quality((60.0, 40.0))
@@ -31500,7 +31726,8 @@ class SelfTest:
         lb = app._val_w["miss"]
         self.check("Waarden: 'mist x % van de tracking area' voorop", (lb.cget("text").startswith(miss) and lb.winfo_ismapped())
                    if miss else not lb.winfo_manager(), lb.cget("text"))
-        self.check("cameralijst: rood als de camera veel mist", ("mist" in app.tree.item("0", "tags")) == bool(miss))
+        row = app.cam_list.rows[0]
+        self.check("cameralijst: rood als de camera veel mist of slecht ziet", row["bad"] == any(q in row["right"] for q in ("mist", "slecht")) and (row["bad"] or not miss), row["right"])
         self.check("legenda: 'Mist (gearceerd)' alleen als het er is", (tx("lg_miss") in [
             app.legend.itemcget(q, "text") for q in app.legend.find_all() if app.legend.type(q) == "text"]) == bool(miss))
         sm = camera_summary(an.cameras[0], st)
@@ -32246,6 +32473,11 @@ class SelfTest:
         g = next(iter(lift.items))
         self.check("aanwijzen op de rand van de lift kiest de lift, op het podium het podium", sc.loose_at(g, 6.0, 3.02, 0.2) == lift.key and
                    sc.loose_at(g, 2.0, 0.02, 0.2) not in (None, lift.key) and sc.loose_at(g, 6.0, 3.02, 0.2, {lift.key}) != lift.key)
+        three = LoosePart("B|1.000,0.000,0.000,2.000,1.000,3.000|X", (1, 0, 0, 2, 1, 3)), LoosePart("B|5.000,0.000,0.000,6.000,1.000,4.000|X", (5, 0, 0, 6, 1, 4)), \
+            LoosePart("B|0.000,5.000,0.000,9.000,9.000,1.000|X", (0, 5, 0, 9, 9, 1))
+        sc._loose[("B", "X"), False], sc._loose[("B", "X"), True] = [three[1], three[2], three[0]], []
+        self.check("namen van losse delen: zelfde maat genummerd van links naar rechts, zonder hoogte (v0.049)", [sc.loose_label(q.key) for q in three] ==
+                   ["Deel 1 (1,0 x 1,0 m)", "Deel 2 (1,0 x 1,0 m)", "Deel 9,0 x 4,0 m"] and natural("Deel 2") < natural("Deel 10"), [sc.loose_label(q.key) for q in three])
         base = Layout(heat_blocks=["Liftdek"])
         st0 = sc.stage(base)
         down = base.copy(stands=[Stand("Omlaag", (), {lift.key: 1.2}), Stand("Weg", [("P", lift.key)])], stand=1)
@@ -32356,7 +32588,7 @@ class SelfTest:
         self.check("andere hoogte in Basis maakt een nieuwe stand en opent hem", app.stand_names() == [BASE_STAND, "Zelftest stand"] and app.stand == 1 and
                    app.layout().moves == {part.key: round(part.box[5] + 0.5, 2)} and app.stand_bar.winfo_ismapped() and app.var_stand.get() == "Zelftest stand", app.stand_names())
         self.check("het deel blijft gekozen, met zijn nieuwe hoogte", app.world_sel == [("P", part.key)] and pp.move.var.get() == fmt(part.box[5] + 0.5, 2) and
-                   pp.move.note.cget("text").startswith("zelf ingevuld"), pp.move.var.get())
+                   pp.move.note.cget("text") == "in de tekening %s m, nu %s m" % (top0, fmt(part.box[5] + 0.5, 2)), pp.move.var.get())
         app._hist_check(force=True)
         pp.move.var.set(fmt(part.box[5] + 0.7, 2))
         pp.move.apply()
@@ -32380,7 +32612,7 @@ class SelfTest:
         self.root.update()
         self.check("in de lijst gekozen: dezelfde velden", not app.picked and pp.move.entry.winfo_ismapped() and pp.move.var.get() == fmt(part.box[5] + 0.5, 2))
         self.check("in de lijst: Anders in deze stand, met de hoogte", dict(app.track.content()).get("Anders in deze stand") is not None and
-                   app.track.side("mov", ("P", part.key)) == fmt(part.box[5] + 0.5, 2, "m"))
+                   app.track.side("mov", ("P", part.key)) == "%s → %s" % (top0, fmt(part.box[5] + 0.5, 2, "m")))
         self.check("gebieden en camera's zijn in elke stand gelijk", app.area_names() == areas and json.dumps(app.project_data()["cameras"]) == was, app.area_names())
         self.shot("stand open")
         app._hist_check(force=True)
