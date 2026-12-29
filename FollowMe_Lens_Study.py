@@ -62,7 +62,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.046"
+VERSION = "v0.046.1"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -7047,7 +7047,7 @@ def pdf_parts(d=None):
 # Controlelijst vóór de PDF (v0.046): attenderen, nooit tegenhouden. Volgorde = volgorde in het venster.
 CHECK_KEYS = ("geen", "mist", "leeg", "hoogte", "opstelling", "revisie")
 CHECK_FIELDS = (("venue", "venue"), ("client", "klant"), ("showdate", "showdatum"))
-CHECK_WORSE = 2              # %-punt; zoveel mag een genegeerde 'mist' groeien voordat hij terugkomt
+CHECK_WORSE = 2              # %-punt; vanaf zoveel erger komt een genegeerde 'mist' terug
 
 
 def read_pdf_check(d):
@@ -7056,14 +7056,14 @@ def read_pdf_check(d):
     ign, last = d.get("ignored"), d.get("last")
     ok = isinstance(last, dict) and isinstance(last.get("rev"), int) and isinstance(last.get("sig"), str)
     return {"ignored": {k: v for k, v in ign.items() if k in CHECK_KEYS} if isinstance(ign, dict) else {},
-            "last": {"rev": last["rev"], "sig": last["sig"]} if ok else None}
+            "last": dict({"rev": last["rev"], "sig": last["sig"]}, **({"dxf": last["dxf"]} if isinstance(last.get("dxf"), str) else {})) if ok else None}
 
 
 def check_covered(key, old, now):
     """Is dit punt genegeerd in de stand van nu? Wordt het erger of anders, dan telt negeren niet meer."""
     try:
         if key == "mist":
-            return all(k in old and v <= old[k] + CHECK_WORSE for k, v in now.items())
+            return all(k in old and v < old[k] + CHECK_WORSE for k, v in now.items())
         if key in ("geen", "leeg"):
             return set(now) <= set(old)
         return old == now
@@ -8728,6 +8728,15 @@ def copy_safe(src, dst):
         raise
 
 
+def file_stamp(path):
+    """Waaraan je ziet of een bestand intussen door iets anders veranderd is; None = niet te lezen."""
+    try:
+        st = os.stat(path)
+        return os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
 def write_json(path, data):
     write_safe(path, json.dumps(data, indent=2, ensure_ascii=False))
 
@@ -8943,6 +8952,7 @@ class DxfScene:
         self.ntri = len(geo.tris)
         self._pick = None
         self._pick_lock = threading.Lock()
+        self._print = None
         self.cache_path = None
         self.cache_note = ""
         self.stamp = None
@@ -9069,6 +9079,13 @@ class DxfScene:
                 except OSError:
                     pass
         return None
+
+    def fingerprint(self):
+        """Vingerafdruk van de inhoud, op elke computer gelijk: een nieuwe export uit SCAD geeft een andere (v0.046.1)."""
+        if self._print is None:
+            d = [self.nseg, self.ntri, self.pre["gstat"], self.pre["counts"], [round(v, 3) for q in self.geo.segs[::97] for p in q for v in p]]
+            self._print = hashlib.sha256(json.dumps(d, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+        return self._print
 
     # ---- stage ----
     def stage(self, layout, progress=None):
@@ -12189,6 +12206,16 @@ class History:
     def mark_saved(self):
         self.saved = self.cur
 
+    def rename_show(self, old, new):
+        """Shownaam veranderd door Opslaan als: ook in de eerdere stappen. Anders zet Ctrl+Z de oude naam terug in het nieuwe bestand
+        (v0.046.1)."""
+        def to(state):
+            d = json.loads(state) if state else {}
+            return state if d.get("project") != old else json.dumps(dict(d, project=new), sort_keys=True, ensure_ascii=False)
+        self.cur, self.saved = to(self.cur), to(self.saved)
+        self.undo_stack = [(lab, to(q)) for lab, q in self.undo_stack]
+        self.redo_stack = [(lab, to(q)) for lab, q in self.redo_stack]
+
     @property
     def dirty(self):
         return self.cur is not None and self.cur != self.saved
@@ -12886,6 +12913,8 @@ Alles staat in **Documenten\\FollowMe Lens Study**. Het programma maakt de mappe
 
 # Zelfde naam, andere inhoud?
 Dan vraagt het programma wat je wilt. **Bewaren als** zet hem ernaast als 'naam (2)'. **Vervangen** verandert ook andere projecten die dat bestand gebruiken.
+
+Heeft een ander project al deze naam, dan werkt het net zo. **Vervangen** wist dan dat andere project.
 
 # Nieuwe tekening uit SCAD?
 Exporteer je de DXF opnieuw op de oude plek, dan vraagt het programma bij het openen of je hem wilt overnemen.
@@ -15350,7 +15379,8 @@ NEAR_DIRS = ("", "DXF", "Showfiles", "Showbestanden")        # mappen naast het 
 
 def find_near(path, project):
     """Bestand terugvinden (v0.044.1): eerst de bewaarde plek, dan naast het project en in de mappen daarbij. Zo mag een showmap
-    verplaatst of doorgegeven worden. Als laatste de vaste mappen (v0.045). Niets gevonden = lege tekst."""
+    verplaatst of doorgegeven worden. Als laatste de vaste mappen (v0.045), maar alleen als het project of het bestand daar ook thuishoort:
+    een DXF met dezelfde naam kan van een andere show zijn (v0.046.1). Niets gevonden = lege tekst."""
     if not path:
         return ""
     base = os.path.dirname(os.path.abspath(project)) if project else ""
@@ -15359,7 +15389,8 @@ def find_near(path, project):
         return path
     name = re.split(r"[\\/]", path)[-1]
     tries = [os.path.join(base, path)] + [os.path.join(q, d, name) for q in dict.fromkeys((base, root)) for d in NEAR_DIRS] if base else []
-    tries += [os.path.join(home_dir(d), name) for d in ("DXF", "Showfiles")]
+    if base and inside_dir(base, home_dir()) or re.search(re.escape(APP_NAME) + r"[\\/](DXF|Showfiles)[\\/][^\\/]+$", path, re.I):
+        tries += [os.path.join(home_dir(d), name) for d in ("DXF", "Showfiles")]
     return next((os.path.normpath(q) for q in tries if os.path.isfile(q)), path if os.path.isfile(path) else "")
 
 
@@ -15388,7 +15419,7 @@ def copy_drawing(src, dst):
 
 
 class SaveWindow:
-    """Project voor het eerst opslaan (v0.045): alleen de shownaam, de plek staat vast. result = shownaam, None = annuleren.
+    """Project voor het eerst opslaan (v0.045): alleen de shownaam, de plek staat vast. result = (bestand, shownaam), None = annuleren.
     Er wordt pas iets gemaakt na Opslaan."""
 
     def __init__(self, app):
@@ -15434,9 +15465,20 @@ class SaveWindow:
         self.lbl.configure(text="Bestand: %s" % self.path())
 
     def go(self):
-        if os.path.exists(self.path()) and not messagebox.askyesno(APP_NAME, "Er staat al een project met deze naam in Projecten. Vervangen?", parent=self.win):
-            return
-        self.result = self.var_name.get().strip() or "Lens study"
+        path, k = self.path(), 1
+        free = path
+        while os.path.exists(free):
+            k += 1
+            free = "%s (%d)%s" % (path[:-len(PROJECT_EXT)], k, PROJECT_EXT)
+        if k > 1:                                                # nooit met één keer Enter over een ander project heen (v0.046.1)
+            what = self.app.ask_twin(os.path.basename(path), os.path.basename(free), "Projecten", self.win)
+            if what is None:
+                if self.win.winfo_exists():
+                    self.win.grab_set()
+                    self.ent.focus_set()
+                return
+            path = free if what == "new" else path
+        self.result = (path, self.var_name.get().strip() or "Lens study")
         self.win.destroy()
 
 
@@ -16448,7 +16490,7 @@ class PdfCheck:
         busy = self.busy()
         hid = [q for q in points if q[0] in app.pdf_ignored and check_covered(q[0], app.pdf_ignored[q[0]], q[2])]
         show = [q for q in points if q not in hid]
-        now = ([(q[0], q[1]) for q in show], len(hid), busy, app.revision())
+        now = ([(q[0], q[1], q[2]) for q in show], len(hid), busy, app.revision())
         if now == self._shown:
             return
         self._shown = now
@@ -16461,7 +16503,7 @@ class PdfCheck:
         if self.frame is not None:
             self.frame.destroy()
         self.frame, self.rows = None, {}
-        if not show and not hid:
+        if not show and not hid and not busy:
             return
         fr = self.frame = ttk.Frame(self.parent, style="Inner.TFrame")
         fr.pack(fill="x", pady=(0, S(10)), after=self.after)
@@ -16483,7 +16525,7 @@ class PdfCheck:
             b2.grid(row=k, column=2, sticky="e", pady=S(3))
             self.rows[key] = (text, b1, b2, lab)
         r = len(show) + 1
-        if busy and show:
+        if busy:                                             # ook als er verder niets is: anders lijkt alles in orde (v0.046.1)
             ttk.Label(fr, text="Het zicht wordt nog berekend. De cijfers kunnen nog iets veranderen." if app.var_auto.get() else
                       "Obstakels tellen nog niet mee. Bij het exporteren rekent het programma ze uit.", style="Muted.TLabel", wraplength=S(480),
                       justify="left").grid(row=r, column=0, columnspan=3, sticky="w", pady=(S(4), 0))
@@ -16531,6 +16573,7 @@ class App:
         self._save_win = None                          # eerste keer opslaan: shownaam vragen
         self._fm_win = self._show_win = None           # Uit Follow-Me, Camera's uit showbestand
         self._twin_win = None                          # zelfde naam, andere inhoud (v0.045)
+        self._file_stamp = None                        # (pad, tijd, grootte) van het projectbestand zoals wij het openden of schreven
         self.pdf_ignored, self.pdf_last = {}, None     # controlelijst vóór de PDF (v0.046): genegeerd; revisie en stand van de laatste PDF
         self.dxf_from = None                           # {"path", "time"}: waar de kopie in de map DXF vandaan komt
         self._blind = False                            # formulier Show afronden open: geen cijfers tonen
@@ -17005,18 +17048,19 @@ class App:
         cv.bind("<Delete>", lambda e: self._track_key(e, self.track.delete))
         cv.bind("<Control-d>", lambda e: self._track_key(e, self.track.copy))
         # sneltoetsen
-        root.bind("<Control-o>", lambda e: self.open_project())
-        root.bind("<Control-O>", lambda e: self.open_dxf())
-        root.bind("<Control-s>", lambda e: self.save_project())
-        root.bind("<Control-S>", lambda e: self.save_as())
+        def with_shift(key, plain, shift):
+            """Op Shift letten, niet op de hoofdletter: met Caps Lock aan deed Ctrl+S 'Opslaan als' (v0.046.1)."""
+            for k in (key, key.upper()):
+                root.bind("<Control-%s>" % k, lambda e: (shift if e.state & 1 else plain)(e))
+        with_shift("o", lambda e: self.open_project(), lambda e: self.open_dxf())
+        with_shift("s", lambda e: self.save_project(), lambda e: self.save_as())
         root.bind("<Control-p>", lambda e: self.export_pdf())
         root.bind("<Control-n>", lambda e: self.add_camera() if self.stage is not None and not self._loading else None)
         root.bind("<F5>", lambda e: self.fit_view())
         self.clicks.on_help = self.key_help
         root.bind("<F1>", self.key_help)
         root.bind("<KeyPress-a>", self._pick_key, add="+")
-        root.bind("<Control-z>", self._key_undo)                # v0.031: ongedaan maken / opnieuw
-        root.bind("<Control-Z>", self._key_redo)                # Ctrl+Shift+Z
+        with_shift("z", self._key_undo, self._key_redo)         # v0.031: ongedaan maken / opnieuw (Ctrl+Shift+Z)
         root.bind("<Control-y>", self._key_redo)
         root.bind("<Control-Y>", self._key_redo)
         root.bind("<ButtonRelease>", lambda e: self._hist_soon(), add="+")
@@ -19021,7 +19065,7 @@ class App:
     KEEP = ("cameras", "sel", "obstacles", "osel", "zones", "zsel", "floor_layers", "floor_blocks", "obst_layers", "obst_blocks", "hidden", "floor_max",
             "floor_auto", "parts", "_lost", "_parts_next", "names", "_convert", "_cad_names", "_new_dxf", "_ta_known", "world_pending", "setups", "setup",
             "result", "dxf_from", "project_path", "_unsaved_next", "_hist_reset_next", "_first_cam", "mc_screens", "own_quality", "pdf_parts", "analysis",
-            "_newer", "_pick_new", "pdf_ignored", "pdf_last")
+            "_newer", "_pick_new", "pdf_ignored", "pdf_last", "_file_stamp")
 
     def _keep_project(self):
         """Het hele project onthouden vóór er een ander voor in de plaats komt; zie _project_back."""
@@ -19293,9 +19337,11 @@ class App:
         outer, box = self._card(win)
         outer.pack(fill="both", expand=True, padx=12, pady=12)
         S = self.S
-        ttk.Label(box, text="In %s staat al een ander bestand met deze naam" % sub, style="Head.TLabel", wraplength=S(470)).pack(anchor="w")
+        own = sub == "Projecten"
+        ttk.Label(box, text="Er staat al een project met deze naam" if own else "In %s staat al een ander bestand met deze naam" % sub, style="Head.TLabel", wraplength=S(470)).pack(anchor="w")
         ttk.Label(box, text=name, style="Card.TLabel", wraplength=S(470), justify="left").pack(anchor="w", pady=(S(6), S(6)))
-        ttk.Label(box, text="Bij Vervangen krijgen andere projecten die dit bestand gebruiken ook het nieuwe.", style="Muted.TLabel",
+        ttk.Label(box, text="Bij Vervangen ben je het andere project kwijt." if own else
+                  "Bij Vervangen krijgen andere projecten die dit bestand gebruiken ook het nieuwe.", style="Muted.TLabel",
                   wraplength=S(470), justify="left").pack(anchor="w")
 
         def done(what):
@@ -19349,12 +19395,13 @@ class App:
 
     def collect_showfiles(self, parent=None, project=None):
         """Gekoppelde showbestanden als kopie in de vaste map Showfiles zetten; de originelen blijven staan. Niet bij een project dat
-        nog nooit is opgeslagen: dan gebeurt het bij het opslaan. Een showmap van v0.044 houdt zijn eigen Showfiles."""
+        nog nooit is opgeslagen: dan gebeurt het bij het opslaan. Een showmap van v0.044 houdt zijn eigen Showfiles. -> False als je bij een
+        vraag op Annuleren klikt."""
         base = project or self.project_path
         self.store_setup()
         k = self.live_index()
         if k is None or not base:
-            return
+            return True
         own = os.path.join(os.path.dirname(base), "Showfiles")
         live = {id(c.live): c.live for c in self.setups[k].cameras if c.live}
         live.update({id(c.live): c.live for c in self.cameras if c.live} if self.is_live() else {})
@@ -19367,14 +19414,17 @@ class App:
                 mine = [q["path"] for q in live.values() if q.get("path") and q["path"] != src] + [q for q in done.values() if q]
                 try:
                     done[src] = self.keep_copy(src, "Showfiles", parent, mine)
+                    if done[src] is None:
+                        return False
                 except OSError as exc:
                     messagebox.showerror(APP_NAME, "Het showbestand kon niet naar Showfiles worden gekopieerd:\n%s" % exc, parent=parent or self.root)
                     done[src] = None
             if done[src]:
                 v["path"] = done[src]
+        return True
 
     def ask_save(self):
-        """Venster voor de eerste keer opslaan -> shownaam of None (annuleren)."""
+        """Venster voor de eerste keer opslaan -> (bestand, shownaam) of None (annuleren)."""
         if self._save_win is not None and self._save_win.winfo_exists():
             self._save_win.lift()
             return None
@@ -19417,9 +19467,9 @@ class App:
         if self.project_path:
             self._write_project(self.project_path)
             return
-        show = self.ask_save()
-        if show is not None:
-            self._save_new(project_file(show), show)
+        got = self.ask_save()
+        if got is not None:
+            self._save_new(*got)
 
     def save_as(self):
         """Opslaan als… (v0.045): een nieuw projectbestand, de shownaam verandert mee. DXF en showbestanden blijven dezelfde; alleen
@@ -19448,8 +19498,19 @@ class App:
 
     def _save_new(self, path, show):
         """Opslaan in een ander bestand dan tot nu toe. Lukt het niet of kies je Annuleren, dan is er aan het project niets veranderd."""
-        keep = (self.dxf_path, self.dxf_from, self.var_project.get())
+        keep = (self.dxf_path, self.dxf_from, self.var_project.get(), self.pdf_last)
         first = not self.project_path
+        h = self.history
+        hist = (h.cur, h.saved, list(h.undo_stack), list(h.redo_stack))
+        self.store_setup()
+        links = [(c.live, c.live.get("path", "")) for s in self.setups for c in s.cameras if c.live]
+
+        def back():
+            self.dxf_path, self.dxf_from, self.pdf_last = keep[0], keep[1], keep[3]
+            self.var_project.set(keep[2])
+            h.cur, h.saved, h.undo_stack, h.redo_stack = hist
+            for live, old in links:
+                live["path"] = old
         if first and os.path.isfile(self.dxf_path or ""):
             src = self.dxf_path
             self.status("Tekening in de map DXF zetten…")
@@ -19459,17 +19520,25 @@ class App:
                 if dst is not None and dst != src:
                     self.dxf_path, self.dxf_from = dst, {"path": os.path.abspath(src), "time": os.path.getmtime(src)}
             except OSError as exc:
-                messagebox.showerror(APP_NAME, "De tekening kon niet naar de map DXF worden gekopieerd:\n%s\n\nHet project is niet opgeslagen." % exc)
-                dst = None
+                # het project zelf wel opslaan: anders kun je nieuw werk nergens kwijt (v0.046.1)
+                messagebox.showwarning(APP_NAME, "De tekening kon niet naar de map DXF worden gekopieerd:\n%s\n\nJe project wordt wel opgeslagen en "
+                                                 "gebruikt de tekening op de plek waar hij nu staat." % exc)
+                dst = src
             if dst is None:
                 self.status("Niet opgeslagen.")
                 return
-        if first:
-            self.collect_showfiles(project=path)
+        if first and not self.collect_showfiles(project=path):
+            back()
+            self.status("Niet opgeslagen.")
+            return
+        self._hist_check(force=True)                     # wat er nog openstond is een eigen stap
+        hist = (h.cur, h.saved, list(h.undo_stack), list(h.redo_stack))
+        h.rename_show(keep[2], show)
         self.var_project.set(show)
+        if not first:
+            self.pdf_last = None                         # van dit nieuwe project is nog geen PDF gemaakt (v0.046.1)
         if not self._write_project(path):
-            self.dxf_path, self.dxf_from = keep[:2]
-            self.var_project.set(keep[2])
+            back()
             return
         self.settings["last_dir"] = os.path.dirname(path)
         save_settings(self.settings)
@@ -19487,6 +19556,7 @@ class App:
             messagebox.showerror(APP_NAME, "Opslaan mislukt:\n%s" % exc)
             return False
         self.project_path = path
+        self._file_stamp = file_stamp(path)
         self._hist_check(force=True)
         self.history.mark_saved()            # v0.031: ster uit de titel
         self.autosave.fresh()
@@ -19514,6 +19584,7 @@ class App:
         if self._loading:
             return
         try:
+            stamp = file_stamp(path)
             with open(path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
             proj = project_from_dict(raw)
@@ -19536,6 +19607,7 @@ class App:
         self.dxf_from = proj["dxf_from"]
         self.newer_drawing(dxf, self.dxf_from)
         self.project_path = path if own is None else own
+        self._file_stamp = None if own is not None else stamp
         self._hist_reset_next = True
         self._unsaved_next = None if own is None else path
         if own != "":
@@ -22844,6 +22916,7 @@ class App:
         for k in ("result", "ignored", "pdf_parts", "zones_pdf"):
             d.pop(k, None)
         d["info"].pop("revision", None)
+        d["target"] = fmt(self.target_h(), 2)            # niet zoals getypt: '1,5' en '1,50' zijn gelijk (v0.046.1)
         d["setups"] = [q for q in d["setups"] if not q.get("live")]
         return hashlib.sha256(json.dumps(d, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
@@ -22853,13 +22926,20 @@ class App:
         to = self.help_targets()
 
         def cam_first(i, key):
-            run, ws = to[key]
-            return (lambda: (self.show_section("cam"), self.select(i) if i < len(self.cameras) else None, run())), ws      # net gewist: alleen openen
+            (run, ws), cam_id = to[key], cams[i].id
+
+            def go():                                        # op zijn vaste nummer: intussen kan er een camera gewist zijn
+                k = same_camera(self.cameras, cam_id)
+                self.show_section("cam")
+                if k is not None:
+                    self.select(k)
+                run()
+            return go, ws
         none = [i for i, c in enumerate(cams) if not self.follows(c)]
         if none:
             out.append(("geen", "Geen gebied om te volgen: %s" % and_list([cams[i].name for i in none]), sorted(cams[i].id for i in none), *cam_first(none[0], "ta")))
         an = self.analysis
-        if self._analysis_usable() and len(an.stats) == len(cams):
+        if self._analysis_usable() and len(an.stats) == len(cams) and not self._blind:         # Show afronden: geen cijfers
             miss = {i: miss_pct(st["split"], st["hall"]) for i, st in enumerate(an.stats) if i not in none}
             miss = {i: v for i, v in miss.items() if v}
             if miss:
@@ -22880,8 +22960,9 @@ class App:
                 "Er zijn %d opstellingen. In de PDF komt alleen '%s'" % (plans, self.setups[self.setup].name)
             out.append(("opstelling", text, [plans, self.setup], to["opstellingen"][0], lambda: [self.setup_panel.tree]))
         rev = info["revision"]
-        if self.pdf_last is not None and rev <= self.pdf_last["rev"] and self.pdf_last["sig"] != self.pdf_state():
-            out.append(("revisie", "Je hebt al een PDF van revisie %d gemaakt en daarna iets veranderd" % self.pdf_last["rev"], self.pdf_last["rev"],
+        last = self.pdf_last
+        if last is not None and rev <= last["rev"] and (last["sig"] != self.pdf_state() or last.get("dxf", self.scene.fingerprint()) != self.scene.fingerprint()):
+            out.append(("revisie", "Je hebt al een PDF van revisie %d gemaakt en daarna iets veranderd" % self.pdf_last["rev"], [self.pdf_last["rev"], self.pdf_last["sig"]],
                         to["gegevens"][0], lambda: [self.ent_rev]))
         return out
 
@@ -22895,12 +22976,17 @@ class App:
 
     def pdf_done(self, rev):
         """PDF gemaakt: revisie en stand onthouden. Was het project al opgeslagen, dan gaat dat meteen stil mee in het bestand; anders
-        zou je na elke PDF weer de vraag krijgen of je wilt opslaan."""
+        zou je na elke PDF weer de vraag krijgen of je wilt opslaan. Is het bestand intussen ergens anders veranderd (tweede venster,
+        collega), dan blijven we eraf (v0.046.1: zette stil de oude stand terug)."""
+        if self.is_live():
+            return                                     # dat was een PDF van de Live show, niet van je plan (v0.046.1)
         self._hist_check(force=True)
-        self.pdf_last = {"rev": rev, "sig": self.pdf_state()}
-        if self.project_path and not self.history.dirty and self._newer is None:
+        self.pdf_last = {"rev": rev, "sig": self.pdf_state(), "dxf": self.scene.fingerprint()}
+        same = self._file_stamp is not None and file_stamp(self.project_path) == self._file_stamp
+        if self.project_path and not self.history.dirty and self._newer is None and same:
             try:
                 write_json(self.project_path, self.project_data())
+                self._file_stamp = file_stamp(self.project_path)
             except OSError:
                 pass                                   # niet erg genoeg voor een melding: bij de volgende keer opslaan gaat het mee
 
@@ -23891,7 +23977,7 @@ ZT_ALWAYS = ("opslaan en openen",)
 ZT_CHANGED = ("controlelijst vóór de PDF", "hele naam bij de muis", "PDF", "PDF-pakket", "PDF: lastige gevallen", "projectgegevens", "werk nooit kwijt",
               "ongedaan maken (Ctrl+Z)", "live show", "live show: lastige momenten", "opstellingen", "lenzen vergelijken en dekking", "multicam en heatmap-modi",
               "camerapositie zoeken", "help, wizard en melden", "automatisch bewaren en startvraag", "vensters")
-ZT_ADVICE = ("gericht", "controlelijst in het PDF-venster en de hele naam bij de muis: raakt PDF, lijsten, opslaan en Help, niet het rekenwerk")
+ZT_ADVICE = ("gericht", "fouten bij opslaan en in de controlelijst: raakt opslaan, Ctrl+Z en de PDF, niet het rekenwerk")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -26989,7 +27075,7 @@ class SelfTest:
                 self.root.update()
                 hits[key] = not c.win.winfo_exists() and app._spot is not None and all(w.winfo_ismapped() for w in ws())
             self.check("klikken: venster dicht, goede plek open en opgelicht", all(hits.values()) and app.sel == 0, hits)
-            cam.areas = had
+            app.cameras[0].areas, app.cameras[0].loose = had, False          # na Ctrl+Z zijn het nieuwe camera's
             app.invalidate("analysis", "tree")
             app.var_client.set("Klant")
             app.var_showdate.set("1 jan")
@@ -27016,6 +27102,24 @@ class SelfTest:
             app.finish_occlusion()
             c = opened()
             self.check("opnieuw openen zonder wijziging: ook niets", app.pdf_last is not None and "revisie" not in c.rows, list(c.rows))
+            app.var_target.set("1,5")
+            c.refresh()
+            self.check("doelhoogte 1,5 of 1,50 getypt is geen wijziging", "revisie" not in c.rows, list(c.rows))
+            app.var_target.set("1,50")
+            # ---- het bestand is intussen door een tweede venster of een collega opgeslagen (v0.046.1)
+            with open(path, encoding="utf-8") as fh:
+                other = json.load(fh)
+            other["info"]["note"] = "van een collega"
+            write_json(path, other)
+            app._export_win._btn_go.invoke()
+            self.settle()
+            with open(path, encoding="utf-8") as fh:
+                self.check("PDF maken: een intussen elders opgeslagen project wordt niet teruggezet", json.load(fh)["info"]["note"] == "van een collega")
+            app._blind = True
+            blind = [q[0] for q in app.pdf_points()]
+            app._blind = False
+            self.check("tijdens Show afronden geen cijfers in de controlelijst", "mist" not in blind, blind)
+            c = opened()
             app.cameras[0].z += 0.25
             app.load_props()
             app.invalidate("analysis")
@@ -27032,6 +27136,23 @@ class SelfTest:
             self.settle()
             with open(path, encoding="utf-8") as fh:
                 d = json.load(fh)
+            held = app.pdf_last
+            app.pdf_last = dict(held, dxf="andere tekening")
+            c = opened()
+            self.check("nieuwe tekening na de PDF: telt als wijziging", "revisie" in c.rows, list(c.rows))
+            app.pdf_last = held
+            app.setups[app.setup].live = True
+            app.pdf_done(7)
+            app.setups[app.setup].live = False
+            self.check("PDF van de Live show telt niet als PDF van je plan", app.pdf_last is held)
+            app.pdf_ignore("revisie", [2, app.pdf_last["sig"]])
+            app.pdf_last = dict(app.pdf_last, sig="anders")
+            c = opened()
+            again = "revisie" in c.rows
+            app.pdf_unignore()
+            app._export_win._btn_go.invoke()
+            self.settle()
+            self.check("revisie genegeerd, daarna weer een PDF en weer een wijziging: het punt komt terug", again)
             self.check("niet opgeslagen werk: een PDF maken slaat het niet stiekem op", app.history.dirty and d["info"]["revision"] == 1 and app.pdf_last["rev"] == 2)
             # ---- opstellingen en Live show
             app.setup_panel.btn_copy.invoke()
@@ -27039,6 +27160,25 @@ class SelfTest:
             c = opened()
             name = app.setups[app.setup].name
             self.check("twee opstellingen: zegt welke in de PDF komt", "opstelling" in c.rows and "'%s'" % name in c.rows["opstelling"][0], list(c.rows))
+            # ---- een camera gewist terwijl het venster open staat: Toon kiest nog steeds de goede
+            one, two = Camera("Weg"), Camera("Zonder gebied")
+            two.areas = ["bestaat niet"]
+            app.cameras[:0] = [one]
+            app.cameras.append(two)
+            c.refresh()
+            self.root.update()
+            del app.cameras[0]
+            app.refresh_tree()
+            lab = c.rows["geen"][3]
+            c.refresh()
+            lab.event_generate("<Button-1>")
+            self.root.update()
+            self.check("camera gewist met het venster open: Toon kiest de goede camera", app.sel is not None and app.cameras[app.sel] is two, app.sel)
+            app.cameras.remove(two)
+            app.select(0)
+            app.refresh_tree()
+            app.invalidate("analysis")
+            c = opened()
             c.rows["opstelling"][2].invoke()
             app.use_setup(0)
             self.settle()
@@ -27049,8 +27189,8 @@ class SelfTest:
             self.check("raar of leeg stuk in het bestand: niets aan de hand", read_pdf_check("x") == read_pdf_check(None) == {"ignored": {}, "last": None} and
                        read_pdf_check({"ignored": {"leeg": 3, "onzin": 1}, "last": {"rev": "a"}}) == {"ignored": {"leeg": 3}, "last": None} and
                        not check_covered("leeg", 3, ["venue"]) and not check_covered("mist", 3, {"a": 9}))
-            self.check("mist genegeerd: iets erger mag, veel erger of een extra camera niet", check_covered("mist", {"a": 12}, {"a": 14}) and
-                       check_covered("mist", {"a": 12, "b": 9}, {"a": 8}) and not check_covered("mist", {"a": 12}, {"a": 15}) and
+            self.check("mist genegeerd: iets erger mag, veel erger of een extra camera niet", check_covered("mist", {"a": 12}, {"a": 13}) and
+                       check_covered("mist", {"a": 12, "b": 9}, {"a": 8}) and not check_covered("mist", {"a": 12}, {"a": 14}) and
                        not check_covered("mist", {"a": 12}, {"a": 12, "b": 6}))
         finally:
             if app._export_win is not None and app._export_win.winfo_exists():
@@ -27155,7 +27295,7 @@ class SelfTest:
     def t_folders(self, keep_path):
         """Vaste mappen, de eerste keer opslaan, Opslaan als en dezelfde naam met andere inhoud (v0.045)."""
         app = self.app
-        keep = (app.dxf_path, app.dxf_from, app.var_project.get(), app.settings.get("last_dir"), app.settings.get("last_project"), HOME[0])
+        keep = (app.dxf_path, app.dxf_from, app.var_project.get(), app.settings.get("last_dir"), app.settings.get("last_project"), HOME[0], app.pdf_last)
         ask, pick, err = messagebox.askyesno, filedialog.asksaveasfilename, messagebox.showerror
         down = os.path.join(self.tmp, "Downloads")
         os.makedirs(down, exist_ok=True)
@@ -27222,6 +27362,19 @@ class SelfTest:
             app.root.update()
             self.check("Ctrl+Shift+S: begint in Projecten met de naam van nu, annuleren verandert niets", seen.get("initialdir") == home_dir("Projecten") and
                        seen.get("initialfile") == "Zelf test show.fmls" and was == (read(one), app.project_path, app.var_project.get(), app.dxf_path), seen.get("initialfile"))
+            opened, asked = [], (app.save_project, app.save_as)
+            app.save_project, app.save_as = lambda: opened.append("s"), lambda: opened.append("als")
+            try:
+                for key, state in (("s", 4), ("S", 6), ("s", 5), ("S", 7)):          # Ctrl+S, met Caps Lock, Ctrl+Shift+S, met Caps Lock
+                    app.root.event_generate("<Key>", keysym=key, state=state)
+                    app.root.update()
+            finally:
+                app.save_project, app.save_as = asked
+            self.check("Caps Lock aan: Ctrl+S blijft Opslaan, Ctrl+Shift+S blijft Opslaan als", opened == ["s", "s", "als", "als"], opened)
+            app.pdf_last = {"rev": 1, "sig": "van de eerste"}
+            app._hist_check(force=True)
+            app.var_client.set("Klant voor Opslaan als")
+            app._hist_check(force=True)
             two = home_dir("Projecten") + os.sep + "Zelf test v2.1"
             filedialog.asksaveasfilename = lambda **q: two
             app.btn_saveas.invoke()
@@ -27230,6 +27383,30 @@ class SelfTest:
                        d.get("project") == "Zelf test v2.1" == app.var_project.get() and not app.history.dirty, app.project_path)
             self.check("Opslaan als: oude project ongewijzigd, zelfde DXF, geen extra kopie", read(one) == was[0] and d.get("dxf") == new and
                        os.listdir(home_dir("DXF")) == ["Bron.dxf"], os.listdir(home_dir("DXF")))
+            self.check("Opslaan als: van het nieuwe project is nog geen PDF gemaakt", app.pdf_last is None and "pdf_check" not in d)
+            app.undo()
+            self.settle()
+            self.check("Ctrl+Z na Opslaan als: de wijziging gaat terug, de nieuwe naam blijft", app.var_client.get() != "Klant voor Opslaan als" and
+                       app.var_project.get() == "Zelf test v2.1", app.var_project.get())
+            # ---- eerste keer opslaan onder een naam die er al is: nooit met één keer Enter over een ander project heen (v0.046.1)
+            fresh(new)
+            was_two = read(two + PROJECT_EXT)
+
+            def stay(w):
+                seen["proj"] = clipped_widgets(w)
+                self.shot("venster project met deze naam bestaat al", w)
+                w._cancel.invoke()
+                app._save_win._save.win.destroy()
+            drive(fill("Zelf test v2.1"))
+            drive(stay, True)
+            app.save_project()
+            self.check("project met deze naam bestaat al: annuleren laat alles staan, niets afgesneden", app.project_path == "" and read(two + PROJECT_EXT) == was_two and
+                       not seen.get("proj", ["?"]), seen.get("proj"))
+            drive(fill("Zelf test v2.1"))
+            drive(lambda w: (w.update(), seen.update(first=w.focus_lastfor() is w._new), w._new.invoke()), True)
+            app.save_project()
+            self.check("de knop die klaarstaat voor Enter bewaart het nieuwe project ernaast als (2)", seen["first"] and app.project_path == two + " (2)" + PROJECT_EXT and os.path.isfile(app.project_path) and
+                       read(two + PROJECT_EXT) == was_two and app.var_project.get() == "Zelf test v2.1", app.project_path)
             messagebox.askyesno = lambda *q, **kw: False
             app.project_path, old = one, read(two + PROJECT_EXT)
             app.save_as()
@@ -27243,6 +27420,21 @@ class SelfTest:
             fresh(base)
             app.save_as()
             self.check("eerste keer mislukt: DXF van het project is weer de eigen DXF", len(errors) == 2 and app.project_path == "" and app.dxf_path == base and app.dxf_from is None)
+            copy, app.keep_copy, warned, warn = app.keep_copy, None, [], messagebox.showwarning
+
+            def no_room(*_a, **_k):
+                raise OSError("geen ruimte")
+            app.keep_copy, messagebox.showwarning = no_room, lambda *q, **kw: warned.append(q)
+            usb = os.path.join(self.tmp, "Op een stick.fmls")
+            bad_pick, filedialog.asksaveasfilename = filedialog.asksaveasfilename, lambda **q: usb
+            fresh(base)
+            try:
+                app.save_as()
+            finally:
+                app.keep_copy, messagebox.showwarning, filedialog.asksaveasfilename = copy, warn, bad_pick
+            self.check("map DXF niet te schrijven: melding, maar je project wordt wel opgeslagen", len(warned) == 1 and app.project_path == usb and
+                       os.path.isfile(usb) and app.dxf_path == base, app.project_path)
+            fresh(base)
             busy, app._loading = app._loading, True
             app.save_as()
             app._loading = busy
@@ -27301,6 +27493,13 @@ class SelfTest:
                 drive(lambda w: w._cancel.invoke(), True)
                 app.collect_showfiles()
                 self.check("ander showbestand met dezelfde naam: eerst vragen, annuleren laat alles staan", cam.live["path"] == fmd and read(dst) == "een")
+                fresh(new)
+                drive(fill("Zesde show"))
+                drive(lambda w: w._cancel.invoke(), True)
+                app.save_project()
+                self.check("annuleren bij het showbestand: het project is dan ook niet opgeslagen", app.project_path == "" and not os.path.exists(project_file("Zesde show")) and
+                           cam.live["path"] == fmd and app.var_project.get() != "Zesde show", app.project_path)
+                app.project_path = path
                 own = os.path.join(self.tmp, "Oude showmap")
                 os.makedirs(os.path.join(own, "Showfiles"), exist_ok=True)
                 cam.live["path"] = here = put(os.path.join(own, "Showfiles", "Oud.fmdShow"), "oud")
@@ -27332,8 +27531,10 @@ class SelfTest:
                 os.path.join(home, q) for q in ("PDF", "Afgeronde shows", "Projecten")])
             shutil.rmtree(home_dir("PDF"))
             self.check("vaste map weggegooid: staat er weer als je hem nodig hebt", os.path.isdir(start_dir("PDF")))
-            self.check("bestand kwijt: ook in de vaste mappen gezocht", same_path(find_near("Q:/weg/Bron.dxf", os.path.join(own, "x.fmls")), new) and
-                       same_path(find_near("Q:/weg/MAIN zelftest.fmdShow", ""), dst))
+            self.check("bestand kwijt: ook in de vaste mappen gezocht", same_path(find_near("Q:/weg/Bron.dxf", project_file("x")), new) and
+                       same_path(find_near("Q:/weg/%s/Showfiles/MAIN zelftest.fmdShow" % APP_NAME, ""), dst))
+            self.check("project van buiten de vaste mappen: een DXF met dezelfde naam van een andere show wordt niet stil gebruikt", find_near(
+                "Q:/klant/Bron.dxf", os.path.join(self.tmp, "ergens", "Klant.fmls")) == "")
             away = os.path.join(self.tmp, "Andere computer")
             shutil.copytree(home, away)
             HOME[0] = os.path.join(self.tmp, "leeg")
@@ -27343,7 +27544,7 @@ class SelfTest:
             messagebox.askyesno, filedialog.asksaveasfilename, messagebox.showerror = ask, pick, err
             app.dxf_path, app.dxf_from = keep[:2]
             app.var_project.set(keep[2])
-            app.project_path = keep_path
+            app.project_path, app.pdf_last = keep_path, keep[6]
             HOME[0] = keep[5]
             for q, v in zip(("last_dir", "last_project"), keep[3:5]):
                 if v is None:
