@@ -62,7 +62,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.050"
+VERSION = "v0.051"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -135,8 +135,8 @@ TEXTS = {
     "q_poor": ("Slecht", None),
     "not_visible": ("Niet in beeld", None),
     "blocked": ("Geblokkeerd", None),
-    "yes": ("ja", None),
-    "no": ("nee", None),
+    "yes": ("Ja", None),
+    "no": ("Nee", None),
     # --- legenda ---
     "lg_title": ("Legenda heatmap", None),
     "lg_none": ("Niet in beeld", None),
@@ -145,7 +145,7 @@ TEXTS = {
     "lg_two": ("Op 2 schermen bruikbaar", None),
     "lg_gap_short": ("Gat (gearceerd)", None),
     "lg_miss": ("Mist (gearceerd)", None),
-    "miss": ("mist %s", None),
+    "miss": ("Mist %s", None),
     "lg_pxm": ("(px/m; tussen haakjes: persoon 1,80 m in beeld)", None),
     "lg_gap": ("Gat: geen bruikbare camera", None),
     # alleen in de PDF (v0.042.1): zelfde vaktermen, leesbaar voor wie het programma niet kent
@@ -175,8 +175,8 @@ TEXTS = {
     "cv_made": ("Gemaakt met %s %s", None),
     "ft_export": ("Geëxporteerd %s", None),
     "rev": ("v%d", None),
-    "on": ("aan", None),
-    "off": ("uit", None),
+    "on": ("Aan", None),
+    "off": ("Uit", None),
     # --- hoe lees je dit ---
     "cv_live": ("Live show", None),
     "cv_calib": ("Gekalibreerd", None),
@@ -244,8 +244,8 @@ TEXTS = {
                  "ondersteboven.", None),
     # --- tracking area (v0.029) ---
     "ta": ("Tracking area", None),
-    "ta_all": ("alle gebieden", None),
-    "ta_none": ("geen gebied", None),
+    "ta_all": ("Alle gebieden", None),
+    "ta_none": ("Geen gebied", None),
     "ta_out": ("Buiten tracking area", None),
     "hw_ta_h": ("Tracking area", None),
     "hw_ta1": ("Een camera met een eigen tracking area telt alleen de gebieden waar hij voor bedoeld is. Dekking, px/m, "
@@ -313,8 +313,8 @@ TEXTS = {
     "st_front": ("Vooraanzicht – vanuit de zaal", None),
     "st_side": ("Zijaanzicht – zaal links, podium rechts", None),
     "st_top": ("Bovenaanzicht", None),
-    "ortho_floor": ("vloer %s m", None),
-    "ortho_target": ("doelhoogte %s m", None),
+    "ortho_floor": ("Vloer %s m", None),
+    "ortho_target": ("Doelhoogte %s m", None),
     "scale_m": ("%d m", None),
     # --- multicam ---
     "mc_title": ("Multicam", None),
@@ -324,11 +324,11 @@ TEXTS = {
     "mc_overlap": ("Overlap", None),
     "mc_overlap_x": ("– waar de camerabeelden elkaar overlappen", None),
     "mc_use_x": ("– deel van het gebied met vrij zicht en minstens %d px/m", None),
-    "mc_small": ("te klein (< %d px/m)", None),
+    "mc_small": ("Te klein (< %d px/m)", None),
     "mc_use": ("Bruikbaar", None),
-    "use_small": ("te klein", None),
-    "use_out": ("niet in beeld", None),
-    "use_blocked": ("geblokkeerd", None),
+    "use_small": ("Te klein", None),
+    "use_out": ("Niet in beeld", None),
+    "use_blocked": ("Geblokkeerd", None),
     "use_least": ("< 1 %", None),
     "mc_xyz": ("X / Y / Z (m)", None),
     "mc_pxm": ("Px/m min – max", None),
@@ -389,6 +389,11 @@ def fmt(v, nd=1, unit=""):
     if not unit:
         return s
     return s + unit if unit == "°" else s + " " + unit
+
+
+def cap(text):
+    """Losstaande tekst begint met een hoofdletter (Fabian 30-12); midden in een zin, na een naam, een getal of een punt (· of •) niet."""
+    return text[:1].upper() + text[1:]
 
 
 def parse_num(s):
@@ -4247,6 +4252,55 @@ def zone_from_polygon(name, pts, z=0.0):
     return zn
 
 
+POLY_EPS = 0.002          # m; dichterbij = de lijnen raken elkaar
+POLY_MIN = 0.25           # m²; kleiner is geen gebied
+
+
+def segs_touch(a, b, c, d):
+    """Snijden of raken de lijnstukken a-b en c-d elkaar?"""
+    side = lambda p, q, r: (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    if side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0:
+        return True
+    e = POLY_EPS * POLY_EPS
+    return min(_dist2_seg(c[0], c[1], *(a + b)), _dist2_seg(d[0], d[1], *(a + b)), _dist2_seg(a[0], a[1], *(c + d)), _dist2_seg(b[0], b[1], *(c + d))) < e
+
+
+def poly_fault(pts, edges):
+    """Wat er mis is met deze omtrek, als zin, of "". edges = de lijnen die net veranderd zijn (lijn k loopt van punt k naar k + 1); alleen
+    die worden nagekeken, want een omtrek uit een tekening kan elders al raken."""
+    n = len(pts)
+    if polygon_area(pts) < POLY_MIN:
+        return "Zo blijft er bijna geen gebied over."
+    pts = [tuple(p) for p in pts]
+    for e in edges:
+        e %= n
+        a, b = pts[e], pts[(e + 1) % n]
+        for f in range(n):
+            c, d = pts[f], pts[(f + 1) % n]
+            if f == e:
+                continue
+            if f == (e + 1) % n:                 # buurlijnen delen een punt: ze mogen alleen niet over elkaar terugvouwen
+                bad = min(_dist2_seg(d[0], d[1], *(a + b)), _dist2_seg(a[0], a[1], *(c + d))) < POLY_EPS * POLY_EPS
+            elif e == (f + 1) % n:
+                bad = min(_dist2_seg(c[0], c[1], *(a + b)), _dist2_seg(b[0], b[1], *(c + d))) < POLY_EPS * POLY_EPS
+            else:
+                bad = segs_touch(a, b, c, d)
+            if bad:
+                return "De lijnen van een gebied mogen elkaar niet kruisen of raken."
+    return ""
+
+
+def set_corners(o, pts):
+    """Gebied o krijgt deze hoekpunten (wereldpunten); de draaiing blijft."""
+    ex, ey = shape_axes(o)
+    uv = [(x * ex[0] + y * ex[1], x * ey[0] + y * ey[1]) for x, y in pts]
+    u0, u1, v0, v1 = min(q[0] for q in uv), max(q[0] for q in uv), min(q[1] for q in uv), max(q[1] for q in uv)
+    mu, mv = (u0 + u1) / 2.0, (v0 + v1) / 2.0
+    o.w, o.d = max(u1 - u0, 0.25), max(v1 - v0, 0.25)
+    o.x, o.y = mu * ex[0] + mv * ey[0], mu * ex[1] + mv * ey[1]
+    o.poly = [((u - mu) / o.w, (v - mv) / o.d) for u, v in uv]
+
+
 SHAPE_STEP = 0.1          # m; maten afronden bij slepen met grepen
 ROT_STEP = 5.0            # graden per stap met de draaigreep (Shift = 1°)
 ROT_HANDLE_PX = 26        # draaigreep zoveel pixels boven de bovenrand
@@ -7547,7 +7601,7 @@ def camera_summary(cam, st):
     onoff = lambda b: tx("on") if b else tx("off")
     fm = [(tx("cp_fm_pos"), "%s / %s / %s" % (fmt(v["x"], 2), fmt(v["y"], 2), fmt(v["z"], 2))),
           (tx("cp_fm_rot"), "%s / %s / %s" % (fmt(v["rx"], 2), fmt(v["ry"], 2), fmt(v["rz"], 2))),
-          (tx("cp_fm_misc"), "%s  •  %s / %s" % (fmt(v["hfov"], 2, "°"), onoff(v["mirror"]), onoff(v["flip"])))]
+          (tx("cp_fm_misc"), "%s  •  %s / %s" % (fmt(v["hfov"], 2, "°"), onoff(v["mirror"]).lower(), onoff(v["flip"]).lower()))]
     return {"split": st["split"], "miss": miss_text(st["split"], st["hall"]), "tiles": tiles, "rows": rows, "areas": areas, "fm": fm,
             "marks": {} if aim is None else {tx("an_name"): angle_class(aim)[1]}}
 
@@ -7936,7 +7990,7 @@ def _pdf_person_table(pdf, x, y, people, width, max_rows):
         if i % 2 == 1:
             pdf.rect(x - 4, y - 9, width, 12, fill=PDF_ROW)
         px = "–" if info["px"] is None or info["frame"] == "uit" else "%d px" % round(info["px"])
-        vals = [p.name, fmt(p.h, 2, "m"), px, info["state"]]
+        vals = [p.name, fmt(p.h, 2, "m"), px, cap(info["state"])]
         pdf.circle(x - 0.5, y - 2.6, 2.2, fill=PERSON_HIDDEN if info["state"] == "verborgen" else info["color"])
         for k, ((_lab, f), v) in enumerate(zip(cols, vals)):
             nxt = cols[k + 1][1] if k + 1 < len(cols) else 1.0
@@ -9706,19 +9760,41 @@ class DxfScene:
                         near[lay] = (d, g)
         return [g for _d, g in sorted(near.values())]
 
-    def snap(self, x, y, tol):
-        """Dichtstbijzijnde echte punt (eind van een lijn) uit de tekening binnen tol meter, of None."""
+    def snap(self, x, y, tol, skip=None):
+        """Dichtstbijzijnde echte punt (eind van een lijn) uit de tekening binnen tol meter, of None. skip(groep) -> True = verborgen."""
         if self._pick is None:
             self.prepare_pick()
-        xy, _gg, buckets = self._pick
+        xy, gg, buckets = self._pick
         B, best, bd = PICK_BUCKET, None, tol
         for i in range(int(math.floor((x - tol) / B)), int(math.floor((x + tol) / B)) + 1):
             for j in range(int(math.floor((y - tol) / B)), int(math.floor((y + tol) / B)) + 1):
                 for k in buckets.get((i, j), ()):
+                    if skip is not None and skip(gg[k]):
+                        continue
                     for px, py in ((xy[4 * k], xy[4 * k + 1]), (xy[4 * k + 2], xy[4 * k + 3])):
                         d = math.hypot(px - x, py - y)
                         if d <= bd:
                             best, bd = (px, py), d
+        return best
+
+    def snap_line(self, x, y, tol, skip=None):
+        """Dichtstbijzijnde plek op een lijn uit de tekening binnen tol meter, of None (v0.051)."""
+        if self._pick is None:
+            self.prepare_pick()
+        xy, gg, buckets = self._pick
+        B, best, bd = PICK_BUCKET, None, tol
+        for i in range(int(math.floor((x - tol) / B)), int(math.floor((x + tol) / B)) + 1):
+            for j in range(int(math.floor((y - tol) / B)), int(math.floor((y + tol) / B)) + 1):
+                for k in buckets.get((i, j), ()):
+                    if skip is not None and skip(gg[k]):
+                        continue
+                    x0, y0, x1, y1 = xy[4 * k:4 * k + 4]
+                    dx, dy = x1 - x0, y1 - y0
+                    t = max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / ((dx * dx + dy * dy) or 1e-12)))
+                    px, py = x0 + dx * t, y0 + dy * t
+                    d = math.hypot(px - x, py - y)
+                    if d <= bd:
+                        best, bd = (px, py), d
         return best
 
     def target(self, g, level="outer"):
@@ -10975,7 +11051,7 @@ def perf_summary(rows):
     return line1 + "\n" + line2
 
 
-HALL_TIP_SHORT = "tip: kies een tracking area"
+HALL_TIP_SHORT = "Tip: kies een tracking area"
 HALL_TIP = "Tip: geef deze camera een tracking area. Dan zie je ook hoeveel hij daarvan mist."
 
 
@@ -11861,10 +11937,10 @@ class HeightField:
             drawn = "" if lo is None else fmt(lo, 2) if hi - lo < 0.05 else "%s – %s" % (fmt(lo, 2), fmt(hi, 2))
             if own is not None:
                 text = fmt(own, 2)
-                note = "in de tekening %s m, nu %s m" % (drawn, text) if self.now else "zelf ingevuld" + ("" if not drawn or part < 0.5 else "; vloer op %s" % drawn if len(got) > 4 else
+                note = "In de tekening %s m, nu %s m" % (drawn, text) if self.now else "Zelf ingevuld" + ("" if not drawn or part < 0.5 else "; vloer op %s" % drawn if len(got) > 4 else
                                           "; in de tekening %s" % drawn)
             elif part >= 0.5:
-                text, note = drawn, got[4] if len(got) > 4 else "uit de tekening"
+                text, note = drawn, cap(got[4]) if len(got) > 4 else "Uit de tekening"
             else:
                 note, style = "Geen vloer in de tekening: vul de hoogte in.", "Miss.TLabel"
         self._shown = text
@@ -11905,7 +11981,7 @@ class AreaInfo(ttk.Frame):
             rows.append(("Oppervlakte", "%s m²" % fmt(len(idxs) * an.grid.cell_area, 0), ""))
             for i, c in enumerate(() if self.app._blind else an.cameras):
                 if c.areas and name not in c.areas or c.no_area():
-                    rows.append((c.name, "volgt niet", ""))
+                    rows.append((c.name, "Volgt niet", ""))
                     continue
                 sp = an.area_split(i, name, idxs)
                 rows.append((c.name, cover_short(sp), "mist" if miss_text(sp) else ""))
@@ -11935,6 +12011,7 @@ class TrackPanel:
     Interface: refresh(), select((soort, wat)), sel, focus ("zone"/"obst"/"world": wie de velden en grepen krijgt),
     rows (wat er staat, voor klikken en de zelftest), rename(), delete(), toggle(rij, camera)."""
     ROW, HEAD, CHIP = 30, 26, 20
+    BACK = {"mov": "Terug", "hid": "Toon"}      # knopje rechts: met één klik terug (v0.047; echte knopjes sinds v0.051)
 
     def __init__(self, app, parent):
         self.app = app
@@ -11943,6 +12020,7 @@ class TrackPanel:
         self._edit = None
         self._job = None
         self._tipped = False                # staat er een afgekapte naam in de lijst
+        self._hot = None                    # het knopje onder de muis: (soort, wat)
         S = app.S
         fr = self.frame = ttk.Frame(parent, style="Inner.TFrame")
         self.cv = app._themed(tk.Canvas(fr, highlightthickness=0, width=10, height=S(120), takefocus=1), background="card")
@@ -11955,9 +12033,11 @@ class TrackPanel:
         cv.bind("<Button-1>", self._press)
         cv.bind("<Double-Button-1>", self._double)
         cv.bind("<Button-3>", self._menu)
-        cv.bind("<Delete>", lambda e: self.delete())
+        cv.bind("<Delete>", lambda e: self.app._node_del() or self.delete())
         cv.bind("<F2>", lambda e: self.rename())
         cv.bind("<Control-d>", lambda e: self.copy())
+        cv.bind("<Motion>", self._move)
+        cv.bind("<Leave>", lambda e: self._move(None))
         cv.bind("<Up>", lambda e: self._step(-1))
         cv.bind("<Down>", lambda e: self._step(1))
         cv.bind("<MouseWheel>", lambda e: self._wheel(-1 if e.delta > 0 else 1))
@@ -11989,10 +12069,10 @@ class TrackPanel:
         """Tekst rechts in de regel: de hoogte in de tekening → de hoogte nu (v0.049), of in welke stand iets verborgen is."""
         app, lay = self.app, self.app.layout()
         if what[0] == "P" and what[1] in app.loose_lost:
-            return "niet in tekening"
+            return "Niet in tekening"
         if kind == "mov":
             return "%s → %s" % (fmt(loose_split(what[1])[2][5], 2), fmt(lay.moves[what[1]], 2, "m")) if what[1] in lay.moves else ""
-        return "" if not lay.stands else "alle standen" if what in lay.base else "deze stand"
+        return "" if not lay.stands else "Alle standen" if what in lay.base else "Deze stand"
 
     def refresh(self):
         """Opnieuw tekenen, hooguit één keer per ronde."""
@@ -12021,7 +12101,7 @@ class TrackPanel:
             cv.create_text(S(4), y + S(self.HEAD) / 2.0, text=title, anchor="w", fill=COL_MUTED, font=(FONT_FAMILY, 9, "bold"),
                            tags="kop")
             if title == "Volgen" and items and cams:
-                cv.create_text(w - S(6), y + S(self.HEAD) / 2.0, text="camera", anchor="e", fill=COL_MUTED, font=fs, tags="kop")
+                cv.create_text(w - S(6), y + S(self.HEAD) / 2.0, text="Camera", anchor="e", fill=COL_MUTED, font=fs, tags="kop")
             y += S(self.HEAD)
             if not items:
                 t = cv.create_text(S(8), y, anchor="nw", width=w - S(16), fill=COL_MUTED, font=fs, tags="leeg",
@@ -12047,19 +12127,22 @@ class TrackPanel:
                         boxes.append((x0 - S(2), right + S(2), i))
                         right = x0 - S(4)
                     if cams and not any(chips):
-                        t = cv.create_text(right - S(2), mid, text="geen camera", anchor="e", fill=THEME["miss"], font=fs, tags="geen")
+                        t = cv.create_text(right - S(2), mid, text="Geen camera", anchor="e", fill=THEME["miss"], font=fs, tags="geen")
                         right = cv.bbox(t)[0]
                 if kind in ("mov", "hid"):                       # rechts: met één klik terug (v0.047)
-                    t = cv.create_text(right, mid, text="Terug" if kind == "mov" else "Toon", anchor="e", fill=COL_ACCENT, font=fs, tags="terug")
-                    back = cv.bbox(t)[0] - S(4)
-                    right = back - S(6)
+                    wide = max(meas.measure(v) for v in self.BACK.values()) + S(20)
+                    back = right - wide
+                    cv.create_rectangle(back, mid - S(12), right, mid + S(12), outline="", tags=("terug", "knop%d" % len(self.rows)),
+                                        fill=THEME["soft_h" if self._hot == (kind, what) else "soft"])
+                    cv.create_text((back + right) / 2.0, mid, text=self.BACK[kind], fill=COL_TEXT, font=f, tags="terugtekst")
+                    right = back - S(8)
                     side = self.side(kind, what)
                     if " → " in side:                            # waar hij nu staat is wit, de tekening grijs
                         side, now = side.split(" → ")
-                        t = cv.create_text(right, mid, text=now, anchor="e", fill=COL_TEXT, font=fs, tags="waar")
+                        t = cv.create_text(right, mid, text=now, anchor="e", fill=COL_TEXT, font=f, tags="waar")
                         right, side = cv.bbox(t)[0] - S(4), side + " →"
                     if side:
-                        t = cv.create_text(right, mid, text=side, anchor="e", fill=THEME["miss"] if side == "niet in tekening" else COL_MUTED, font=fs, tags="waar")
+                        t = cv.create_text(right, mid, text=side, anchor="e", fill=THEME["miss"] if side == "Niet in tekening" else COL_MUTED, font=f, tags="waar")
                         right = cv.bbox(t)[0]
                 else:
                     back = None
@@ -12067,8 +12150,10 @@ class TrackPanel:
                 text = name
                 if kind in ("mov", "hid") and meas.measure(name) > room and re.match(r"(Deel|Stuk) \d+ \(", name):
                     text = name.split(" (")[0]               # de maat staat bij Eigenschappen en bij de muis
-                while meas.measure(text) > room and len(text) > 3:
-                    text = text[:-2].rstrip("…") + "…"
+                keep, whole = len(text), text
+                while meas.measure(text) > room and keep > 4:
+                    keep -= 1
+                    text = mid_cut(whole, keep)
                 item = cv.create_text(S(26), mid, text=text, anchor="w", fill=COL_MUTED if kind == "hid" else COL_TEXT, font=f, tags="naam")
                 if text != name:
                     app.cut_item(cv, item, name)
@@ -12147,6 +12232,22 @@ class TrackPanel:
             self.cv.yview_scroll(d, "units")
         return "break"
 
+    def _on_back(self, r, ev):
+        """Staat de muis op het knopje van deze regel?"""
+        return r is not None and r["back"] is not None and r["back"] <= ev.x <= self.cv.winfo_width() - self.app.S(6)
+
+    def _move(self, ev):
+        """Het knopje onder de muis licht op, en de muis wordt een handje."""
+        r = self.row_at(ev) if ev is not None else None
+        hot = (r["kind"], r["what"]) if self._on_back(r, ev) else None
+        if hot == self._hot:
+            return
+        self._hot = hot
+        for k, q in enumerate(self.rows):
+            if q["back"] is not None:
+                self.cv.itemconfigure("knop%d" % k, fill=THEME["soft_h" if hot == (q["kind"], q["what"]) else "soft"])
+        self.cv.configure(cursor="hand2" if hot is not None else "")
+
     def _press(self, ev):
         self.cv.focus_set()
         r = self.row_at(ev)
@@ -12158,12 +12259,13 @@ class TrackPanel:
                 self.app.toggle_area(i, r["name"])
                 return
         self.select((r["kind"], r["what"]))
-        if r["back"] is not None and ev.x >= r["back"]:
+        if self._on_back(r, ev):
             self.delete()
+            self._move(None)
 
     def _double(self, ev):
         r = self.row_at(ev)
-        if r is None or r["back"] is not None and ev.x >= r["back"] or any(x0 <= ev.x <= x1 for x0, x1, _i in r["chips"]):
+        if r is None or self._on_back(r, ev) or any(x0 <= ev.x <= x1 for x0, x1, _i in r["chips"]):
             return self._press(ev) if r is not None else None
         self.select((r["kind"], r["what"]))
         self.rename()
@@ -12674,7 +12776,75 @@ class AreaSet(TrackShapes):
         self.height.note.grid(row=8, column=0, columnspan=6, sticky="w")
         self.info = AreaInfo(self.app, fr)
         self.info.grid(row=9, column=0, columnspan=6, sticky="ew", pady=(8, 0))
-        return 10
+        self.btn_nodes = ttk.Button(fr, text="Hoekpunten aanpassen", style="Soft.TButton", command=self.app.nodes.start)
+        self.btn_nodes.grid(row=10, column=0, columnspan=6, sticky="ew", pady=(10, 0))
+        return 11
+
+    def build_props(self, parent):
+        fr = TrackShapes.build_props(self, parent)
+        self._plain = [w for w in fr.grid_slaves() if int(w.grid_info()["row"]) not in (6, 7, 8, 9)]      # weg tijdens hoekpunten; de hoogte blijft
+        nodes, box = self.app.nodes, ttk.Frame(fr, style="Inner.TFrame")
+        self.node_box, self.node_shown = box, None
+        self.lbl_node = ttk.Label(box, text="", style="Card.TLabel")
+        self.lbl_node.grid(row=0, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.var_nx, self.var_ny, self.node_entries = tk.StringVar(), tk.StringVar(), []
+        for c, (lab, var) in enumerate((("X (m)", self.var_nx), ("Y (m)", self.var_ny))):
+            ttk.Label(box, text=lab, style="Muted.TLabel").grid(row=1, column=c, sticky="w", pady=(6, 0))
+            e = ttk.Entry(box, textvariable=var, width=8)
+            e.grid(row=2, column=c, sticky="ew", padx=(0, 6 if c == 0 else 0))
+            e.bind("<Return>", lambda ev: nodes.apply())
+            e.bind("<FocusOut>", lambda ev: nodes.apply())
+            self.app._bind_nudge(e, lambda d, big, v=var: self._node_nudge(v, d, big))
+            self.node_entries.append(e)
+            box.columnconfigure(c, weight=1)
+        self.btn_node_del = ttk.Button(box, text="Punt weghalen", style="Soft.TButton", command=nodes.remove)
+        self.btn_node_del.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.btn_node_ok = ttk.Button(box, text="Klaar", style="Accent.TButton", command=nodes.stop)
+        self.btn_node_ok.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        box.lower()                                            # eerst in de tabvolgorde: hij staat ook bovenaan
+        return fr
+
+    def _node_nudge(self, var, d, big):
+        try:
+            var.set(fmt(parse_num(var.get()) + d * 0.1 * (10 if big else 1), 2))
+        except ValueError:
+            return
+        self.app.nodes.apply()
+
+    def show_nodes(self):
+        """Rechts: de velden van het gebied, of die van het gekozen hoekpunt."""
+        nodes = self.app.nodes
+        on = nodes.zone is not None
+        if on != bool(self.node_box.winfo_manager()):
+            for w in self._plain:
+                w.grid_remove() if on else w.grid()
+            if on:
+                self.node_box.grid(row=0, column=0, rowspan=6, columnspan=6, sticky="ew")
+            else:
+                self.node_box.grid_forget()
+        if self.app._left_tab() == self.KEY:
+            self.app.lbl_props.configure(text="Hoekpunten van %s" % mid_cut(nodes.zone.name, 30) if on else self.PROPS_TITLE)
+        k = nodes.sel if on else None
+        self.node_shown = None if k is None else tuple(fmt(v, 2) for v in nodes.points()[k])
+        self.var_nx.set(self.node_shown[0] if k is not None else "")
+        self.var_ny.set(self.node_shown[1] if k is not None else "")
+        for w in self.node_entries + [self.btn_node_del]:
+            w.state(["!disabled"] if k is not None else ["disabled"])
+        if on:
+            self.lbl_node.configure(text="%d hoekpunten. Klik er een aan." % nodes.count() if k is None else "Hoekpunt %d van %d" % (k + 1, nodes.count()))
+
+    def apply(self, reload=True):
+        self.app.nodes.apply()
+        TrackShapes.apply(self, reload)
+
+    def load(self):
+        TrackShapes.load(self)
+        self.app.nodes.sync()
+        self.show_nodes()
+
+    def start_place(self):
+        self.app.nodes.stop()
+        TrackShapes.start_place(self)
 
     def _height_info(self):
         o = self.current()
@@ -12745,6 +12915,297 @@ class AreaSet(TrackShapes):
                        width=3 if (sel or tcol) else 2, dash=() if (sel or tcol) else (8, 4), tags="zone")
         if sel or app.on_track_page() or self.name_fits(zn, 11, True):
             app.area_label((min(pts[::2]), min(pts[1::2]), max(pts[::2]), max(pts[1::2])), zn.name, sel, ("zone",))
+
+
+class NodeEdit:
+    """Hoekpunten van het gekozen getekende gebied verslepen (v0.051). Aan met een dubbelklik of de knop Hoekpunten aanpassen; uit met Esc,
+    Klaar, nog een dubbelklik of een klik ernaast.
+    Interface: zone (het gebied, of None als het uit staat), start(), stop(), press(ev) -> True = afgehandeld, drag(ev), release(), cancel(),
+    sel, count(), put(x, y), remove(), apply(), sync(), draw()."""
+    HINT = "Sleep een hoekpunt. Klein rondje = punt erbij, Delete = punt weghalen, Shift = niet vastklikken.  (Esc = klaar)"
+    GRAB, GAP, MID = 9, 14, 40         # px: pakken; zo ver uit elkaar tonen; klein rondje pas op een lijn die zo lang is
+
+    def __init__(self, app):
+        self.app = app
+        self.on, self.idx, self.sel = False, None, None
+        self._obj, self._name, self._n = None, "", 0      # het gebied zelf; na Ctrl+Z is dat een ander object met dezelfde naam
+        self.live = None               # de punten tijdens het slepen
+        self.fault = ""                # waarom ze zo niet kunnen
+        self.snapped = None            # hier klikte het punt vast
+        self._grab = self._was = None
+
+    def _own(self):
+        """Het gebied waar het om gaat, ook als er net iets anders gekozen is; None als het er niet meer is."""
+        o = self.app.areas.items[self.idx] if self.on and self.idx < len(self.app.areas.items) else None
+        return o if o is not None and (o is self._obj or o.name == self._name) else None
+
+    @property
+    def zone(self):
+        return self._own() if self.on and self.app.areas.sel == self.idx and self.app._left_tab() == "zone" else None
+
+    def start(self):
+        app = self.app
+        if app.stage is None or app.areas.current() is None or app._loading:
+            return
+        if app.mode is not None:
+            app.set_mode(None)
+        if app.view_mode() != "top":
+            app.var_view.set(VIEW_LABEL["top"])
+            app.on_view_change()
+        app.areas.apply()
+        self.on, self.idx, self.sel, self.live = True, app.areas.sel, None, None
+        self._obj = app.areas.current()
+        self._name, self._n = self._obj.name, len(self._obj.corners())
+        if app.scene is not None and not app.scene.pick_ready:           # om op de tekening vast te klikken
+            scene = app.scene
+            run_in_background(app.root, lambda report: scene.prepare_pick(), lambda res, e: None)
+        self.refresh()
+        app.canvas.focus_set()
+        app.status(self.HINT)
+
+    def stop(self):
+        if not self.on:
+            return
+        self.cancel()
+        self.apply()
+        self._off()
+
+    def _off(self):
+        self.on, self.sel, self.live, self._obj = False, None, None, None
+        self.app.canvas.configure(cursor="arrow")
+        if self.app._status_full == self.HINT:                 # een melding over wat er getypt was blijft staan
+            self.app.status("")
+        self.refresh()
+
+    def sync(self):
+        """Is er iets anders gekozen, dan is het klaar. Wat er nog getypt stond hoort bij dit gebied."""
+        if not self.on:
+            return
+        o = self.zone
+        if o is None:
+            if self.live is None:
+                self.apply(leaving=True)
+            self._off()
+            return
+        self._obj, self._name = o, o.name
+        if self.live is None and self._grab is None and self._n != len(o.corners()):       # Ctrl+Z: dit nummer is nu een ander punt
+            self._n, self.sel = len(o.corners()), None
+
+    def refresh(self):
+        self.app.areas.show_nodes()
+        self.app.areas.draw()
+
+    # ---- de punten
+    def points(self):
+        return list(self.live) if self.live is not None else self._own().corners()
+
+    def count(self):
+        return len(self.points()) if self.zone is not None else 0
+
+    def shown(self):
+        """Welke punten in beeld komen: liggen ze op het scherm te dicht op elkaar, dan een deel. Het gekozen punt altijd."""
+        out, last = [], None
+        px = [self.app.w2s(x, y) for x, y in self.points()]
+        for k, p in enumerate(px):
+            near = last is not None and math.hypot(p[0] - last[0], p[1] - last[1]) < self.GAP or k and out and math.hypot(p[0] - px[0][0], p[1] - px[0][1]) < self.GAP
+            if not near or k == self.sel:
+                out.append(k)
+                last = p
+        return out
+
+    def mids(self):
+        """[(k, (x, y))]: het midden van lijn k, als die lang genoeg is om er een klein rondje op te zetten."""
+        pts, seen = self.points(), set(self.shown())
+        out = []
+        for k, a in enumerate(pts):
+            b = pts[(k + 1) % len(pts)]
+            if k in seen and (k + 1) % len(pts) in seen and math.hypot(b[0] - a[0], b[1] - a[1]) * self.app.view_s >= self.MID:
+                out.append((k, ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)))
+        return out
+
+    def hit(self, px, py):
+        """("punt", k), ("midden", k) of None onder de muis."""
+        if self.zone is None:
+            return None
+        pts = self.points()
+        found = [(0, "punt", k, pts[k]) for k in self.shown()] + [(1, "midden", k, p) for k, p in self.mids()]
+        found = [(math.hypot(px - q[0], py - q[1]) + 2 * late, kind, k) for late, kind, k, q in ((l, kd, k, self.app.w2s(*p)) for l, kd, k, p in found)
+                 if math.hypot(px - q[0], py - q[1]) <= self.GRAB]
+        return min(found)[1:] if found else None
+
+    def choose(self, k):
+        self.apply()
+        self.sel = k
+        self.refresh()
+
+    # ---- slepen
+    def press(self, ev):
+        got = self.hit(ev.x, ev.y)
+        if got is None:
+            self.apply()
+            return False
+        kind, k = got
+        self.choose(k if kind == "punt" else None)
+        self.app._hist_check(force=True)                       # wat er getypt was is een eigen stap
+        o = self.zone
+        self._grab, self._was = (ev.x, ev.y, kind, k), (o.x, o.y, o.w, o.d, o.poly)
+        self.app.drag = ("node", None, ev.x, ev.y)
+        self.app.canvas.configure(cursor="fleur")
+        return True
+
+    def target(self, ev):
+        """Waar het punt komt: op een hoek of lijn uit de tekening als die vlakbij is; Shift = precies onder de muis."""
+        app = self.app
+        x, y = app.s2w(ev.x, ev.y)
+        self.snapped = None
+        if not ev.state & 0x0001 and app.scene is not None and app.scene.pick_ready:
+            skip, tol = app._pick_skip(), SNAP_PX / max(app.view_s, 1e-9)
+            self.snapped = app.scene.snap(x, y, tol, skip) or app.scene.snap_line(x, y, tol * 0.6, skip)
+        return self.snapped or (round(x, 2), round(y, 2))
+
+    def drag(self, ev):
+        o = self.zone
+        if o is None or self._grab is None:
+            return
+        x0, y0, kind, k = self._grab
+        if self.live is None:
+            if math.hypot(ev.x - x0, ev.y - y0) < DRAG_START:
+                return                                         # alleen aangeklikt
+            pts = o.corners()
+            if kind == "midden":
+                k += 1
+                pts.insert(k, pts[k - 1])
+            self.live, self.sel = pts, k
+        k = self.sel
+        self.live[k] = self.target(ev)
+        self.fault = self._try(self.live, (k - 1, k))
+        if self.fault:
+            self.app.areas.show_nodes()
+            self.app.areas.draw()                              # rood; het gebied zelf blijft nog zoals het was
+        else:
+            self.app.areas.moved()
+
+    def _try(self, pts, edges):
+        """Punten in het gebied zetten; past het niet, dan verandert er niets -> waarom niet, of ""."""
+        o = self._own()
+        why = poly_fault(pts, edges)
+        if why:
+            return why
+        was = (o.x, o.y, o.w, o.d, o.poly)
+        set_corners(o, pts)
+        if not shape_fits(self.app.stage, o):
+            o.x, o.y, o.w, o.d, o.poly = was
+            return "Dat past niet bij deze tekening."
+        return ""
+
+    def release(self):
+        """Losgelaten. Kan het zo niet, dan springt het punt terug."""
+        why, moved = self.fault, self.live is not None
+        if why:
+            self.cancel()
+            self.app.status(why + " Het punt staat weer waar het stond.")
+        self.live, self.fault, self.snapped, self._grab = None, "", None, None
+        self._n = self.count()
+        self.app.canvas.configure(cursor="arrow")
+        self.app.areas.load()
+        self.app.areas.draw()
+        if moved:
+            self.app.areas.released()
+
+    def cancel(self):
+        """Slepen afbreken: alles staat weer zoals het was."""
+        if self.live is not None and self.zone is not None:
+            o = self.zone
+            o.x, o.y, o.w, o.d, o.poly = self._was
+            if self._grab is not None and self._grab[2] == "midden":
+                self.sel = None
+            self.app.invalidate(*self.app.areas.TAGS)
+        self.live, self.fault, self.snapped, self._grab = None, "", None, None
+
+    # ---- typen en weghalen
+    def _change(self, pts, edges, sel):
+        why = self._try(pts, edges)
+        if why:
+            self.app.status(why)
+        else:
+            self.sel, self._n = sel, len(pts)
+            self.app.areas.load()
+            self.app.areas.refresh()
+            self.app.areas.invalidate()
+        self.refresh()
+        self.app._hist_soon(force=True)
+        return not why
+
+    def put(self, x, y):
+        """Het gekozen punt op deze plek."""
+        k, pts = self.sel, self.points()
+        pts[k] = (x, y)
+        return self._change(pts, (k - 1, k), k)
+
+    def remove(self):
+        """Het gekozen punt weg; er blijven er minstens 3."""
+        if self.zone is None or self._grab is not None:        # niet terwijl je er een vasthoudt
+            return
+        if self.sel is None:
+            self.app.status("Klik eerst een hoekpunt aan.")
+            return
+        pts = self.points()
+        if len(pts) <= 3:
+            self.app.status("Een gebied heeft minstens 3 hoekpunten.")
+            return
+        k = self.sel
+        del pts[k]
+        self._change(pts, (k - 1,), None)
+
+    def apply(self, leaving=False):
+        """Getypte X of Y van het gekozen punt overnemen. leaving = er is al iets anders gekozen: alleen het gebied zelf bijwerken."""
+        a = self.app.areas
+        if (self._own() if leaving else self.zone) is None or self.sel is None or self.live is not None or a.node_shown is None:
+            return
+        text = (a.var_nx.get().strip(), a.var_ny.get().strip())
+        if text == a.node_shown:
+            return
+        old = self.points()[self.sel]
+        try:                                                   # alleen wat getypt is verandert, de ander blijft precies
+            new = [old[i] if text[i] == a.node_shown[i] else parse_num(text[i]) for i in (0, 1)]
+        except ValueError:
+            self.app.status("Vul bij X en Y een getal in.")
+            if not leaving:
+                a.show_nodes()
+            return
+        a.node_shown = text
+        if leaving:
+            pts, k = self.points(), self.sel
+            pts[k] = tuple(new)
+            why = self._try(pts, (k - 1, k))
+            if why:
+                self.app.status(why)
+            else:
+                a.invalidate()
+                self.app._hist_soon(force=True)
+            return
+        self.put(*new)
+
+    # ---- tekenen
+    def draw(self):
+        cv, w2s = self.app.canvas, self.app.w2s
+        pts, tags = self.points(), ("zone", "handle", "node")
+        if self.fault:
+            cv.create_line(*[c for p in pts + pts[:1] for c in w2s(*p)], fill=THEME["warn"], width=3, tags=tags)
+        for _k, p in self.mids():
+            x, y = w2s(*p)
+            cv.create_oval(x - 4, y - 4, x + 4, y + 4, fill=THEME["plan_bg"], outline=COL_MUTED, width=1.5, tags=tags + ("midden",))
+        for k in self.shown():
+            x, y = w2s(*pts[k])
+            if k == self.sel:
+                if self.snapped is not None:
+                    cv.create_rectangle(x - 12, y - 12, x + 12, y + 12, outline=ACCENT_SNAP, width=2, tags=tags)
+                cv.create_oval(x - 7, y - 7, x + 7, y + 7, fill=THEME["warn"] if self.fault else COL_ACCENT, outline="#FFFFFF", width=2, tags=tags + ("punt",))
+            else:
+                cv.create_oval(x - 6, y - 6, x + 6, y + 6, fill=COL_TEXT, outline=THEME["plan_bg"], width=1.5, tags=tags + ("punt",))
+
+
+ACCENT_SNAP = "#EFB434"        # geel vierkant: het punt klikt vast op de tekening
 
 
 class PersonSet(ShapeSet):
@@ -12831,7 +13292,7 @@ class PersonSet(ShapeSet):
         info = app.person_info(o, app.sel)
         cam = app.cameras[app.sel].name if info is not None else ""
         return {"name": o.name, "num": (str(i + 1), PERSON_OUT if info is None else PERSON_HIDDEN if info["state"] == "verborgen" else info["color"]),
-                "sub": fmt(o.h, 2, "m"), "right": "" if info is None else person_label(info, short=True),
+                "sub": fmt(o.h, 2, "m"), "right": "" if info is None else cap(person_label(info, short=True)),
                 "tip_right": "" if info is None else "%s: %s" % (cam, person_label(info))}
 
     def dup(self):
@@ -13090,6 +13551,8 @@ def hist_label(before, after, own=lambda t: loose_name(t[1]) if t[0] == "P" else
             what = "naam"
         elif diff == {"mon"}:
             what = "schermvolgorde"
+        elif "pts" in diff and key == "zones":
+            return "%s '%s' hoekpunten" % (word, name), None, (sec, k)        # elk punt is een eigen stap
         elif diff == {"areas"}:
             what = "tracking area"
         elif diff <= {"w", "d", "h", "x", "y", "cx", "cy"}:
@@ -13377,7 +13840,7 @@ Losse stukken worden vanzelf losse gebieden. Stukken met een kier kleiner dan {k
 Alleen wat de camera moet volgen, telt mee in de cijfers. Hangt camera 2 er alleen voor de catwalk, dan hoort het hoofdpodium zijn score niet omlaag te halen. De rest zie je nog wel, maar vaag.
 """),
     HelpTopic("tekenen", 1, "Zelf een gebied tekenen", "Hoe teken ik een eigen gebied?",
-              "gebied tekenen rechthoek vrije vorm eigen vlak maken toevoegen ronde vorm tribune looproute", "tekenen",
+              "gebied tekenen rechthoek vrije vorm eigen vlak maken toevoegen ronde vorm tribune looproute hoekpunt hoekpunten hoek punt verslepen aanpassen", "tekenen",
               ("ta", "hoogte", "podium"), None, """
 Handig als je maar een deel van het podium wilt volgen, of als het podium niet in de tekening zit.
 
@@ -13386,6 +13849,15 @@ Handig als je maar een deel van het podium wilt volgen, of als het podium niet i
 3. Geef het een naam en vul zo nodig de maten in.
 
 Verslepen kan op de tekening. Met de blokjes op de rand verander je de maat en met het rondje draai je hem. Houd **Shift** vast om per 1° te draaien.
+
+# Eén hoek verslepen
+1. Dubbelklik op het gebied, of klik rechts op **Hoekpunten aanpassen**.
+2. Sleep een rondje naar de goede plek. Vlak bij een hoek of lijn uit de tekening klikt het vast. Houd **Shift** vast als je dat niet wilt.
+3. Klaar? Druk op **Esc** of klik op **Klaar**.
+
+Een punt erbij: sleep een klein rondje midden op een lijn. Een punt weg: klik het aan en druk op **Delete**. Weet je de maten, klik het punt dan aan en typ rechts X en Y.
+
+Zie je niet alle punten? Zoom dan in. Een podium uit de tekening heeft geen hoekpunten: dat volgt je tekening.
 
 # Onder een tribune
 Kies bij Vloer **Onder tribune** als de looproute onder een tribune of balkon ligt. Daar moet minstens {vrij} m vrije hoogte zijn.
@@ -15433,7 +15905,7 @@ class HangWindow:
             for r, s in enumerate(self.spots):
                 ttk.Label(self.list, text=s.name, style="Card.TLabel").grid(row=r, column=0, sticky="w", pady=S(2))
                 ttk.Label(self.list, text=self.size_text(s), style="Muted.TLabel").grid(row=r, column=1, sticky="w", padx=(S(12), 0))
-                ttk.Label(self.list, text="hoogte (m)", style="Muted.TLabel").grid(row=r, column=2, sticky="e", padx=(S(12), S(6)))
+                ttk.Label(self.list, text="Hoogte (m)", style="Muted.TLabel").grid(row=r, column=2, sticky="e", padx=(S(12), S(6)))
                 var = tk.StringVar(value=self.height_text(s))
                 e = ttk.Entry(self.list, textvariable=var, width=14)
                 e._var = var
@@ -15593,7 +16065,7 @@ class HangWindow:
         if k is None:
             return "Nu", self.start.lens, self.start.z
         p = self.found[k]
-        return "%d   %s" % (k + 1, p.spot.name if p.spot is not None else "zelfde plek"), p.lens, p.z
+        return "%d   %s" % (k + 1, p.spot.name if p.spot is not None else "Zelfde plek"), p.lens, p.z
 
     def draw(self):
         """Tabel met de voorstellen en de camera zoals hij nu hangt."""
@@ -16320,7 +16792,7 @@ class SetupPanel:
         rows = []
         for s in app.setups:
             ls = [c.lens.replace(" mm", "") for c in s.cameras]
-            rows.append({"name": s.name, "sub": " + ".join(ls) + " mm" if ls else "nog geen camera's", "right": "%d camera%s" % (len(ls), "" if len(ls) == 1 else "'s")})
+            rows.append({"name": s.name, "sub": " + ".join(ls) + " mm" if ls else "Nog geen camera's", "right": "%d camera%s" % (len(ls), "" if len(ls) == 1 else "'s")})
         # meer dan drie: scrollen, de cameralijst houdt zijn plek; laag venster: twee of één
         n = min(len(rows), 3 if app.root.winfo_height() > app.S(860) else 2 if app.root.winfo_height() > app.S(640) else 1)
         high = n * app.S(lst.ROW) + app.S(3)
@@ -17214,7 +17686,7 @@ class LiveWindow(SetupStats):
                 d = math.dist((c.x, c.y, c.z), (it["res"]["x"], it["res"]["y"], it["res"]["z"]))
                 cv.create_text(mid, y + S(22), text=fmt(d, 1, "m") + " verschil", fill=COL_TEXT, font=font, tags="verschil")
                 if it["res"]["lens"] != c.lens:
-                    cv.create_text(mid, y + S(46), text="andere lens", fill=THEME["miss"], font=font, tags="lens")
+                    cv.create_text(mid, y + S(46), text="Andere lens", fill=THEME["miss"], font=font, tags="lens")
                 self.draw_live(it, x1, y)
             else:
                 cv.create_rectangle(x1, y, w - 2, y + h - S(8), outline=COL_MUTED, dash=(4, 3), fill="")
@@ -17274,7 +17746,7 @@ class LiveWindow(SetupStats):
                     b = it["btn_turn"] = ttk.Button(cv, text="Omdraaien", style="Compact.TButton", width=0, command=lambda: self.turn(it))
                     cv.create_window(x + w - S(4), y + h - S(4), window=b, anchor="se", tags=(tag, "draai"))
             elif it.get("warn"):
-                line, col = "nulpunt past niet bij de tekening", THEME["miss"]
+                line, col = "Nulpunt past niet bij de tekening", THEME["miss"]
             cv.create_text(x + S(10), y + S(52), text=line, anchor="w", fill=col, font=font, tags=(tag, "regel"))
         self.cards.append((x, y, x + w, y + h, it, tag))
 
@@ -17459,14 +17931,14 @@ class LiveWindow(SetupStats):
                 turn = [(c.pan - p.pan + 180.0) % 360.0 - 180.0, c.tilt - p.tilt, c.roll - p.roll]
                 rows += [("X / Y / Z (m)", tri(p, pos), tri(c, pos), fmt(d, 2, "m")),
                          ("Pan / tilt / roll (°)", tri(p, ang), tri(c, ang), " / ".join(("+" if v >= 0.05 else "") + fmt(v, 1) for v in turn)),
-                         ("Lens", p.lens, c.lens, "zelfde" if p.lens == c.lens else "anders")]
+                         ("Lens", p.lens, c.lens, "Zelfde" if p.lens == c.lens else "Anders")]
             bad = {n for n, _a, _b in self.worse(i, k)}
             a, b = data[1], data[0]
             for n in (b[i] if b is not None and i < len(b) else {}):
                 was = None if a is None or k is None or k >= len(a) else a[k].get(n)
                 now = b[i][n]
                 rows.append(("%s, bruikbaar" % n, "–" if was is None else fmt(was, 0, "%"), fmt(now, 0, "%"),
-                             "" if was is None else "gelijk" if round(now) == round(was) else "%+d punt" % (round(now) - round(was))))
+                             "" if was is None else "Gelijk" if round(now) == round(was) else "%+d punt" % (round(now) - round(was))))
             for r, (lab, *vals) in enumerate(rows, start=1):
                 red = lab.endswith(", bruikbaar") and lab[:-11] in bad
                 app.cut_label(ttk.Label(box, style="Muted.TLabel"), lab, 150).grid(row=r, column=0, sticky="w", pady=1)
@@ -17935,6 +18407,7 @@ class App:
         self.blocks = BlockSet(self)     # handmatige blokken (obstakels)
         self._poly_pts = []              # vrije vorm in wording (wereldpunten)
         self.areas = AreaSet(self)       # getekende heatmap-gebieden
+        self.nodes = NodeEdit(self)      # hoekpunten van een gebied verslepen (v0.051)
         self.persons = PersonSet(self)   # meetpoppen (v0.026)
         self._pocc = None                # (obstakel-handtekening, OccIndex) voor de zichtlijn naar personen
         self._pinfo = {}                 # cache: persoon + camera -> person_in_camera
@@ -18370,13 +18843,13 @@ class App:
         cv.bind("<B3-Motion>", self.on_pan_move)
         cv.bind("<Motion>", self.on_motion)
         cv.bind("<Leave>", lambda e: (self._widget_tip_hide(), self._pick_leave()), add="+")
-        cv.bind("<Double-Button-1>", lambda e: self._finish_poly())
+        cv.bind("<Double-Button-1>", self.on_double)
         cv.bind("<MouseWheel>", self.on_wheel)
         cv.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.15))
         cv.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.15))
         root.bind("<Escape>", lambda e: self._escape())
         root.bind("<Return>", lambda e: self._finish_poly() if self.mode == "draw_poly" else None, add="+")
-        cv.bind("<Delete>", lambda e: self._track_key(e, self.track.delete))
+        cv.bind("<Delete>", lambda e: self._track_key(e, lambda: self._node_del() or self.track.delete()))
         cv.bind("<Control-d>", lambda e: self._track_key(e, self.track.copy))
         # sneltoetsen
         def with_shift(key, plain, shift):
@@ -19366,7 +19839,7 @@ class App:
         top = ttk.Frame(inner, style="Inner.TFrame")
         top.grid(row=1, column=0, columnspan=6, sticky="ew", pady=(4, 8))
         ttk.Button(top, text="Showbestand kiezen…", style="Soft.TButton", command=lambda: pick()).pack(side="left")
-        ttk.Label(top, text="of typ de waarden over uit Camera > Calculated Camera Position (en Mirror / Flip bij Controls).",
+        ttk.Label(top, text="Of typ de waarden over uit Camera > Calculated Camera Position (en Mirror / Flip bij Controls).",
                   style="Muted.TLabel", wraplength=self.S(270), justify="left").pack(side="left", padx=(10, 0))
         win._show = None                          # gelezen showbestand (fmd_read)
         win._note = win._info = ""
@@ -19612,7 +20085,7 @@ class App:
             for it in items:
                 if org is not None:
                     w = fm_pose_to_world(it["res"], org)
-                    it["line"].configure(text="lens %s  •  X %s  Y %s  Z %s m  •  pan %s  tilt %s  roll %s  •  gekalibreerd %s, "
+                    it["line"].configure(text="Lens %s  •  X %s  Y %s  Z %s m  •  pan %s  tilt %s  roll %s  •  gekalibreerd %s, "
                                               "klopt binnen %s px" % (
                                                   w["lens"], fmt(w["x"], 2), fmt(w["y"], 2), fmt(w["z"], 2),
                                                   fmt(w["pan"], 1, "°"), fmt(w["tilt"], 1, "°"), fmt(w["roll"], 1, "°"),
@@ -19822,7 +20295,7 @@ class App:
         return [] if cam.no_area() else names if not cam.areas else [n for n in names if n in cam.areas]
 
     def ta_text(self, cam):
-        return "nog geen, kies er een" if cam.no_area() else tx("ta_all") if not cam.areas else ", ".join(cam.areas)
+        return "Nog geen, kies er een" if cam.no_area() else tx("ta_all") if not cam.areas else ", ".join(cam.areas)
 
     def _show_ta(self):
         """Regel 'Tracking area' bij de camera, de rondjes in de lijst en de legenda bijwerken."""
@@ -20296,7 +20769,7 @@ class App:
         state = ["!disabled"] if on else ["disabled"]
         for b in (self.btn_pdf, self.btn_save, self.btn_saveas, self.btn_add, self.btn_dup, self.btn_del, self.btn_place, self.btn_fm, self.btn_show,
                   self.btn_aim, self.blocks.btn_place, self.btn_draw, self.btn_eye,
-                  self.btn_calc, self.btn_pick, self.areas.btn_place,
+                  self.btn_calc, self.btn_pick, self.areas.btn_place, self.areas.btn_nodes,
                   self.persons.btn_add, self.persons.btn_dup, self.persons.btn_del, self.persons.btn_place):
             b.state(state)
 
@@ -20341,6 +20814,7 @@ class App:
         self.obst_blocks = []
         self.floor_layers = []
         self.floor_blocks = []
+        self.nodes.stop()
         self.zones = []
         self.zsel = None
         self.persons.items = []
@@ -20619,11 +21093,11 @@ class App:
         self._on_left_tab()
         self.select(self.sel if (same_dxf and self.sel is not None and self.sel < len(self.cameras))
                     else (0 if self.cameras else None))
-        self.canvas.delete("all")
-        self._plan_ready = False
+        self._plan_ready = False                 # (_draw_plan_lines maakt leeg en tekent meteen: zo blijft het oude beeld staan, v0.051)
         if same_dxf:
             self.invalidate("plan", "analysis")
         else:
+            self.canvas.delete("all")
             self.fit_view()
             self.invalidate("analysis")
         if self._hist_reset_next:            # v0.031: project/DXF geopend -> nieuwe geschiedenis, niets gewijzigd
@@ -21053,6 +21527,7 @@ class App:
         self.obst_blocks = proj["obst_blocks"]
         self.floor_layers = proj["floor_layers"]
         self.floor_blocks = proj["floor_blocks"]
+        self.nodes.stop()
         self.zones = proj["zones"]
         self.floor_max = proj["floor_max"]
         self.floor_auto = proj["auto"]
@@ -21168,7 +21643,7 @@ class App:
             elif not c.no_area() and many:
                 r["sub"] += "  ·  alle gebieden"
             if c.no_area() and not self._blind:
-                r.update(right="geen gebied", bad=True)
+                r.update(right="Geen gebied", bad=True)
             elif st is not None and len(an.grid):                      # niets gekozen: leeg
                 cov = cover_short(st["split"], st["hall"])
                 r.update(right=cov, bad=not cov.endswith(QUALITY_STYLE[0][0].lower()),
@@ -21624,7 +22099,7 @@ class App:
 
     def _dragging(self):
         """Wordt er nu iets versleept dat de heatmap verandert (camera, blok, gebied of greep)?"""
-        return self.drag is not None and self.drag[0] in ("cam", "obst", "zone", "handle")
+        return self.drag is not None and self.drag[0] in ("cam", "obst", "zone", "handle", "node")
 
     def set_blind(self, on):
         """Show afronden: eerst jouw oordeel, zonder cijfers of heatmap van het programma (v0.044)."""
@@ -22131,6 +22606,8 @@ class App:
         return None if best is None else best[0]
 
     def set_mode(self, mode):
+        if mode is not None:
+            self.nodes.stop()
         self.canvas.delete("rubber")
         if self.mode == "pick" and mode != "pick":
             self.btn_pick.configure(style="Soft.TButton")
@@ -22212,7 +22689,36 @@ class App:
             if self.stage is not None:
                 self.status("Klaar.")
 
+    def on_double(self, ev):
+        """Dubbelklik op de plattegrond: vrije vorm afmaken, of de hoekpunten van een getekend gebied aan of uit (v0.051)."""
+        if self.mode is not None:
+            self._finish_poly()
+            return
+        if self.nodes.zone is not None:
+            if not self.nodes.press(ev):                       # twee keer snel achter elkaar een punt pakken is gewoon slepen
+                self.nodes.stop()
+            return
+        got = self._selected_shape()
+        if got is not None and got[0] == "zone" and got[2].contains(*self.s2w(ev.x, ev.y)) and self._handle_at(ev.x, ev.y) is None:
+            self.nodes.start()
+
+    def _node_del(self):
+        """Delete tijdens hoekpunten: alleen dat punt, nooit het hele gebied."""
+        if self.nodes.zone is None:
+            return False
+        self.nodes.remove()
+        return True
+
     def _escape(self):
+        if self.drag is not None and self.drag[0] == "node":
+            self.nodes.cancel()
+            self.drag = None
+            self.areas.load()
+            self.areas.draw()
+            return
+        if self.nodes.on and self.mode is None:
+            self.nodes.stop()
+            return
         if self.drag is not None and self.drag[0] == "rubber":
             self.drag = None
         self._poly_pts = []
@@ -22306,6 +22812,8 @@ class App:
             self.load_props()
             self.invalidate("analysis")
             return
+        if self.nodes.zone is not None and self.nodes.press(ev):
+            return
         hd = self._handle_at(ev.x, ev.y)
         if hd is not None:
             kind, idx, sx, sy = hd
@@ -22351,6 +22859,9 @@ class App:
         if self.drag is None:
             return
         kind, idx, lx, ly = self.drag
+        if kind == "node":
+            self.nodes.drag(ev)
+            return
         if kind == "rubber":
             sx0, sy0 = self.w2s(lx, ly)
             self.canvas.delete("rubber")
@@ -22399,8 +22910,12 @@ class App:
         drag = self.drag
         kind = drag[0] if drag is not None else None
         self.drag = None
+        if kind == "node":
+            self.nodes.release()
         if kind not in (None, "pan", "rubber"):
             self._hist_soon(force=True)
+        if kind == "node":
+            return
         if kind == "rubber":
             self._finish_rubber(drag[1], drag[2], drag[3], *self.s2w(ev.x, ev.y))
             return
@@ -22445,6 +22960,8 @@ class App:
         if sel is None:
             return None
         kind, idx, o = sel
+        if o is self.nodes.zone:
+            return None                                        # daar gaat het om de hoekpunten
         _a, (rx, ry) = self._rot_handle_pos(o)
         if math.hypot(px - rx, py - ry) <= HANDLE_PX:
             return kind, idx, None, None
@@ -22472,6 +22989,9 @@ class App:
         return out
 
     def _draw_handles(self, o, tag):
+        if o is self.nodes.zone:
+            self.nodes.draw()
+            return
         cv = self.canvas
         (ax, ay), (rx, ry) = self._rot_handle_pos(o)
         cv.create_line(ax, ay, rx, ry, fill=COL_ACCENT, width=2, tags=(tag, "handle"))
@@ -22526,6 +23046,10 @@ class App:
             self._hang_win._hang.plan_motion(ev)
         if self.mode == "draw_poly" and self._poly_pts:
             self._draw_poly_rubber(ev.x, ev.y)
+        if self.nodes.zone is not None and self.mode is None and self.drag is None:
+            want = "hand2" if self.nodes.hit(ev.x, ev.y) else "arrow"
+            if str(self.canvas.cget("cursor")) != want:
+                self.canvas.configure(cursor=want)
         wx, wy = self.s2w(ev.x, ev.y)
         z = self.stage.height_at(wx, wy)
         txt = "X %s  Y %s m" % (fmt(wx, 2), fmt(wy, 2))
@@ -22767,7 +23291,7 @@ class App:
             gen = ortho_image_steps(self.stage, an, view, w, h, context=self.var_context.get())
         self._aux_gen = (key, view, an, w, h, gen)
         cv.delete("busy")
-        cv.create_text(w - 10, h - 10, text="aanzicht opbouwen…", anchor="se", fill=COL_MUTED,
+        cv.create_text(w - 10, h - 10, text="Aanzicht opbouwen…", anchor="se", fill=COL_MUTED,
                        font=(FONT_FAMILY, 9), tags="busy")
         self._aux_job = self.root.after(1, self._aux_tick)
 
@@ -23026,10 +23550,10 @@ class App:
                 continue
             tx, ty = ox + top[0] * sx, oy + top[1] * sy - 2
             if small:
-                txt = person_label(info, short=True)
+                txt = cap(person_label(info, short=True))
                 font = (FONT_FAMILY, 7, "bold")
             else:
-                txt = "%s\n%s" % (p.name, person_label(info))
+                txt = "%s\n%s" % (p.name, cap(person_label(info)))
                 font = (FONT_FAMILY, 9, "bold")
             self._person_tag(cv, tx, ty, txt, font, sel=p is sel)
 
@@ -23281,7 +23805,7 @@ class App:
                 k, name, got = rows[n]
                 self.cut_label(a, ("● " if k == self.stand else "") + name, 190)
                 a.bind("<Button-1>", lambda e, k=k: self.use_stand(k))
-                text = "gebied is er niet" if got is not None and not any(got[0]) and not cam.no_area() else cover_short(*got) if got is not None else "…" if self.var_auto.get() or self.analysis is None or self.analysis.complete else "na Bereken"
+                text = "Gebied is er niet" if got is not None and not any(got[0]) and not cam.no_area() else cover_short(*got) if got is not None else "…" if self.var_auto.get() or self.analysis is None or self.analysis.complete else "Na Bereken"
                 b.configure(text=text, style="Miss.TLabel" if got is not None and text == miss_text(*got) else "Card.TLabel")
                 a.grid()
                 b.grid()
@@ -23431,7 +23955,7 @@ class App:
         return self.track.focus if k == "track" else k
 
     def _on_left_tab(self):
-        tab = self._left_tab()
+        self.nodes.sync()
         self.apply_props()
         self.blocks.apply()
         self.areas.apply()
@@ -23445,6 +23969,8 @@ class App:
             self.lbl_props.configure(text=ss.PROPS_TITLE)
             if ss.sel is None and ss.items:
                 ss.select(0)
+            if ss is self.areas:
+                ss.show_nodes()
         elif self.on_track_page() and (self.track.sel is not None or self.picked):
             self.part_props.frame.pack(fill="x")
             self.part_props.show()
@@ -23572,7 +24098,7 @@ class App:
             self.lbl_world_solid.pack_forget()
         lay = self.world_layout()
         self.var_fmax.set("" if lay.floor_max is None else fmt(lay.floor_max, 2))
-        self.lbl_fmax.configure(text="" if st is None else "leeg = %s" % fmt(st.auto_floor_max, 1))
+        self.lbl_fmax.configure(text="" if st is None else "Leeg = %s" % fmt(st.auto_floor_max, 1))
         self._fold_title()
         self.world_fill()
         self._show_stands()
@@ -23674,7 +24200,7 @@ class App:
                 lay = lay.with_hidden(t[0], t[1], False)
             lay = lay.with_role(t[0], t[1], role)
         self.status("%s → %s" % (", ".join(self.world_name(t) for t in targets[:3]) + (" …" if len(targets) > 3 else ""),
-                                 ROLE_LABEL[role] if role else "gewone lijnen"))
+                                 ROLE_LABEL[role] if role else "Gewone lijnen"))
         if lay.key() != self.world_layout().key():
             self._pick_new = [t for t in targets if t not in lines] if role == "heat" else []
             self._world_set(lay)
@@ -23939,7 +24465,7 @@ class App:
                     ["Zit niet meer in deze tekening."] if t[1] in self.loose_lost else [])
         inf = self.scene.info(t)
         lay = self.world_layout()
-        role = "Verborgen" if tuple(t) in lay.hidden else {"heat": "Volgen", "obst": "Obstakel", None: "gewone lijnen"}[lay.role(*t)]
+        role = "Verborgen" if tuple(t) in lay.hidden else {"heat": "Volgen", "obst": "Obstakel", None: "Gewone lijnen"}[lay.role(*t)]
         lines = ["%s: %s" % ("Laag" if t[0] == "L" else "Blok", t[1]), "Rol: %s" % role,
                  "Lijnen: %s   •   Vlakken: %s" % ("{:,}".format(inf["lines"]).replace(",", "."),
                                                     "{:,}".format(inf["faces"]).replace(",", "."))]
@@ -24558,7 +25084,7 @@ class App:
         worse = [] if self._blind or not self.stands else self.stands_worse()
         if worse:
             text = "In een andere stand ziet je camera minder goed: %s" % "; ".join(
-                "%s in '%s' (%s, nu %s)" % (c.name, name, v, w) for c, name, v, w, _d in worse)
+                "%s in '%s' (%s, nu %s)" % (c.name, name, v.lower(), w.lower()) for c, name, v, w, _d in worse)
             out.append(("stand", text, {"%s|%s" % (c.id, name): round(d) for c, name, _v, _w, d in worse}, *cam_first(self.cameras.index(worse[0][0]), "waarden")))
         void = [c for c in self.cameras if self.follows(c) and not any(self.stand_stats.split(self.stand, c)[0])] if (
             self.stands and self._analysis_usable() and not self._loading and not self._blind) else []
@@ -24756,7 +25282,7 @@ class App:
         outer, inner = self._card(win)
         outer.pack(fill="both", expand=True, padx=12, pady=12)
         ttk.Label(inner, text="Updates", style="Head.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-        var_latest = tk.StringVar(master=win, value="controleren…")
+        var_latest = tk.StringVar(master=win, value="Controleren…")
         var_state = tk.StringVar(master=win, value="")
         var_cur = tk.StringVar(master=win, value=VERSION)
         win._vars = (var_cur, var_latest, var_state)      # referenties vasthouden
@@ -24784,7 +25310,7 @@ class App:
             btn_check.state(["!disabled"])
             self._latest_version = latest
             if err or not latest:
-                var_latest.set("onbekend")
+                var_latest.set("Onbekend")
                 var_state.set("Kon GitHub niet bereiken.")
                 return
             var_latest.set(latest)
@@ -24800,7 +25326,7 @@ class App:
         def check():
             btn_check.state(["disabled"])
             btn_update.state(["disabled"])
-            var_latest.set("controleren…")
+            var_latest.set("Controleren…")
             var_state.set("")
             self.fetch_latest(done)
 
@@ -25063,6 +25589,7 @@ class App:
     def undo(self):
         self.names_done()
         if self.drag is not None:             # Q11: tijdens slepen eerst het slepen afbreken (terug naar vóór)
+            self.nodes.cancel()
             self.drag = None
             self.canvas.delete("rubber")
             if self.history.cur is not None and self.hist_state() != self.history.cur:
@@ -25633,8 +26160,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
 ZT_ALWAYS = ("opslaan en openen",)
 ZT_LEAVES = ()                 # onderdelen die het project bewust anders achterlaten
 ZT_CHANGED = ("camera's", "opstellingen", "standen van het decor", "aanwijzen, lagen en blokken", "smaller venster", "hele naam bij de muis",
-              "gebieden uit de tekening", "tracking area", "werk nooit kwijt", "ongedaan maken (Ctrl+Z)", "help, wizard en melden", "vensters")
-ZT_ADVICE = ("gericht", "de lijsten Lagen en blokken en Personen zijn nieuw; het rekenwerk is niet veranderd")
+              "gebieden", "vrije vorm en omtrek uit DXF", "hoekpunten verslepen", "hoofdletters en knopjes", "gebieden uit de tekening", "tracking area",
+              "personen (meetpoppen)", "PDF", "PDF-pakket", "werk nooit kwijt", "ongedaan maken (Ctrl+Z)", "help, wizard en melden", "vensters")
+ZT_ADVICE = ("gericht", "hoekpunten verslepen is nieuw; het rekenwerk is niet veranderd")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -25711,7 +26239,7 @@ class SelfTest:
                       ("camera's", self.t_cameras), ("resolutie en doelhoogte", self.t_res_target),
                       ("slepen: grof/fijn + snelheid", self.t_drag), ("zichtlijn", self.t_sightline),
                       ("zichtlijn precies nagerekend", self.t_bins), ("namen van gebieden", self.t_area_names),
-                      ("gebieden", self.t_areas), ("vrije vorm en omtrek uit DXF", self.t_polygon),
+                      ("gebieden", self.t_areas), ("vrije vorm en omtrek uit DXF", self.t_polygon), ("hoekpunten verslepen", self.t_nodes), ("hoofdletters en knopjes", self.t_caps),
                       ("obstakels", self.t_blocks), ("personen (meetpoppen)", self.t_persons),
                       ("operator view", self.t_operator), ("projectgegevens", self.t_project_info),
                       ("PDF", self.t_pdf), ("PDF-pakket", self.t_pdf_pkg), ("controlelijst vóór de PDF", self.t_pdf_check), ("hele naam bij de muis", self.t_full_names), ("tracking area", self.t_tracking), ("gebieden uit de tekening", self.t_parts),
@@ -25737,7 +26265,7 @@ class SelfTest:
         self.steps = [st for st in self.steps if st[0] in todo]
 
     # ---- hulpmiddelen ----
-    LINUX = re.compile(r"afgekapt: (TLabel )?'leeg = \d,\d'( \(\d+ van \d+ px\))?[;, ]*")      # bekend: de letters van Linux zijn breder
+    LINUX = re.compile(r"afgekapt: (TLabel )?'Leeg = \d,\d'( \(\d+ van \d+ px\))?[;, ]*")      # bekend: de letters van Linux zijn breder
 
     def check(self, name, ok, info=""):
         if not ok and self.LINUX.search(str(info)) and not re.search(r"afgekapt: |buiten kolom:", self.LINUX.sub("", str(info))):
@@ -27393,6 +27921,327 @@ class SelfTest:
         self.check("gebied weg: alles weer als eerst", self.state() == self.start)
         self.tab("cam")
 
+    def t_nodes(self):
+        """Hoekpunten van een getekend gebied (v0.051), zoals Fabian het gebruikt: dubbelklik, slepen, punt erbij en weg, typen, vastklikken, kruisen,
+        Ctrl+Z, opslaan."""
+        app, nd, ss = self.app, self.app.nodes, self.app.areas
+        # rekenwerk
+        sq = [(0, 0), (10, 0), (10, 10), (0, 10)]
+        self.check("rekenwerk: kruisen, raken, terugvouwen en te klein", poly_fault(sq, range(4)) == "" and poly_fault([(0, 0), (10, 0), (-5, 5), (0, 10)], (1, 2)) and
+                   poly_fault([(0, 0), (10, 0), (0, 5), (0, 10)], (1, 2)) and poly_fault([(0, 0), (10, 0), (4, 0), (0, 10)], (1, 2)) and
+                   poly_fault([(0, 0), (10, 0), (10, 0), (0, 10)], (1, 2)) and poly_fault([(0, 0), (0.2, 0), (0, 0.2)], (0, 1, 2)) and
+                   poly_fault([(0, 0), (10, 0), (5, 3)], (0, 1, 2)) == "")
+        z = HeatZone("t", 3, 4, 10, 6, 30.0)
+        want = z.corners()
+        want[2] = (want[2][0] + 1.5, want[2][1] - 0.7)
+        set_corners(z, want)
+        self.check("een gedraaid gebied: alleen dat ene punt verandert", max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(z.corners(), want)) < 1e-9 and z.rot == 30.0)
+        back = HeatZone.from_dict(json.loads(json.dumps(z.to_dict())))
+        self.check("opslaan en openen: zelfde hoekpunten", max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(back.corners(), want)) < 0.005)
+        sc = DxfScene.__new__(DxfScene)
+        sc._pick = (array.array("d", (0, 0, 10, 0)), array.array("i", (0,)), {(i, 0): [0] for i in range(-1, 20)})
+        self.check("vastklikken: op het eind van een lijn, op de lijn zelf, en niet op iets verborgens", sc.snap(0.1, 0.1, 0.5) == (0, 0) and sc.snap(5, 0.1, 0.5) is None and
+                   sc.snap_line(5, 0.1, 0.5) == (5, 0) and sc.snap_line(5, 0.1, 0.5, lambda g: True) is None and sc.snap(0.1, 0.1, 0.5, lambda g: True) is None and
+                   sc.snap_line(5, 0.6, 0.5) is None)
+        # in het programma
+        self.tab("track")
+        fx, fy = self._free_spot()
+        view = (app.view_s, app.view_ox, app.view_oy)
+        n0 = len(ss.items)
+        ss.items.append(HeatZone("Zelftest-hoeken", fx, fy, 8.0, 6.0, 0.0, app.stage.surface_z))
+        ss.select(len(ss.items) - 1)
+        app._on_left_tab()
+        app.view_s = 40.0
+        app.view_ox, app.view_oy = app.canvas.winfo_width() / 2.0 - fx * 40.0, app.canvas.winfo_height() / 2.0 + fy * 40.0
+        app.invalidate("plan", "analysis")
+        app.render_now()
+        app._hist_check(force=True)
+        self.root.update()
+        z = ss.current()
+        real_snap, app.scene.snap = app.scene.snap, lambda *a: None
+        real_line, app.scene.snap_line = app.scene.snap_line, lambda *a: None
+        app.scene.prepare_pick()
+
+        def dbl(x, y):
+            ev = self.ev(x, y)
+            app.on_press(ev)
+            app.on_release(ev)
+            app.on_double(ev)
+            app.on_release(ev)
+            self.root.update()
+
+        def pull(a, b, state=0):
+            self.drag(app.w2s(*a), app.w2s(*b), state)
+        near = lambda a, b, tol=0.06: math.hypot(a[0] - b[0], a[1] - b[1]) < tol
+        try:
+            squares = len(app.canvas.find_withtag("handle"))
+            dbl(fx, fy + 1.5)
+            self.check("dubbelklik: een rondje op elke hoek, de uitrekblokjes weg", nd.zone is z and len(app.canvas.find_withtag("punt")) == 4 == nd.count() and
+                       len(app.canvas.find_withtag("midden")) == 4 and squares >= 9 and app._handle_at(*app.w2s(*z.corners()[0])) is None)
+            self.check("rechts: titel, X en Y, Punt weghalen en Klaar; de hoogte blijft", app.lbl_props.cget("text") == "Hoekpunten van Zelftest-hoeken" and
+                       ss.btn_node_ok.winfo_ismapped() and ss.btn_node_del.instate(["disabled"]) and ss.height.entry.winfo_ismapped() and not ss.ent_name.winfo_ismapped() and
+                       not ss.btn_nodes.winfo_ismapped() and "4 hoekpunten" in ss.lbl_node.cget("text"), ss.lbl_node.cget("text"))
+            c = z.corners()
+            app.on_press(self.ev(*c[2]))
+            app.on_release(self.ev(*c[2]))
+            self.check("alleen aanklikken: het blijft een rechthoek", nd.sel == 2 and z.poly is None and ss.btn_node_del.instate(["!disabled"]) and
+                       (ss.var_nx.get(), ss.var_ny.get()) == (fmt(c[2][0], 2), fmt(c[2][1], 2)), nd.sel)
+            pull(c[2], (c[2][0] + 1.0, c[2][1] + 0.5))
+            now = z.corners()
+            self.check("een hoek verslepen: alleen die hoek gaat mee", z.poly and near(now[2], (c[2][0] + 1.0, c[2][1] + 0.5)) and all(near(now[k], c[k], 1e-6) for k in (0, 1, 3)), now)
+            self.shot("hoekpunten")
+            app.undo()
+            self.root.update()
+            z = ss.current()
+            self.check("Ctrl+Z: weer een rechthoek, en je bent nog met de hoekpunten bezig", z.poly is None and nd.zone is z, app._status_full)
+            app.redo()
+            self.root.update()
+            z = ss.current()
+            now = z.corners()
+            mid = ((now[0][0] + now[1][0]) / 2.0, (now[0][1] + now[1][1]) / 2.0)
+            app.on_press(self.ev(*mid))
+            app.on_release(self.ev(*mid))
+            self.check("klein rondje alleen aanklikken: geen punt erbij", nd.count() == 4)
+            pull(mid, (mid[0], mid[1] - 0.8))
+            self.check("klein rondje slepen: een hoek erbij, op die plek", nd.count() == 5 and nd.sel == 1 and near(z.corners()[1], (mid[0], mid[1] - 0.8)), z.corners())
+            before = z.corners()
+            p0, p1 = app.w2s(*before[3]), app.w2s(before[0][0] - 1.0, before[0][1] + 2.0)
+            app.on_press(SelfTestEvent(*p0))
+            app.on_drag(SelfTestEvent(*p1))
+            red = bool(nd.fault) and any(app.canvas.type(i) == "line" for i in app.canvas.find_withtag("node"))
+            app.on_release(SelfTestEvent(*p1))
+            self.root.update()
+            self.check("lijnen kruisen: rood tijdens het slepen, en het punt springt terug", red and max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(z.corners(), before)) < 1e-9 and
+                       "kruisen" in app._status_full, app._status_full)
+            app.on_press(self.ev(*before[3]))
+            app.on_drag(self.ev(before[3][0] + 1, before[3][1] + 1))
+            app._escape()
+            self.check("Esc tijdens het slepen: terug, en je gaat gewoon door", nd.on and app.drag is None and max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(z.corners(), before)) < 1e-9)
+            nd.choose(1)
+            ss.var_nx.set(fmt(before[1][0] + 0.5, 2))
+            app.on_press(self.ev(*before[4]))                  # zonder Enter een ander punt pakken
+            app.on_release(self.ev(*before[4]))
+            self.check("X typen zonder Enter en een ander punt aanklikken: geldt voor het eerste", abs(z.corners()[1][0] - round(before[1][0] + 0.5, 2)) < 1e-6 and
+                       abs(z.corners()[1][1] - before[1][1]) < 1e-6 and nd.sel == 4 and near(z.corners()[4], before[4], 1e-6), z.corners()[1])
+            ss.var_nx.set("abc")
+            nd.apply()
+            self.check("geen getal: melding, en het veld staat weer goed", "getal" in app._status_full and ss.var_nx.get() == fmt(z.corners()[4][0], 2), app._status_full)
+            nd.choose(1)
+            app._node_del()
+            self.check("Delete: alleen dat punt weg", nd.count() == 4 and nd.sel is None and len(ss.items) == n0 + 1, nd.count())
+            app._node_del()
+            self.check("Delete zonder gekozen punt: niets weg, wel uitleg", nd.count() == 4 and len(ss.items) == n0 + 1 and "Klik eerst" in app._status_full, app._status_full)
+            nd.choose(0)
+            nd.remove()
+            nd.choose(0)
+            nd.remove()
+            self.check("er blijven minstens 3 punten over", nd.count() == 3 and "minstens 3" in app._status_full)
+            app.scene.snap = lambda x, y, tol, skip=None: (fx + 5.123, fy + 3.456)
+            c = z.corners()
+            pull(c[1], (c[1][0] + 1.5, c[1][1] + 0.5))
+            hit = near(z.corners()[1], (fx + 5.123, fy + 3.456), 1e-6)
+            c = z.corners()
+            pull(c[1], (c[1][0] - 1.0, c[1][1] - 0.5), state=0x0001)
+            self.check("klikt vast op de tekening, met Shift niet", hit and near(z.corners()[1], (c[1][0] - 1.0, c[1][1] - 0.5)), z.corners()[1])
+            app.scene.snap = lambda *a: None
+            c0, at = z.corners(), app.w2s(z.x, z.y)
+            inside = next(((x, y) for x, y in ((sum(p[0] for p in c0) / 3.0, sum(p[1] for p in c0) / 3.0),) if app.cam_at(*app.w2s(x, y)) is None), None)
+            if inside is not None and at:
+                pull(inside, (inside[0] + 1.0, inside[1]))
+                self.check("binnen het gebied slepen: alles verschuift", all(abs(a[0] - b[0] - 1.0) < 0.06 and abs(a[1] - b[1]) < 0.06 for a, b in zip(z.corners(), c0)) and nd.on)
+            app._escape()
+            self.root.update()
+            self.check("Esc: klaar, de gewone velden en grepen zijn terug", not nd.on and ss.ent_name.winfo_ismapped() and ss.btn_nodes.winfo_ismapped() and not ss.btn_node_ok.winfo_ismapped() and
+                       not app.canvas.find_withtag("punt") and app.lbl_props.cget("text") == "Gebied")
+            ss.btn_nodes.invoke()
+            on = nd.zone is z
+            app.select(0) if app.cameras else None
+            app.show_section("cam")
+            self.root.update()
+            self.check("iets anders openen: hoekpunten uit", on and nd.zone is None and not nd.on)
+            app.show_section("track")
+            app.track.select(("zone", len(ss.items) - 1))
+            nd.start()
+            app.set_mode("draw_zone")
+            self.check("gaan tekenen: hoekpunten uit", not nd.on and app.mode == "draw_zone")
+            app.set_mode(None)
+            # uit de code-review van v0.051
+            set_corners(z, [(fx - 4, fy - 3), (fx + 4, fy - 3), (fx + 4, fy + 3), (fx - 4, fy + 3)])
+            app.track.select(("zone", len(ss.items) - 1))
+            nd.start()
+            c = z.corners()
+            app.on_press(self.ev(*c[3]))
+            app._node_del()
+            app.on_drag(self.ev(c[3][0] - 1, c[3][1] + 1))
+            app.on_release(self.ev(c[3][0] - 1, c[3][1] + 1))
+            self.check("Delete terwijl je een punt vasthoudt: er gebeurt niets geks", nd.count() == 4 and near(z.corners()[3], (c[3][0] - 1, c[3][1] + 1)), z.corners())
+            for how in ("de lijst", "de zijbalk"):
+                nd.start()
+                nd.choose(0)
+                ss.var_nx.set(fmt(z.corners()[0][0] - 0.25, 2))
+                want = parse_num(ss.var_nx.get())
+                app.track.select(None) if how == "de lijst" else app.show_section("cam")
+                self.root.update()
+                self.check("X typen zonder Enter en weg via %s: blijft bewaard" % how, abs(z.corners()[0][0] - want) < 0.006 and not nd.on, (z.corners()[0][0], want))
+                app.show_section("track")
+                app.track.select(("zone", len(ss.items) - 1))
+            nd.start()
+            nd.choose(0)
+            ss.var_nx.set("abc")
+            app.canvas.configure(cursor="hand2")
+            nd.stop()
+            self.check("geen getal en dan Klaar: de melding blijft staan, het handje is weg", "getal" in app._status_full and str(app.canvas.cget("cursor")) == "arrow", app._status_full)
+            app._hist_check(force=True)
+            nd.start()
+            c = z.corners()
+            pull(((c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2), ((c[0][0] + c[1][0]) / 2, c[0][1] - 1.0))
+            five = nd.count()
+            app._hist_check(force=True)
+            app.undo()
+            self.root.update()
+            z = ss.current()
+            self.check("Ctrl+Z van een extra punt: er is geen ander punt gekozen dat je per ongeluk wist", five == 5 and nd.count() == 4 and nd.sel is None, nd.sel)
+            nd.choose(0)
+            ss.var_ny.set(fmt(z.corners()[0][1] - 0.4, 2))
+            steps = len(app.history.undo_stack)
+            c = z.corners()
+            pull(c[2], (c[2][0] + 0.7, c[2][1]))
+            app._hist_check(force=True)
+            self.check("typen en dan een ander punt slepen: twee stappen voor Ctrl+Z", len(app.history.undo_stack) == steps + 2, len(app.history.undo_stack) - steps)
+            nd.stop()
+            ss.items.append(HeatZone("Zelftest-ander", fx, fy, 3.0, 3.0))
+            app._hist_check(force=True)
+            ss.select(len(ss.items) - 2)
+            ss.delete()                                        # de ander komt nu op zijn plek
+            app._hist_check(force=True)
+            app.track.select(("zone", len(ss.items) - 1))
+            nd.start()
+            other = nd.zone.name
+            app.undo()
+            self.root.update()
+            self.check("Ctrl+Z brengt een gewist gebied terug: niet in de hoekpunten van dat gebied", other == "Zelftest-ander" and (nd.zone is None or nd.zone.name == other), nd.zone and nd.zone.name)
+            nd.stop()
+            z = next(o for o in ss.items if o.name == "Zelftest-hoeken")
+            app.track.select(("zone", ss.items.index(z)))
+            # een ronde vorm met veel punten
+            ring = [(fx + 4.0 * math.cos(k * math.pi / 100.0), fy + 4.0 * math.sin(k * math.pi / 100.0)) for k in range(200)]
+            set_corners(z, ring)
+            nd.start()
+            few = len(nd.shown())
+            app.view_s *= 6.0
+            many = len(nd.shown())
+            app.view_s /= 6.0
+            t = time.perf_counter()
+            why = poly_fault(ring, (0, 199))
+            dt = time.perf_counter() - t
+            self.check("veel punten: uitgezoomd een deel, ingezoomd allemaal", 3 < few < 200 == many, (few, many))
+            self.speed("kruisen nakijken bij 200 punten < 10 ms", not why and dt < 0.010, "%.1f ms" % (dt * 1000))
+            nd.stop()
+        finally:
+            app.scene.snap, app.scene.snap_line = real_snap, real_line
+            nd.stop()
+            app.set_mode(None)
+            while len(ss.items) > n0:
+                ss.select(len(ss.items) - 1)
+                ss.delete()
+            app.view_s, app.view_ox, app.view_oy = view
+            app.invalidate("plan", "analysis")
+            app.render_now()
+            self.root.update()
+
+    LOWER_OK = ("goed", "matig", "slecht", "in het focuspunt", "in beeld", "px/m:")       # hoort bij het woord of getal ervoor
+
+    def _lower_texts(self, top):
+        """Losstaande teksten in beeld die met een kleine letter beginnen."""
+        out = []
+
+        def walk(w):
+            try:
+                if not w.winfo_ismapped():
+                    return
+                text = str(w.cget("text")) if "text" in w.keys() else ""
+            except tk.TclError:
+                return
+            if re.match(r"[a-zé]{2}", text) and not text.startswith(self.LOWER_OK) and not w.winfo_class().endswith("Entry"):
+                out.append(text[:60])
+            for c in w.winfo_children():
+                walk(c)
+        walk(top)
+        return out
+
+    def t_caps(self):
+        """Losstaande teksten beginnen met een hoofdletter, Terug en Toon zijn knopjes, en de plattegrond wordt nooit leeg (v0.051)."""
+        app, st = self.app, self.app.stage
+        self.check("hoofdletter vooraan, de rest blijft", cap("deze stand") == "Deze stand" and cap("70 px") == "70 px" and cap("") == "")
+        bad = []
+        names = {c.name for c in app.cameras} | set(app.area_names()) | {o.name for o in app.persons.items + app.obstacles}
+        for sec in ("cam", "track", "person", "project"):
+            app.show_section(sec)
+            app._on_left_tab()
+            for tab in range(app.nb_vals.index("end")):
+                if str(app.nb_vals.tab(tab, "state")) == "normal":
+                    app.nb_vals.select(tab)
+                    app.render_now()
+                    self.root.update()
+                    bad += [(sec, t) for t in self._lower_texts(self.root) if t not in names]
+        app.nb_vals.select(TAB_PROPS)
+        self.check("losse teksten in het hoofdvenster beginnen met een hoofdletter", not bad, sorted(set(bad))[:8])
+        good = lambda t: not t or not t[0].islower()
+        self.check("lijst met camera's en personen: rechts een hoofdletter", all(good(q["right"]) for q in app.cam_list.rows + app.persons.list.rows),
+                   [q["right"] for q in app.cam_list.rows + app.persons.list.rows])
+        # iets verbergen: het knopje Toon
+        app.show_section("track")
+        app.track.select(None)
+        lay = app.world_layout()
+        t = next((k for k in sorted(st.preview) if k not in lay.hidden and lay.role(*k) is None and st.preview[k]), None)
+        if t is None:
+            self.check("knopje Toon: niets om te verbergen in deze tekening", True)
+            return
+        app.world_hide([t])
+        seen = self._never_empty()
+        self.check("iets verbergen: de plattegrond is geen moment leeg", seen[0] > 0, "minst %d onderdelen in beeld" % seen[0])
+        app.toggle_fold(False, animate=False)
+        app.track.draw()
+        self.root.update()
+        cv, row = app.track.cv, next(q for q in app.track.rows if q["what"] == t)
+        k = app.track.rows.index(row)
+        box = cv.bbox("knop%d" % k)
+        texts = [cv.itemcget(i, "text") for tag in ("kop", "waar", "geen", "terugtekst") for i in cv.find_withtag(tag)]
+        self.check("lijst Tracking area: alle losse woorden met een hoofdletter", "Toon" in texts and all(good(q) for q in texts), texts)
+        size = lambda tag: {str(cv.itemcget(i, "font")) for i in cv.find_withtag(tag)}
+        self.check("Terug, Toon en de tekst ervoor zijn even groot als de naam", size("terugtekst") == size("naam") and size("waar") <= size("naam"), (size("terugtekst"), size("naam")))
+        y = int((box[1] + box[3]) / 2.0 - cv.canvasy(0))
+        rest = cv.itemcget("knop%d" % k, "fill")
+        cv.event_generate("<Motion>", x=box[0] + 4, y=y)
+        lit, hand = cv.itemcget("knop%d" % k, "fill"), str(cv.cget("cursor"))
+        self.shot("knopje licht op")
+        cv.event_generate("<Motion>", x=40, y=y)
+        self.check("het knopje licht op onder de muis, en de muis wordt een handje", lit != rest and hand == "hand2" and cv.itemcget("knop%d" % k, "fill") == rest and
+                   str(cv.cget("cursor")) == "", (rest, lit, hand))
+        app.track._press(SelfTestEvent(box[0] + 4, y))
+        seen = self._never_empty()
+        self.check("klik op de rand van het knopje werkt ook, en de plattegrond blijft staan", t not in app.layout().hidden and seen[0] > 0, "minst %d onderdelen in beeld" % seen[0])
+
+    def _never_empty(self):
+        """Wachten tot de tekening is doorgerekend -> [het kleinste aantal onderdelen dat er intussen op de plattegrond stond]."""
+        app, low = self.app, [10 ** 9]
+        real = app._render_parts
+
+        def watched(d):                      # vlak voor het tekenen: dan stond er tot v0.050 niets
+            low[0] = min(low[0], len(app.canvas.find_all()))
+            real(d)
+        app._render_parts = watched
+        end = time.perf_counter() + 60.0
+        while time.perf_counter() < end:
+            self.root.update()
+            low[0] = min(low[0], len(app.canvas.find_all()))
+            if not app._loading and app.world_pending is None and app._render_job is None:
+                break
+            time.sleep(0.005)
+        app._render_parts = real
+        self.settle()
+        return low
+
     def t_polygon(self):
         """Gebied met vrije vorm: rekenwerk, tekenen met klikken (afsluiten op 3 manieren), maat/draaien schaalt
         de vorm mee, opslaan, en de omtrek van lijnen uit de tekening."""
@@ -27657,7 +28506,7 @@ class SelfTest:
         ss.height.apply()
         app.render_now()
         self.check("Z zelf typen: hij staat hoger, het beeld rekent mee", abs(app.person_floor(per)[0] - z0 - 2.0) < 0.006 and
-                   ss.height.note.cget("text").startswith("zelf ingevuld") and app.person_info(per, 0)["px"] != px0 and
+                   ss.height.note.cget("text").startswith("Zelf ingevuld") and app.person_info(per, 0)["px"] != px0 and
                    Person.from_dict(json.loads(json.dumps(per.to_dict()))).own_z() == per.own_z(), ss.height.note.cget("text"))
         ss.height.var.set("")
         ss.height.apply()
@@ -27694,7 +28543,7 @@ class SelfTest:
         lst = ss.list
         q = lst.rows[ss.sel]
         self.check("lijst: naam, lengte eronder, rechts hoe groot in beeld, nummer in de kleur van het rondje (v0.050)", q["name"] == per.name and q["sub"] == fmt(per.h, 2, "m") and
-                   q["right"] == person_label(info, short=True) and "px" in q["right"] and q["num"][0] == str(ss.sel + 1) and lst.sel == ss.sel, q)
+                   q["right"] == cap(person_label(info, short=True)) and "px" in q["right"] and q["num"][0] == str(ss.sel + 1) and lst.sel == ss.sel, q)
         self.shot("personenlijst")
         other = per.copy()
         ss.items.append(other)
@@ -28455,7 +29304,7 @@ class SelfTest:
         self.shot("tracking area")
         rows = [(a.cget("text"), b.cget("text")) for a, b in app.areas.info.rows if a.winfo_manager()]
         self.check("eigenschappen: oppervlakte en zicht per camera", len(rows) == 1 + len(app.cameras) and rows[0][0] == "Oppervlakte"
-                   and rows[1][1] not in ("", "volgt niet") and all(b == "volgt niet" for (_a, b), c in zip(rows[1:], app.cameras)
+                   and rows[1][1] not in ("", "Volgt niet") and all(b == "Volgt niet" for (_a, b), c in zip(rows[1:], app.cameras)
                                                                      if c.areas and "Zelftest-TA" not in c.areas), rows)
         # ---- naam met dubbelklik ----
         self._click_row("Zelftest-TA", double=True)
@@ -28475,7 +29324,7 @@ class SelfTest:
         lo, hi, part = zone_floor(app.stage, zn)
         hf.show()
         self.check("podiumhoogte uit de tekening ingevuld, of leeg met een vraag", (hf.var.get().startswith(fmt(lo, 2)) and
-                   hf.note.cget("text") == "uit de tekening") if part >= 0.5 else (not hf.var.get() and "vul de hoogte in" in
+                   hf.note.cget("text") == "Uit de tekening") if part >= 0.5 else (not hf.var.get() and "vul de hoogte in" in
                                                                                    hf.note.cget("text")), hf.var.get() + " / " + hf.note.cget("text"))
         hf.var.set("7,25")
         hf.apply()
@@ -28521,7 +29370,7 @@ class SelfTest:
         if had:
             app.track.draw()
             self.check("geen gebied: rondjes uit, 'geen gebied' in de lijst, blijft bij opslaan", not any(q["on"][0] for q in app.track.rows if q["on"]) and
-                       app.cam_list.rows[0]["right"] == "geen gebied" and app.cam_list.rows[0]["bad"] and "split" not in app.cam_list.rows[0] and Camera.from_dict(json.loads(json.dumps(cam.to_dict()))).no_area())
+                       app.cam_list.rows[0]["right"] == "Geen gebied" and app.cam_list.rows[0]["bad"] and "split" not in app.cam_list.rows[0] and Camera.from_dict(json.loads(json.dumps(cam.to_dict()))).no_area())
             one = app.area_names()[-1]
             app.toggle_area(0, one)
             self.settle()
@@ -29095,7 +29944,7 @@ class SelfTest:
             app.track.draw()
             self.root.update()
             cv = app.track.cv
-            items = [q for q in cv.find_withtag("naam") if long.startswith(str(cv.itemcget(q, "text")).rstrip("…")) and str(cv.itemcget(q, "text")).endswith("…")]
+            items = [q for q in cv.find_withtag("naam") if "…" in str(cv.itemcget(q, "text")) and long.startswith(str(cv.itemcget(q, "text")).split("…")[0]) and long.endswith(str(cv.itemcget(q, "text")).split("…")[1])]
             cut = False
             if items:
                 cv.yview_moveto(1.0)
@@ -31947,10 +32796,10 @@ class SelfTest:
     def _check_miss(self):
         """v0.036: wat een camera mist staat voorop, en de tracking area is altijd te zien."""
         app = self.app
-        self.check("'mist' vanaf meer dan 5 %, geblokkeerd telt mee", miss_text((70, 0, 0, 0, 30)) == "mist 30 %" and
-                   miss_text((90, 0, 0, 6, 4)) == "mist 10 %" and miss_text((95, 0, 0, 2, 3)) == "" and
+        self.check("'mist' vanaf meer dan 5 %, geblokkeerd telt mee", miss_text((70, 0, 0, 0, 30)) == "Mist 30 %" and
+                   miss_text((90, 0, 0, 6, 4)) == "Mist 10 %" and miss_text((95, 0, 0, 2, 3)) == "" and
                    miss_text((70, 0, 0, 0, 30), True) == "", miss_text((70, 0, 0, 0, 30)))
-        self.check("kort: mist, anders slecht, anders goed", cover_short((70, 0, 0, 0, 30)) == "mist 30 %" and
+        self.check("kort: mist, anders slecht, anders goed", cover_short((70, 0, 0, 0, 30)) == "Mist 30 %" and
                    cover_short((0, 64, 36, 0, 0)) == "36 % slecht" and cover_short((0, 59, 35, 6, 0)) == "35 % slecht" and cover_short((99, 1, 0, 0, 0)) == "99 % goed")
         rows = {"a": (70, 0, 0, 0, 30), "b": (55, 38, 0, 7, 0), "c": (60, 31, 9, 0, 0), "d": (0, 20, 80, 0, 0)}
         self.check("beste lens: 70 % goed maar 30 % mist wint niet", best_split(rows, "abcd") == "c", best_split(rows, "abcd"))
@@ -31990,7 +32839,7 @@ class SelfTest:
         self.check("Waarden: 'mist x % van de tracking area' voorop", (lb.cget("text").startswith(miss) and lb.winfo_ismapped())
                    if miss else not lb.winfo_manager(), lb.cget("text"))
         row = app.cam_list.rows[0]
-        self.check("cameralijst: rood als de camera veel mist of slecht ziet", row["bad"] == any(q in row["right"] for q in ("mist", "slecht")) and (row["bad"] or not miss), row["right"])
+        self.check("cameralijst: rood als de camera veel mist of slecht ziet", row["bad"] == any(q in row["right"].lower() for q in ("mist", "slecht")) and (row["bad"] or not miss), row["right"])
         self.check("legenda: 'Mist (gearceerd)' alleen als het er is", (tx("lg_miss") in [
             app.legend.itemcget(q, "text") for q in app.legend.find_all() if app.legend.type(q) == "text"]) == bool(miss))
         sm = camera_summary(an.cameras[0], st)
@@ -32820,7 +33669,7 @@ class SelfTest:
         app.pick_target(("P", part.key))
         self.root.update()
         self.check("los deel gekozen: hoogte uit de tekening, geen Volgen of Obstakel", pp.move.entry.winfo_ismapped() and pp.move.var.get() == top0 and
-                   pp.move.note.cget("text") == "uit de tekening" and not pp.btn_role["heat"].winfo_ismapped() and pp.btn_hide.winfo_ismapped() and not clipped_widgets(pp.frame), clipped_widgets(pp.frame))
+                   pp.move.note.cget("text") == "Uit de tekening" and not pp.btn_role["heat"].winfo_ismapped() and pp.btn_hide.winfo_ismapped() and not clipped_widgets(pp.frame), clipped_widgets(pp.frame))
         self.shot("los deel gekozen")
         pp.move.var.set(fmt(part.box[5] + 0.5, 2))
         app.stands = [Stand("v%d" % q) for q in range(STAND_MAX)]
@@ -32852,7 +33701,7 @@ class SelfTest:
         self.check("andere hoogte in Basis maakt een nieuwe stand en opent hem", app.stand_names() == [BASE_STAND, "Zelftest stand"] and app.stand == 1 and
                    app.layout().moves == {part.key: round(part.box[5] + 0.5, 2)} and app.stand_bar.winfo_ismapped() and app.var_stand.get() == "Zelftest stand", app.stand_names())
         self.check("het deel blijft gekozen, met zijn nieuwe hoogte", app.world_sel == [("P", part.key)] and pp.move.var.get() == fmt(part.box[5] + 0.5, 2) and
-                   pp.move.note.cget("text") == "in de tekening %s m, nu %s m" % (top0, fmt(part.box[5] + 0.5, 2)), pp.move.var.get())
+                   pp.move.note.cget("text") == "In de tekening %s m, nu %s m" % (top0, fmt(part.box[5] + 0.5, 2)), pp.move.var.get())
         app._hist_check(force=True)
         pp.move.var.set(fmt(part.box[5] + 0.7, 2))
         pp.move.apply()
@@ -32896,7 +33745,7 @@ class SelfTest:
         app.world_hide([key])
         self.wait(lambda: not app._loading, 120)
         self.settle()
-        self.check("verbergen in deze stand", key in app.layout().hidden and key not in app.hidden and app.track.side("hid", key) == "deze stand")
+        self.check("verbergen in deze stand", key in app.layout().hidden and key not in app.hidden and app.track.side("hid", key) == "Deze stand")
         app.rename_track(("hid", key), "Mijn lift")
         app.rename_stand("Lift weg")
         path2 = os.path.join(self.tmp, "standen.fmls")
