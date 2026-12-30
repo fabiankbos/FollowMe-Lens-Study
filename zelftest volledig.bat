@@ -25,7 +25,7 @@ echo   FollowMe Lens Study - zelftest VOLLEDIG
 echo   Het programma opent vanzelf, test en sluit weer.
 echo   Niet aan muis of toetsenbord komen tijdens de test.
 echo   Alle onderdelen op alle shows.
-echo   Duur: ongeveer 9 minuten. De voortgang staat
+echo   Duur: ongeveer 20 minuten. De voortgang staat
 echo   onderin het programma (statusbalk).
 echo ============================================
 echo.

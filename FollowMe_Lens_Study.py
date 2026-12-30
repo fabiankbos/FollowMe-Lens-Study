@@ -62,7 +62,7 @@ CREDIT = "Created by Fabian Bos"          # maker (Engels, besloten 20-12; ook i
 DEFAULT_AUTHOR = "Fabian Bos"             # auteur op het voorblad (Instellingen)
 APP_NAME = "FollowMe Lens Study"
 APP_ID = "FollowMe-Lens-Study"
-VERSION = "v0.049"
+VERSION = "v0.050"
 GITHUB_USER = "fabiankbos"
 GITHUB_REPO = "FollowMe-Lens-Study"
 # Permanente auto-update-URL's: NOOIT wijzigen
@@ -8480,7 +8480,6 @@ def setup_style(root, scale=1.0):
     # tabel
     style.configure("Treeview", background=t["card"], fieldbackground=t["card"], foreground=COL_TEXT,
                     rowheight=int(round(26 * scale)), bordercolor=COL_BORDER, borderwidth=0)
-    style.configure("World.Treeview", indent=int(round(8 * scale)))          # smal inspringen: meer plek voor de naam
     style.map("Treeview", background=[("selected", t["sel"])], foreground=[("selected", COL_TEXT)])
     style.configure("Treeview.Heading", background=t["card2"], foreground=COL_MUTED, relief="flat",
                     font=(FONT_FAMILY, 9, "bold"), bordercolor=COL_BORDER, lightcolor=t["card2"],
@@ -9104,7 +9103,6 @@ CACHE_EXT = ".fmcache"
 CACHE_MAGIC = b"FMLS-CACHE\n"
 PICK_BUCKET = 1.0          # m; vakgrootte van de zoekindex voor Aanwijzen
 HL_MAX_SEGS = 600          # markering (Aanwijzen): hooguit zoveel lijnen, de langste
-WORLD_ROWS = 8             # lijst Lagen en blokken: minstens zoveel regels hoog
 PICK_TWICE = 350           # ms; twee klikken zo snel na elkaar op dezelfde plek zijn een dubbelklik
 PICK_TOL_PX = 6            # px; zo dicht bij een lijn telt een klik in Aanwijzen
 SNAP_PX = 14               # px; zo dicht bij een punt uit de tekening klikt een catwalkpunt daarop vast
@@ -11472,7 +11470,6 @@ class ShapeSet:
     LABELS = ()
     NUDGE = {}
     POS = {}
-    TREE = ("", "", 140, 130)    # kop naam, kop maat, breedte naam, breedte maat
     ADD_TEXT = "+ Nieuw"
     PRESS_ANY_TAB = False        # ook vastpakken als het eigen tabblad niet open is
 
@@ -11481,6 +11478,7 @@ class ShapeSet:
         self.items = []
         self.sel = None
         self._shown = None           # de vorm die nu in de velden staat
+        self.height = None           # HeightField, als deze soort er een heeft
         self._typing_job = None
 
     # ---- opbouw ----
@@ -11489,19 +11487,8 @@ class ShapeSet:
         bar.pack(side="bottom", fill="x")
         frame = ttk.Frame(parent, style="Inner.TFrame")
         frame.pack(fill="both", expand=True, pady=(6, 6))
-        h0, h1, w0, w1 = self.TREE
-        self.tree = ttk.Treeview(frame, columns=("size",), show="tree headings", height=5, selectmode="browse")
-        self.tree.heading("#0", text=h0)
-        self.tree.heading("size", text=h1)
-        self.tree.column("#0", width=w0)
-        self.tree.column("size", width=w1, anchor="center")
-        sb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
-        self.app.watch_names(self.tree)
-        self.tree.bind("<Delete>", lambda e: self.delete())
+        self.list = CardList(self.app, frame, self.pick, self.rename, self.delete)
+        self.list.frame.pack(fill="both", expand=True)
         self.btn_add = ttk.Button(bar, text=self.ADD_TEXT, style="Accent.TButton", command=self.add)
         self.btn_add.grid(row=0, column=0, sticky="ew")
         self.btn_dup = ttk.Button(bar, text="Kopie", style="Soft.TButton", command=self.dup)
@@ -11556,40 +11543,34 @@ class ShapeSet:
         return False
 
     # ---- lijst en selectie ----
-    def size_text(self, o):
-        return "%s x %s" % (fmt(o.w, 1), fmt(o.d, 1))
-
     def refresh(self):
-        kids = self.tree.get_children()
-        rebuild = len(kids) != len(self.items)
-        if rebuild:
-            self.tree.delete(*kids)
-        for i, o in enumerate(self.items):
-            if rebuild:
-                self.tree.insert("", "end", iid=str(i), text="  " + o.name, values=(self.size_text(o),))
-            else:
-                self.tree.item(str(i), text="  " + o.name, values=(self.size_text(o),))
-        if self.sel is not None and str(self.sel) in self.tree.get_children():
-            if self.tree.selection() != (str(self.sel),):
-                self.tree.selection_set(str(self.sel))
+        self.list.show([self.row(i, o) for i, o in enumerate(self.items)], self.sel if self.sel is not None and self.sel < len(self.items) else None)
 
     def select(self, idx):
         self.sel = idx
-        if idx is not None and str(idx) in self.tree.get_children():
-            if self.tree.selection() != (str(idx),):
-                self.tree.selection_set(str(idx))
-            self.tree.see(str(idx))
+        self.list.choose(idx)
+        if idx is not None:
+            self.list.see(idx)
         self.load()
         self.draw()
 
-    def on_tree_select(self, _ev=None):
-        s = self.tree.selection()
-        if not s:
-            return
-        idx = int(s[0])
+    def pick(self, idx):
+        """Gekozen in de lijst (klik of pijltjes)."""
         if idx < len(self.items) and idx != self.sel:
             self.apply()
             self.select(idx)
+
+    def rename(self, idx):
+        """Dubbelklik of F2 in de lijst: naam typen op de plek waar hij staat."""
+        o = self.items[idx]
+
+        def done(text):
+            o.name = text
+            self.load()
+            self.refresh()
+            self.invalidate()
+            self.app._hist_soon(force=True)
+        self.list.rename(idx, o.name, done)
 
     def current(self):
         return self.items[self.sel] if self.sel is not None and self.sel < len(self.items) else None
@@ -11617,6 +11598,8 @@ class ShapeSet:
         if o is not self._shown:             # de velden horen nog bij een ander: nooit die waarden in deze zetten (v0.037)
             self.load()
             return
+        if self.height is not None:          # getypt zonder Enter en dan een ander aangeklikt: hoort nog bij deze (v0.050)
+            self.height.apply()
         changed = False
         name = self.var_name.get().strip()
         if name and name != o.name:
@@ -12780,12 +12763,8 @@ class PersonSet(ShapeSet):
     LABELS = PERSON_LABELS
     NUDGE = PERSON_NUDGE
     POS = {"x": (2, 0), "y": (2, 2), "h": (2, 4), "rot": (0, 4)}
-    TREE = ("Persoon", "Lengte  •  in beeld", 120, 150)
     ADD_TEXT = "+ Persoon"
     PRESS_ANY_TAB = True
-
-    def build_list(self, parent):
-        ShapeSet.build_list(self, parent)
 
     def build_extra(self, fr):
         ttk.Label(fr, text="Persoon staat op (m)", style="Muted.TLabel").grid(row=4, column=0, columnspan=6, sticky="w", pady=(6, 0))
@@ -12846,9 +12825,22 @@ class PersonSet(ShapeSet):
                 pass
         ShapeSet.apply(self, reload)
 
-    def size_text(self, o):
-        info = self.app.person_info(o, self.app.sel)
-        return "%s m  •  %s" % (fmt(o.h, 2), "-" if info is None else person_label(info, short=True))
+    def row(self, i, o):
+        """Nummer in de kleur van het rondje op de tekening, naam, lengte, en rechts hoe groot hij is bij de gekozen camera."""
+        app = self.app
+        info = app.person_info(o, app.sel)
+        cam = app.cameras[app.sel].name if info is not None else ""
+        return {"name": o.name, "num": (str(i + 1), PERSON_OUT if info is None else PERSON_HIDDEN if info["state"] == "verborgen" else info["color"]),
+                "sub": fmt(o.h, 2, "m"), "right": "" if info is None else person_label(info, short=True),
+                "tip_right": "" if info is None else "%s: %s" % (cam, person_label(info))}
+
+    def dup(self):
+        self.list.finish()
+        ShapeSet.dup(self)
+
+    def delete(self):
+        self.list.finish()
+        ShapeSet.delete(self)
 
     def add(self):
         """+ Persoon: klik op de tekening waar hij moet staan."""
@@ -13463,8 +13455,12 @@ Dan zit hij in de tekening vast aan het podium. Teken hem in SCAD los, met een k
     HelpTopic("lagen", 1, "Lagen en blokken", "Waar vind ik alles uit de tekening?",
               "lagen blokken layer block lijst zoeken wereld alles hoogste vloer solids naam", "lagen", ("podium", "verbergen"), None, """
 1. Ga naar **Tracking area** en klik onderaan op **Lagen en blokken**.
-2. Typ een deel van de naam om te zoeken.
+2. Typ een deel van de naam om te zoeken. Je zoekt dan in lagen en blokken tegelijk.
 3. Klik iets aan, dan licht het op in de tekening. Rechts kies je Volgen, Obstakel of Verbergen.
+
+Wat je volgt en wat een obstakel is, staat bovenaan onder **In gebruik**. Klik op **Lagen** of **Blokken** om die groep open of dicht te doen. Wat grijs is, bestaat alleen uit lijnen. Houd de muis op een regel om te zien hoeveel vlakken erin zitten.
+
+Meer tegelijk kiezen: houd **Ctrl** vast en klik ze aan. Met **Shift** kies je alles ertussen.
 
 # Hoogste vloer
 Alles boven deze hoogte telt niet als podium. Zo wordt een truss nooit per ongeluk een vloer. Laat het veld leeg voor de automatische hoogte.
@@ -13666,7 +13662,7 @@ Dit is alleen voor het kijken. Alles telt gewoon mee in de berekening.
 1. Klik in **Personen** op **+ Persoon**.
 2. Klik in de tekening waar hij staat.
 
-Je ziet meteen hoeveel pixels hij hoog is en of hij achter iets staat. Zo kun je een klant laten zien wat de operator straks ziet.
+Je ziet meteen hoeveel pixels hij hoog is en of hij achter iets staat. In de lijst staat dat rechts, voor de camera die gekozen is. Het nummer heeft dezelfde kleur als het rondje op de tekening. Dubbelklik op een naam om hem te wijzigen. Zo kun je een klant laten zien wat de operator straks ziet.
 
 Een persoon staat vanzelf op de vloer. Bij **Persoon staat op (m)** kun je zelf een hoogte typen. Verplaats je hem daarna, dan staat hij weer op de vloer.
 
@@ -15861,8 +15857,226 @@ def natural(text):
     return [(0, int(q), "") if q.isdigit() else (1, 0, q.lower()) for q in re.split(r"(\d+)", text) if q]
 
 
+def ink_on(col):
+    """Wit of bijna zwart: wat het best te lezen is op deze kleur."""
+    a = [v / 255.0 for v in _rgb(col)]
+    lum = sum(k * (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4) for k, v in zip((0.2126, 0.7152, 0.0722), a))
+    return "#FFFFFF" if lum < 0.4 else "#15171A"
+
+
+def mid_cut(text, keep):
+    """Tekst met nog keep letters, het midden eruit: het begin en het einde blijven staan."""
+    if keep >= len(text):
+        return text
+    tail = keep // 2
+    return text[:keep - tail].rstrip() + "…" + text[len(text) - tail:].lstrip()
+
+
+class LayerList:
+    """Lijst Lagen en blokken (v0.050): per regel een gekleurd blokje en de naam over de volle breedte. Wat een rol heeft staat bovenaan onder
+    In gebruik en nergens anders. Tekent alleen de regels die in beeld zijn, want een tekening kan duizenden blokken hebben.
+    Interface: show(groepen, zoekterm), choose(gekozen), see(t), box(t), items(groep), open, sel. Een groep = (sleutel, titel, [(t, rol, lijnen, vlakken)]),
+    t = ("L"/"B", naam). pick(lijst met t) komt na een klik, menu(x, y) na een rechtsklik."""
+    ROW = 27
+
+    def __init__(self, app, parent, pick, menu):
+        self.app, self.pick, self.menu = app, pick, menu
+        self.open = {"use": True, "L": True, "B": False}
+        self.sel, self.top, self._groups, self._flat, self._at, self._find = [], 0, [], [], {}, ""
+        self._from = self._hot = self._drawn = None          # _from: hiervandaan loopt een keuze met Shift
+        fr = self.frame = ttk.Frame(parent, style="Inner.TFrame")
+        cv = self.cv = app._themed(tk.Canvas(fr, highlightthickness=1, width=10, height=app.S(60), takefocus=1), background="card",
+                                   highlightbackground="border", highlightcolor="border")
+        self.sb = ttk.Scrollbar(fr, orient="vertical", command=self._scroll)
+        self.sb.pack(side="right", fill="y")
+        cv.pack(side="left", fill="both", expand=True)
+        cv._nudge = True                                     # scrolt zelf (zie App._wire_left_scroll)
+        cv.bind("<Configure>", lambda e: self.draw())
+        cv.bind("<Button-1>", self._press)
+        cv.bind("<Button-3>", self._right)
+        cv.bind("<Up>", lambda e: self._step(-1))
+        cv.bind("<Down>", lambda e: self._step(1))
+        cv.bind("<Prior>", lambda e: self._go(self.top - self._room()))
+        cv.bind("<Next>", lambda e: self._go(self.top + self._room()))
+        cv.bind("<Home>", lambda e: self._go(0))
+        cv.bind("<End>", lambda e: self._go(len(self._flat)))
+        cv.bind("<MouseWheel>", lambda e: self._go(self.top + (-3 if e.delta > 0 else 3)))
+        cv.bind("<Button-4>", lambda e: self._go(self.top - 3))
+        cv.bind("<Button-5>", lambda e: self._go(self.top + 3))
+        cv.bind("<Motion>", self._move)
+        cv.bind("<Leave>", lambda e: self._move(None))
+
+    # ---- inhoud
+    def show(self, groups, find=""):
+        """Nieuwe inhoud; de regels die in beeld staan blijven staan waar ze stonden, ook als er bovenaan iets bij komt. Met een zoekterm staat alles open."""
+        keep, new = self._flat[self.top:] if self.top and find == self._find else [], {q[0]: key for key, _title, items in groups for q in items}
+        old = {q[0]: key for key, _title, items in self._groups for q in items}
+        stay = next(((k, q[0]) for k, q in enumerate(keep) if q[0] is not None and new.get(q[0]) == old.get(q[0])), None)
+        if find != self._find:
+            self.top = 0
+        self._groups, self._find = groups, find
+        self._lay(stay)
+
+    def _lay(self, stay=None):
+        self._flat, self._at = [], {}
+        for key, title, items in self._groups:
+            if not items:
+                continue
+            self._flat.append((None, key, title, len(items)))
+            if self._find or self.open[key]:
+                for q in items:
+                    self._at[q[0]] = len(self._flat)
+                    self._flat.append(q)
+        if stay is not None and stay[1] in self._at:
+            self.top = max(0, self._at[stay[1]] - stay[0])
+        self._drawn = None
+        self.draw()
+
+    def items(self, key):
+        """Alles in een groep, ook als hij dicht staat."""
+        return [q[0] for k, _title, items in self._groups if k == key for q in items]
+
+    def choose(self, sel):
+        """Andere regels gekozen; de lijst schuift niet."""
+        if list(sel) != self.sel:
+            self.sel = list(sel)
+            self.draw()
+
+    def see(self, t, unfold=False):
+        """Regel in beeld schuiven. unfold: een dichte groep eerst openen."""
+        if unfold and t not in self._at:
+            key = next((k for k, _title, items in self._groups if any(q[0] == t for q in items)), None)
+            if key is not None:
+                self.open[key] = True
+                self._lay()
+        k = self._at.get(t)
+        if k is not None and not self.top <= k < self.top + self._room():
+            self._go(k - self._room() // 2)
+
+    def toggle(self, key):
+        """Groep open of dicht."""
+        if not self._find:                                   # tijdens zoeken blijft alles open
+            self.open[key] = not self.open[key]
+            self._lay()
+
+    # ---- tekenen
+    def _room(self):
+        """Zoveel hele regels passen er."""
+        return max(1, (self.cv.winfo_height() - 2) // self.app.S(self.ROW))
+
+    def _go(self, top):
+        self.top = top
+        self.draw()
+        return "break"
+
+    def _scroll(self, what, value, unit=None):
+        n = float(value)
+        self._go(int(round(n * len(self._flat))) if what == "moveto" else self.top + int(n) * (self._room() if unit == "pages" else 1))
+
+    def draw(self):
+        cv, S = self.cv, self.app.S
+        w, h, n, room = cv.winfo_width(), cv.winfo_height(), len(self._flat), self._room()
+        self.top = max(0, min(self.top, n - room))
+        key = (w, h, self.top, tuple(self.sel), THEME_KEY[0])
+        if key == self._drawn or w < 60:
+            return
+        self._drawn = key
+        self._move(None)
+        cv.delete("all")
+        self.sb.set(self.top / float(n or 1), min(1.0, (self.top + room) / float(n or 1)))
+        f, fs, row, sel = (FONT_FAMILY, 10), (FONT_FAMILY, 9), S(self.ROW), set(self.sel)
+        if not n:
+            cv.create_text(S(10), S(8), anchor="nw", width=w - S(20), text="Niets gevonden." if self._find else "", fill=COL_MUTED, font=fs, tags="leeg")
+        self._cut = {}
+        for k in range(self.top, min(n, self.top + room + 1)):
+            q, y = self._flat[k], 1 + (k - self.top) * row
+            mid = y + row / 2.0
+            if q[0] is None:
+                cv.create_text(S(8), mid, anchor="w", text="%s  %s" % ("▾" if self._find or self.open[q[1]] else "▸", q[2]), fill=COL_MUTED, font=(FONT_FAMILY, 9, "bold"), tags="kop")
+                cv.create_text(w - S(10), mid, anchor="e", text="{:,}".format(q[3]).replace(",", "."), fill=COL_MUTED, font=fs, tags="aantal")
+                continue
+            t, role, _ns, nt = q
+            if t in sel:
+                cv.create_rectangle(S(3), y, w - S(4), y + row - S(1), fill=THEME["sel"], outline="", tags="keuze")
+            col = {"heat": KIND_COLOR["floor"], "obst": KIND_COLOR["obst"]}.get(role)
+            cv.create_rectangle(S(10), mid - S(5), S(19), mid + S(4), fill=col or "", outline=col or COL_DISABLED, tags="blokje")
+            right = w - S(10)
+            if role:
+                right = cv.bbox(cv.create_text(right, mid, anchor="e", text=ROLE_LABEL[role], fill=col, font=fs, tags="rol"))[0] - S(8)
+            i = cv.create_text(S(28), mid, anchor="w", text=t[1], fill=COL_TEXT if nt else COL_MUTED, font=f, tags="naam")
+            keep = len(t[1])
+            while cv.bbox(i)[2] > right and keep > 4:         # in het midden inkorten: bij 'AFRCSC_..._DWG - Audio_V1' zegt juist het einde wat het is
+                keep -= 1
+                cv.itemconfigure(i, text=mid_cut(t[1], keep))
+            self._cut[t] = keep != len(t[1])
+
+    def box(self, t):
+        """Plek van een regel op het canvas (x, y, breedte, hoogte), of None als hij niet in beeld is."""
+        k = self._at.get(t)
+        row = self.app.S(self.ROW)
+        return None if k is None or not self.top <= k <= self.top + self._room() else (0, 1 + (k - self.top) * row, self.cv.winfo_width(), row)
+
+    # ---- kiezen
+    def _row_at(self, ev):
+        k = self.top + int(max(0, ev.y - 1) // self.app.S(self.ROW))
+        return self._flat[k] if k < len(self._flat) else None
+
+    def _press(self, ev):
+        self.cv.focus_set()
+        q = self._row_at(ev)
+        if q is None:
+            return
+        if q[0] is None:
+            self.toggle(q[1])
+            return
+        t, sel = q[0], [q[0]]
+        if ev.state & 0x0004:                                # Ctrl: erbij of eraf
+            seen = [v for v in self.sel if v in self._at]     # nooit iets meenemen wat niet in de lijst staat (los deel, weggezocht, dichte groep)
+            sel = [v for v in seen if v != t] if t in seen else seen + [t]
+        elif ev.state & 0x0001 and self._from in self._at:   # Shift: alles ertussen
+            a, b = sorted((self._at[self._from], self._at[t]))
+            sel = [v[0] for v in self._flat[a:b + 1] if v[0] is not None]
+        if not ev.state & 0x0001 or self._from not in self._at:
+            self._from = t
+        self.pick(sel)
+
+    def _right(self, ev):
+        q = self._row_at(ev)
+        if q is not None and q[0] is not None:
+            if q[0] not in self.sel:
+                self._from = q[0]
+            self.pick(self.sel if q[0] in self.sel else [q[0]])
+            self.menu(ev.x_root, ev.y_root)
+
+    def _step(self, d):
+        k = self._at.get(self.sel[-1]) if self.sel else None
+        k = self.top if k is None else k + d                 # niets gekozen (of niet in de lijst): begin bij wat er staat
+        while 0 <= k < len(self._flat) and self._flat[k][0] is None:
+            k += d
+        if 0 <= k < len(self._flat):
+            self._from = t = self._flat[k][0]
+            self.pick([t])
+            self.see(t)
+        return "break"
+
+    # ---- tekst bij de muis
+    def _move(self, ev):
+        q = self._row_at(ev) if ev is not None else None
+        t = q[0] if q is not None else None
+        if t == self._hot:
+            return
+        self._hot = t
+        text = ""
+        if t is not None:
+            text = "%s  ·  %s" % ("Laag" if t[0] == "L" else "Blok", "%s vlakken" % "{:,}".format(q[3]).replace(",", ".") if q[3] else "alleen lijnen" if q[2] else "leeg")
+            if self._cut.get(t):
+                text = t[1] + "\n" + text
+        self.cv._tip_text = text
+        self.app._widget_tip(self.cv, bool(text), self.box(t) if text else None)
+
+
 class CardList:
-    """Lijst met blokjes op een canvas (v0.049): camera's en opstellingen. Per regel een naam met daaronder een kleine grijze regel, rechts een
+    """Lijst met blokjes op een canvas (v0.049): camera's, opstellingen en personen (v0.050). Per regel een naam met daaronder een kleine grijze regel, rechts een
     tekst, en als het er is: een gekleurd nummer, een knopje MC en een balkje.
     Interface: show(rijen, gekozen), sel, rows (wat er staat, met plek), see(k), rename(k, klaar), edit (open invoerveld).
     Een rij = {"name", "sub", "right", "bad", "num": (tekst, kleur), "mc": True/False/None, "mark": teken achter de naam, "split": (dekking, zaal),
@@ -15930,7 +16144,7 @@ class CardList:
             if q.get("num"):
                 text, col = q["num"]
                 cv.create_oval(x, y + h / 2.0 - S(12), x + S(22), y + h / 2.0 + S(10), fill=col, outline=col, tags="nummer")
-                cv.create_text(x + S(11), y + h / 2.0 - S(1), text=text, font=(FONT_FAMILY, 9, "bold"), fill="#FFFFFF")
+                cv.create_text(x + S(11), y + h / 2.0 - S(1), text=text, font=(FONT_FAMILY, 9, "bold"), fill=ink_on(col))
                 x += S(32)
             right = w - pad - S(2)
             edge = right
@@ -17756,6 +17970,7 @@ class App:
         self.loose_lost = set()          # losse delen uit het project die niet in deze tekening zitten
         self.scene = None                # DxfScene: de DXF in het geheugen (v0.030)
         self.world_pending = None        # Layout die nog doorgerekend moet worden (er loopt er al een)
+        self._world_fill_key = None      # wat er nu in Lagen en blokken staat
         self.world_sel = []              # gekozen lagen/blokken [("L"/"B", naam)] (Tracking area / Aanwijzen)
         self._pick_hover = None          # doel onder de muis in Aanwijzen
         self._hang_win = None            # venster Camerapositie zoeken (v0.043)
@@ -18185,7 +18400,6 @@ class App:
         root.bind("<FocusIn>", self._hist_focus_in, add="+")
         root.bind("<KeyPress-A>", self._pick_key, add="+")
         root.bind("<Control-D>", lambda e: self.toggle_perf())
-        self.persons.tree.bind("<Double-Button-1>", self._person_double)
 
         # --- rechts: camerabeeld + Eigenschappen | Waarden (| Multicam) ---
         rs = lambda n: int(round(n * (1.0 + RIGHT_GROWTH * (self.ui - 1.0))))   # rechterkolom groeit minder mee
@@ -18420,32 +18634,6 @@ class App:
         cv.tag_bind(item, "<Enter>", lambda e: self._canvas_tip(e, full), add="+")
         cv.tag_bind(item, "<Leave>", lambda e: self._widget_tip_hide(), add="+")
 
-    def cut_name(self, tree, iid):
-        """Hele naam van een regel als die niet in de eerste kolom past, anders leeg."""
-        box = tree.bbox(iid, "#0")
-        if not box:
-            return ""
-        text = str(tree.item(iid, "text"))
-        style = ttk.Style(tree)
-        font = next((f for f in (tree.tag_configure(t, "font") for t in tree.item(iid, "tags")) if f), "") or \
-            style.lookup(str(tree.cget("style")) or "Treeview", "font") or style.lookup("Treeview", "font") or (FONT_FAMILY, 10)
-        return text.strip() if tkfont.Font(root=tree, font=font).measure(text) + int(round(20 * self.ui)) > box[2] else ""
-
-    def watch_names(self, tree):
-        """Lijst met namen: de hele naam als tooltip zodra hij niet past."""
-        tree._tip_row = None
-
-        def move(ev):
-            iid = tree.identify_row(ev.y) if ev is not None and tree.identify_column(ev.x) == "#0" else ""
-            if iid == tree._tip_row:
-                return
-            tree._tip_row = iid
-            tree._tip_text = self.cut_name(tree, iid) if iid else ""
-            self._widget_tip(tree, bool(tree._tip_text), tree.bbox(iid, "#0") if tree._tip_text else None)
-        tree.bind("<Motion>", move, add="+")
-        tree.bind("<Leave>", lambda e: move(None), add="+")
-        tree._tip_move = move
-
     def _legend_tip(self, show):
         """Tooltip bij de legenda met de persoonslengte per kleur."""
         if self._tip is not None:
@@ -18486,15 +18674,12 @@ class App:
         self.lbl_section.configure(text=SECTIONS[k][0] if k < len(SECTIONS) else "")
 
     # ---- lijstpaneel breder slepen (v0.035) ----
-    def _bind_list_drag(self, w, column=False):
-        """Slepen aan de rand van het paneel (of, bij een lijst, aan een kolomrand) maakt het paneel breder; de naam krijgt die
-        ruimte. Dubbelklik = standaard."""
+    def _bind_list_drag(self, w):
+        """Slepen aan de rand van het paneel maakt het breder; de namen krijgen die ruimte. Dubbelklik = standaard."""
         st = {}
 
         def press(ev):
             st.clear()
-            if column and w.identify_region(ev.x, ev.y) != "separator":
-                return None
             st.update(x=ev.x_root, w=self.list_w)
             return "break"
 
@@ -18513,8 +18698,6 @@ class App:
             return "break"
 
         def reset(ev):
-            if column and w.identify_region(ev.x, ev.y) != "separator":
-                return None
             self.set_list_width(self.S(LIST_W))
             st.update(x=ev.x_root, w=self.list_w)
             return "break"
@@ -18589,8 +18772,8 @@ class App:
         self._draw_angle_scale()
         self.cam_list.draw()
         self.setup_panel.list.draw()
-        for tag, col in (("empty", COL_DISABLED), ("heat", KIND_COLOR["floor"]), ("obst", KIND_COLOR["obst"])):
-            self.world_tree.tag_configure(tag, foreground=col)
+        self.persons.list.draw()
+        self.layer_list.draw()
         if self._hang_win is not None:
             self._hang_win._hang.draw()
         if self._live_win is not None and self._live_win.winfo_exists():
@@ -19566,6 +19749,8 @@ class App:
             body.configure(height=1)
             body.pack(side="bottom", fill="x", before=self.fold_head)
             self.world_fill()
+            if self.world_sel:
+                self.layer_list.see(self.world_sel[-1], unfold=True)
         steps = 7 if animate else 1
 
         def step(k):
@@ -19901,8 +20086,10 @@ class App:
             return []
         x0, x1 = min(min(s[0], s[2]) for s in segs), max(max(s[0], s[2]) for s in segs)
         y0, y1 = min(min(s[1], s[3]) for s in segs), max(max(s[1], s[3]) for s in segs)
-        out = []
+        out, n = [], len(stage_islands(self.stage)[0])
         for p in self.parts:
+            if p.island is None or p.island >= n:            # net een andere indeling: dit stuk is nog niet opnieuw gekoppeld (v0.050)
+                continue
             a0, b0, a1, b1 = self._part_box(p)
             if a0 < x1 and a1 > x0 and b0 < y1 and b1 > y0:
                 out.append(p)
@@ -20053,13 +20240,6 @@ class App:
         save_settings(self.settings)
         self.high_bar.place_forget()
 
-    # ---- naam wijzigen met een dubbelklik (personen; de andere lijsten doen het zelf) ----
-    def rename_in_tree(self, tree, iid, name, done):
-        box = tree.bbox(iid, "#0")
-        if box:
-            x, y, w, h = box
-            self._name_edit = edit_name(tree, x + 2, y, max(self.S(110), w - 4), h, name, lambda t: done(t) if t else None)
-
     def _cam_rename(self, i):
         """Dubbelklik of F2 op een camera: naam typen in de lijst."""
         cam = self.cameras[i]
@@ -20070,22 +20250,6 @@ class App:
             self.invalidate("cameras", "tree", "values", "view")
             self._hist_soon(force=True)
         self.cam_list.rename(i, cam.name, done)
-
-    def _person_double(self, ev):
-        ps = self.persons
-        iid = ps.tree.identify_row(ev.y)
-        if not iid or ps.tree.identify_column(ev.x) != "#0":
-            return None
-        o = ps.items[int(iid)]
-
-        def done(text):
-            o.name = text
-            ps.load()
-            ps.refresh()
-            self.invalidate("persons")
-            self._hist_soon(force=True)
-        self.rename_in_tree(ps.tree, iid, o.name, done)
-        return "break"
 
     def _track_key(self, ev, what):
         """Delete / Ctrl+D op de plattegrond of in de lijst: het gekozen onderdeel van Tracking area."""
@@ -20283,8 +20447,9 @@ class App:
         self._on_left_tab()
 
     def names_done(self):
-        """Open naamveld in de lijst met camera's of opstellingen eerst overnemen."""
+        """Open naamveld in de lijst met camera's, personen of opstellingen eerst overnemen."""
         self.cam_list.finish()
+        self.persons.list.finish()
         self.setup_panel.list.finish()
 
     def typed_done(self):
@@ -20293,6 +20458,9 @@ class App:
         self.names_done()
         if self.part_props.frame.winfo_manager():
             self.part_props.apply()
+        for ss in (self.areas, self.blocks, self.persons):
+            if ss.props.winfo_manager():
+                ss.apply()
         w = self._name_win
         if w is None or not w.winfo_exists():
             return True
@@ -23344,38 +23512,26 @@ class App:
         self.lbl_fmax = ttk.Label(low, text="", style="Muted.TLabel")
         self.lbl_fmax.pack(side="left")
         self.var_world_filter = tk.StringVar(value="")
-        frow = ttk.Frame(tw, style="Inner.TFrame")
-        frow.pack(fill="x")
-        ttk.Label(frow, text="Zoeken", style="Muted.TLabel").pack(side="left")
-        self.ent_world_filter = ttk.Entry(frow, textvariable=self.var_world_filter)
-        self.ent_world_filter.pack(side="left", fill="x", expand=True, padx=(8, 0))
-        self.var_world_filter.trace_add("write", lambda *_a: self.world_fill())
-        tf = ttk.Frame(tw, style="Inner.TFrame")
-        tf.pack(fill="both", expand=True, pady=(4, 4))
-        tv = ttk.Treeview(tf, columns=("role", "n"), show="tree headings", selectmode="extended", height=3,
-                          style="World.Treeview")
-        tv.heading("#0", text="Laag / blok")
-        tv.heading("role", text="Rol")
-        tv.heading("n", text="Vlakken")
-        tv.column("#0", width=S(150), minwidth=40, stretch=False)
-        tv.column("role", width=S(70), anchor="center", stretch=False)
-        tv.column("n", width=S(64), anchor="e", stretch=False)
-        tv.bind("<Configure>", lambda e: self._fit_world_cols(), add="+")
-        self._bind_list_drag(tv, column=True)            # kolomrand slepen = paneel breder, de naam krijgt de ruimte
-        self._world_tip = None
-        tv.bind("<Motion>", self._world_name_tip, add="+")
-        tv.bind("<Leave>", lambda e: self._world_name_tip(None), add="+")
-        vsb = ttk.Scrollbar(tf, orient="vertical", command=tv.yview)
-        tv.configure(yscrollcommand=vsb.set)
-        vsb.pack(side="right", fill="y")
-        tv.pack(side="left", fill="both", expand=True)
-        tv.tag_configure("empty", foreground=COL_DISABLED)
-        tv.tag_configure("heat", foreground=KIND_COLOR["floor"])
-        tv.tag_configure("obst", foreground=KIND_COLOR["obst"])
-        tv.bind("<Button-1>", self._world_tree_click, add="+")
-        tv.bind("<<TreeviewSelect>>", lambda e: self._world_tree_select())
-        tv.bind("<Button-3>", self._world_tree_menu)
-        self.world_tree = tv
+        ent = self.ent_world_filter = ttk.Entry(tw, textvariable=self.var_world_filter)
+        ent.pack(fill="x")
+        hint = self.lbl_world_filter = self._themed(tk.Label(ent, text="Zoek een laag of blok", font=(FONT_FAMILY, 10), cursor="xterm", borderwidth=0, padx=0, pady=0), background="field", foreground="muted")
+        hint.bind("<Button-1>", lambda e: ent.focus_set())
+
+        def show_hint(focus):
+            if focus or self.var_world_filter.get():
+                hint.place_forget()
+            else:
+                hint.place(x=S(8), rely=0.5, anchor="w")
+        ent.bind("<FocusIn>", lambda e: show_hint(True), add="+")
+        ent.bind("<FocusOut>", lambda e: show_hint(False), add="+")
+
+        def typed(*_a):
+            show_hint(self.focus_now() is ent)
+            self.world_fill()
+        self.var_world_filter.trace_add("write", typed)
+        show_hint(False)
+        self.layer_list = LayerList(self, tw, self._world_pick, lambda x, y: self._world_menu(x, y, list(self.world_sel)))
+        self.layer_list.frame.pack(fill="both", expand=True, pady=(S(6), S(6)))
 
     def world_layout(self):
         """De indeling zoals je hem gekozen hebt (ook als het doorrekenen nog loopt)."""
@@ -23450,114 +23606,37 @@ class App:
         return out
 
     def world_fill(self):
-        """Lijst Laag / blok opnieuw vullen (zoekterm, rol, aantal vlakken). De lijst blijft op dezelfde plek staan
-        (v0.030.1: na een rolwissel sprong hij naar boven en was je regel weg)."""
-        tv = self.world_tree
-        st = self.stage
-        sel = set(self.world_sel)
-        lay = self.world_layout()
+        """De lijst opnieuw vullen (zoekterm, rol). Na een rolwissel blijft hij staan waar hij stond (v0.030.1), zodat je zo de volgende laag kunt
+        kiezen. Na het leegmaken van het zoekveld komt wat je gevonden en gekozen had in beeld, ook uit een dichte groep (v0.050)."""
+        lst, st, lay = self.layer_list, self.stage, self.world_layout()
         if not self.fold_open:
             return                              # dicht: pas vullen bij uitklappen
-        fkey = (id(st), lay.key(), self.var_world_filter.get().strip().lower(), THEME_KEY[0])
-        if fkey == getattr(self, "_world_fill_key", None) and tv.get_children():
-            ids = [i for i in ("%s:%s" % t for t in sel) if tv.exists(i)]   # alleen de selectie bijwerken
-            if set(tv.selection()) != set(ids):
-                self._world_tree_quiet = True
-                tv.selection_set(ids)
-                self._world_tree_quiet = False
-            return                              # v0.030.2: lijst ongewijzigd (Bokkenrijders: duizenden blokken)
-        self._world_fill_key = fkey
-        top = tv.yview()[0] if tv.get_children() else 0.0
-        tv.delete(*tv.get_children())
-        if st is None:
-            return
-        hidden = set(lay.hidden)
         flt = self.var_world_filter.get().strip().lower()
-        for kind, title, counts in (("L", "Lagen", st.layer_counts), ("B", "Blokken", st.block_counts)):
-            tv.insert("", "end", iid=kind, text=title, open=True)
-            for name, (_ns, nt) in sorted(counts.items(), key=lambda kv: (kv[1][1] == 0, kv[0].lower())):
+        fkey = (id(st), lay.key(), flt)
+        if fkey == self._world_fill_key:
+            lst.choose(self.world_sel)
+            return                              # v0.030.2: lijst ongewijzigd (Bokkenrijders: duizenden blokken)
+        back = self._world_fill_key is not None and self._world_fill_key[2] and not flt
+        self._world_fill_key = fkey
+        hidden, use, groups = set(lay.hidden), [], []
+        for kind, title, counts in (() if st is None else (("L", "Lagen", st.layer_counts), ("B", "Blokken", st.block_counts))):
+            rest = []
+            for name, (ns, nt) in sorted(counts.items(), key=lambda kv: (kv[1][1] == 0, kv[0].lower())):
                 if (kind, name) in hidden or (flt and flt not in name.lower()):
                     continue
                 role = lay.role(kind, name)
-                tags = ["empty"] if nt == 0 else ([role] if role else [])
-                iid = "%s:%s" % (kind, name)
-                tv.insert(kind, "end", iid=iid, text=name, tags=tuple(tags),
-                          values=(ROLE_LABEL[role], "{:,}".format(nt).replace(",", ".") if nt else "0"))
-        keep = [i for i in ("%s:%s" % t for t in sel) if tv.exists(i)]
-        if keep:
-            self._world_tree_quiet = True
-            tv.selection_set(keep)
-            self._world_tree_quiet = False
-        tv.update_idletasks()
-        tv.yview_moveto(top)
-        if keep and not tv.bbox(keep[-1]):
-            tv.see(keep[-1])
+                (use if role else rest).append(((kind, name), role, ns, nt))
+            groups.append((kind, title, rest))
+        use.sort(key=lambda q: q[1] != "heat")                # eerst wat je volgt, dan de obstakels
+        lst.show([("use", "In gebruik", use)] + groups, flt)
+        lst.choose(self.world_sel)
+        if back and self.world_sel:
+            lst.see(self.world_sel[-1], unfold=True)
 
-    def _fit_world_cols(self):
-        """Rol en Vlakken precies zo breed als nodig; de naam krijgt de rest (v0.035)."""
-        tv = self.world_tree
-        w = tv.winfo_width()
-        if w < 40:
-            return
-        fb = tkfont.Font(root=tv, font=(FONT_FAMILY, 9, "bold"))
-        fn = tkfont.Font(root=tv, font=(FONT_FAMILY, 10))
-        pad = int(round(14 * self.ui))
-        role = max([fb.measure("Rol")] + [max(fb.measure(x), fn.measure(x)) for x in ROLE_LABEL.values()]) + pad
-        n = max(fb.measure("Vlakken"), fn.measure("99.999")) + pad
-        for c, v in (("role", role), ("n", n), ("#0", max(int(round(40 * self.ui)), w - role - n - 2))):
-            if int(tv.column(c, "width")) != v:
-                tv.column(c, width=v)
-
-    def _world_name_tip(self, ev):
-        """Hele naam als tooltip zodra hij niet in de kolom past (v0.035)."""
-        tv = self.world_tree
-        row = None
-        if ev is not None and tv.identify_region(ev.x, ev.y) == "tree":
-            iid = tv.identify_row(ev.y)
-            box = tv.bbox(iid, "#0") if iid and ":" in iid else ""
-            if box:
-                font = tkfont.Font(root=tv, font=(FONT_FAMILY, 10))
-                if font.measure(tv.item(iid, "text")) + int(round(36 * self.ui)) > box[2]:
-                    row = iid
-        if row == self._world_tip:
-            return
-        self._world_tip = row
-        tv._tip_text = tv.item(row, "text") if row else ""
-        self._widget_tip(tv, row is not None, tv.bbox(row, "#0") if row else None)
-
-    def _world_target(self, iid):
-        if not iid or ":" not in iid:
-            return None
-        k, nm = iid.split(":", 1)
-        return (k, nm)
-
-    def _world_tree_click(self, ev):
-        """Klik in de kolom Rol: Volgen → Obstakel → — → Volgen."""
-        tv = self.world_tree
-        row = tv.identify_row(ev.y)
-        t = self._world_target(row)
-        if t is None or tv.identify_region(ev.x, ev.y) != "cell":
-            return
-        try:
-            cid = tv.column(tv.identify_column(ev.x), "id")
-        except tk.TclError:
-            return
-        if cid != "role":
-            return
-        lay = self.world_layout()
-        nxt = {None: "heat", "heat": "obst", "obst": None}[lay.role(*t)]
-        targets = self.world_sel if t in self.world_sel and len(self.world_sel) > 1 else [t]
-        self.world_set_role(targets, nxt)
-        return "break"
-
-    def _world_tree_select(self):
-        if getattr(self, "_world_tree_quiet", False):
-            return
-        sel = [self._world_target(i) for i in self.world_tree.selection()]
-        sel = [t for t in sel if t is not None]
-        lost = sel and not self.picked and self.track.sel is None and not self.guess             # wel blauw, maar rechts gaat het over iets anders
-        if lost or set(sel) != {t for t in self.world_sel if self.world_tree.exists("%s:%s" % t)}:       # Tk meldt ook wat wij zelf kiezen, maar pas later
-            self._show_picked(sel)
+    def _world_pick(self, sel):
+        """Gekozen in de lijst: licht op in de tekening, en Eigenschappen gaat erover."""
+        self.part_props.apply()                 # wat er nog getypt staat hoort bij de vorige keuze
+        self._show_picked(sel)
 
     def world_select(self, targets, add=False, see=True):
         """Lagen/blokken oplichten (vanuit Aanwijzen of een lijst); Lagen en blokken springt mee."""
@@ -23568,13 +23647,8 @@ class App:
             elif t not in sel:
                 sel.append(t)
         self.world_sel = sel
-        tv = self.world_tree
-        ids = [i for i in ("%s:%s" % t for t in sel) if tv.exists(i)]
-        self._world_tree_quiet = True
-        tv.selection_set(ids)
-        self._world_tree_quiet = False
-        if ids and see:
-            tv.see(ids[-1])
+        if sel and see and self.fold_open:
+            self.layer_list.see(sel[-1], unfold=True)
         self._draw_world_sel()
 
     def world_set_role(self, targets, role):
@@ -23911,17 +23985,6 @@ class App:
             self.status("%d gebieden gemaakt uit de omtrek van %s: de delen liggen los van elkaar." % (len(made), nm))
         return len(made)
 
-    def _world_tree_menu(self, ev):
-        row = self.world_tree.identify_row(ev.y)
-        t = self._world_target(row)
-        if t is None:
-            return
-        self.part_props.apply()
-        if t not in self.world_sel or not self.picked:
-            self.world_select([t] if t not in self.world_sel else self.world_sel)
-            self._show_picked(self.world_sel)
-        self._world_menu(ev.x_root, ev.y_root, list(self.world_sel))
-
     def _world_menu(self, x, y, targets):
         """Snelle route in Lagen en blokken (rechtsklik); alles hierin staat ook bij Eigenschappen."""
         if not targets:
@@ -24166,6 +24229,7 @@ class App:
             self._draw_target_lines(t, PICK_HOVER, 3, "pickhover")
 
     def _draw_world_sel(self):
+        self.layer_list.choose(self.world_sel)
         cv = getattr(self, "canvas", None)
         if cv is None:
             return
@@ -25568,10 +25632,9 @@ ZT_BASE = ("vaste gegevens", "knoppen en tooltips", "Follow-Me-omrekening", "pro
            "zijbalk, logo en statusbalk", "thema licht en donker", "afronden")
 ZT_ALWAYS = ("opslaan en openen",)
 ZT_LEAVES = ()                 # onderdelen die het project bewust anders achterlaten
-ZT_CHANGED = ("camera's", "opstellingen", "standen van het decor", "aanwijzen, lagen en blokken", "smaller venster", "hele naam bij de muis", "lenzen vergelijken en dekking",
-              "inkijkhoek", "multicam en heatmap-modi", "live show", "live show: lastige momenten", "gebieden uit de tekening", "tracking area", "controlelijst vóór de PDF",
-              "werk nooit kwijt", "ongedaan maken (Ctrl+Z)", "help, wizard en melden", "vensters", "slepen: grof/fijn + snelheid")
-ZT_ADVICE = ("gericht", "de lijst met camera's en opstellingen is nieuw; het rekenwerk is niet veranderd")
+ZT_CHANGED = ("camera's", "opstellingen", "standen van het decor", "aanwijzen, lagen en blokken", "smaller venster", "hele naam bij de muis",
+              "gebieden uit de tekening", "tracking area", "werk nooit kwijt", "ongedaan maken (Ctrl+Z)", "help, wizard en melden", "vensters")
+ZT_ADVICE = ("gericht", "de lijsten Lagen en blokken en Personen zijn nieuw; het rekenwerk is niet veranderd")
 
 
 # Tot v0.035 was dit 800 en wisselde de uitkomst (788 of 834 MB) met het moment van meten: de zoekindex voor Aanwijzen wordt op
@@ -27504,6 +27567,9 @@ class SelfTest:
         beelden, opslaan. Aan het eind is alles weer als eerst."""
         app = self.app
         ss = app.persons
+        app.select(0)                                        # de lijst en het camerabeeld gaan over de gekozen camera
+        app.invalidate("view", "values")
+        self.settle()
         # ---- een keuzelijst staat open terwijl het beeld ververst (melding 29-12-2026: KeyError 'popdown')
         real, self.root.focus_get = self.root.focus_get, lambda: self.root.nametowidget(str(app.cmb_heat) + ".popdown")
         try:
@@ -27625,8 +27691,66 @@ class SelfTest:
             self.check("gemeten lengte klopt met px/m x lengte x kanteling (3 %)", abs(info["px"] - want) / want < 0.03,
                        "gemeten %s px, verwacht %s px" % (fmt(info["px"], 1), fmt(want, 1)))
             self.check("kwaliteit volgens de grenzen", info["quality"] == quality_name(info["pxm"]), info["quality"])
-        self.check("lijst toont lengte en pixels", "px" in ss.tree.item(str(ss.sel), "values")[0],
-                   ss.tree.item(str(ss.sel), "values")[0])
+        lst = ss.list
+        q = lst.rows[ss.sel]
+        self.check("lijst: naam, lengte eronder, rechts hoe groot in beeld, nummer in de kleur van het rondje (v0.050)", q["name"] == per.name and q["sub"] == fmt(per.h, 2, "m") and
+                   q["right"] == person_label(info, short=True) and "px" in q["right"] and q["num"][0] == str(ss.sel + 1) and lst.sel == ss.sel, q)
+        self.shot("personenlijst")
+        other = per.copy()
+        ss.items.append(other)
+        ss.refresh()
+        self.root.update()
+        for how in ("lijst", "tekening"):
+            other.x = per.x + 3.0
+            other.set_z(None)
+            per.set_z(None)
+            ss.select(ss.items.index(per))
+            app.render_now()
+            self.root.update()
+            ss.height.entry.focus_force()
+            self.root.update()
+            ss.height.var.set("7,77")
+            if how == "lijst":
+                q = lst.rows[ss.items.index(other)]
+                lst.see(ss.items.index(other))
+                lst.cv.event_generate("<Button-1>", x=int(q["x"]) + 4, y=int(q["y0"] + 8 - lst.cv.canvasy(0)))
+            else:
+                ev = self.ev(other.x, other.y)
+                app.on_press(ev)
+                app.on_release(ev)
+            self.root.update()
+            self.check("hoogte getypt zonder Enter en in de %s een ander aangeklikt: blijft bij de eerste (v0.050)" % how, ss.current() is other and per.own_z() is not None and
+                       abs(app.person_floor(per)[0] - 7.77) < 0.006 and other.own_z() is None, (per.own_z(), other.own_z()))
+        per.set_z(None)
+        ss.items.remove(other)
+        ss.select(ss.items.index(per))
+        ss.refresh()
+        app.render_now()
+        was_name = per.name
+        lst.see(ss.sel)
+        q = lst.rows[ss.sel]
+        lst._pressed = ss.sel
+        lst._double(type("Ev", (), {"x": int(q["x"]) + 5, "y": 0})(), ss.rename)
+        opened = lst.edit is not None and lst.edit._var.get() == was_name
+        if lst.edit is not None:
+            lst.edit._var.set("Zelftest-artiest")
+            app.names_done()
+        self.root.update()
+        self.check("dubbelklik op een persoon: naam typen in de lijst", opened and per.name == "Zelftest-artiest" == ss.var_name.get() == lst.rows[ss.sel]["name"], per.name)
+        if len(ss.items) == 1:
+            ss.items.append(per.copy())
+            ss.refresh()
+            self.root.update()
+            lst._press(type("Ev", (), {"x": int(lst.rows[1]["x"]) + 4, "y": int(lst.rows[1]["y0"] + 8 - lst.cv.canvasy(0))})())      # event_generate zou hier een dubbelklik zijn
+            self.root.update()
+            hit = ss.sel
+            lst._step(-1)
+            self.check("klikken en pijltjes kiezen een persoon", (hit, ss.sel) == (1, 0) and ss.current() is per, (hit, ss.sel))
+            del ss.items[1]
+            ss.refresh()
+        per.name = was_name
+        ss.load()
+        ss.refresh()
         self.check("veld 'In beeld' per camera", all(c.name in ss.var_cams.get() for c in an.cameras), ss.var_cams.get())
         self.check("tekening: persoon getekend", bool(app.canvas.find_withtag("person")))
         self.check("camerabeeld rechtsboven: persoon getekend", bool(app.view.find_withtag("person")) or
@@ -28942,14 +29066,6 @@ class SelfTest:
             lst.cv.event_generate("<Leave>")
             return out, tip()
 
-        def over(tree, iid):
-            tree.see(iid)
-            self.root.update()
-            b = tree.bbox(iid, "#0")
-            tree.event_generate("<Motion>", x=b[0] + 5, y=b[1] + b[3] // 2)
-            out = tip()
-            tree.event_generate("<Leave>")
-            return out, tip()
         try:
             self.tab("cam")
             cam.name = st.name = "Kort"
@@ -28967,8 +29083,7 @@ class SelfTest:
             app.persons.items.append(p)
             app.persons.refresh()
             self.tab("person")
-            iid = str(len(app.persons.items) - 1)
-            got = over(app.persons.tree, iid)
+            got = card(app.persons.list, len(app.persons.items) - 1)
             app.persons.items.remove(p)
             app.persons.refresh()
             self.check("personen: hele naam bij de muis", got == (long, ""), got)
@@ -29134,9 +29249,10 @@ class SelfTest:
             self.check("alleen een andere datum (OneDrive): gewoon opslaan, geen vraag", not app.history.dirty and app._file_stamp == file_stamp(mine))
             theirs = read(mine).replace('"note": ""', '"note": "van een collega"')
             put(mine, theirs)
-            drive(lambda w: (seen.update(cut=clipped_widgets(w), enter=w.focus_lastfor() is w._new), self.shot("venster project elders gewijzigd", w), w._cancel.invoke()), True)
+            drive(lambda w: (w.update(), seen.update(cut=clipped_widgets(w), enter=w.focus_lastfor() is w._new), self.shot("venster project elders gewijzigd", w), w._cancel.invoke()), True)
             app.save_project()
-            self.check("elders gewijzigd: eerst vragen, Annuleren laat het bestand met rust", read(mine) == theirs and "van een collega" in theirs and not seen["cut"] and seen["enter"], seen["cut"])
+            self.check("elders gewijzigd: eerst vragen, Annuleren laat het bestand met rust", read(mine) == theirs and "van een collega" in theirs and not seen["cut"] and seen["enter"],
+                       "afgesneden %s, Enter %s, bestand gelijk %s" % (seen["cut"], seen["enter"], read(mine) == theirs))
             drive(lambda w: w._new.invoke(), True)
             app.save_project()
             self.check("elders gewijzigd: Opslaan als kopie maakt een nieuw bestand; na (2) komt (3)", app.project_path.endswith("Zelf test v2.1 (3)" + PROJECT_EXT) and read(mine) == theirs and app.project_path != mine and os.path.isfile(app.project_path) and
@@ -30443,7 +30559,7 @@ class SelfTest:
             app.persons.sel = len(app.persons.items) - 1
             app.persons.load_info()
             self.check("ook na wisselen van Multicam en bij Personen geen cijfers", str(app.nb_vals.tab(TAB_MC, "state")) in ("disabled", "hidden") and
-                       app.persons.var_cams.get() == "" and "px" not in app.persons.size_text(app.persons.items[-1]), app.persons.var_cams.get())
+                       app.persons.var_cams.get() == "" and app.persons.row(0, app.persons.items[-1])["right"] == "", app.persons.var_cams.get())
             app.settle_work()
             self.settle()
             app._hist_check(force=True)
@@ -30812,6 +30928,78 @@ class SelfTest:
                    (e1[0], e2[0]))
         self.check("info: klikken", True, "; ".join(rows))
 
+    def _layer_list_alone(self):
+        """LayerList met verzonnen inhoud: zo hangt de test niet af van wat er in de tekening zit (v0.050)."""
+        app, S = self.app, self.app.S
+        win = tk.Toplevel(self.root)
+        win.geometry("%dx%d+60+60" % (S(320), S(400)))
+        picked, menus = [], []
+
+        def pick(sel):
+            picked.append(sel)
+            lst.choose(sel)
+        lst = LayerList(app, win, pick, lambda x, y: menus.append((x, y)))
+        lst.frame.pack(fill="both", expand=True)
+        layers = [(("L", "Laag %03d" % k), None, 5, k) for k in range(60)]
+        blocks = [(("B", "Blok %05d" % k), None, 5, 0) for k in range(20000)]
+        same = (("B", "Laag 001"), "obst", 0, 1234)
+
+        def groups(use):
+            names = {q[0] for q in use}
+            return [("use", "In gebruik", use), ("L", "Lagen", [q for q in layers if q[0] not in names]), ("B", "Blokken", blocks)]
+        try:
+            lst.show(groups([same]))
+            self.root.update()
+            self.check("lijst met lagen: begint met Lagen open en Blokken dicht (v0.050)", lst.open == {"use": True, "L": True, "B": False} and len(lst._flat) == 1 + 1 + 1 + 60 + 1, lst.open)
+
+            def at(t, state=0, button=1):
+                lst.see(t, unfold=True)
+                b = lst.box(t)
+                lst.cv.event_generate("<Button-%d>" % button, x=60, y=b[1] + b[3] // 2, state=state)
+                self.root.update()
+            L = lambda k: ("L", "Laag %03d" % k)
+            at(same[0])
+            self.check("laag en blok met dezelfde naam zijn twee dingen", lst.sel == [("B", "Laag 001")] and lst.box(L(1)) is not None)
+            at(L(2))
+            at(L(5), 0x0001)
+            span = list(lst.sel)
+            at(L(3), 0x0004)
+            self.check("Shift kiest alles ertussen, Ctrl haalt er een af", span == [L(2), L(3), L(4), L(5)] and lst.sel == [L(2), L(4), L(5)], lst.sel)
+            lst.choose([("P", "los deel"), ("B", "Blok 00007")])
+            at(L(4), 0x0004)
+            self.check("Ctrl neemt nooit iets mee wat niet in de lijst staat", lst.sel == [L(4)], lst.sel)
+            at(L(6), button=3)
+            self.check("rechtsklik kiest de regel en opent het menu", lst.sel == [L(6)] and len(menus) == 1)
+            lst.choose([])
+            lst._go(1)
+            lst._step(1)
+            first = list(lst.sel)
+            lst._step(1)
+            self.check("pijltjes: zonder keuze begint hij bij wat er staat, en een kop slaat hij over", first == [same[0]] and lst.sel == [L(0)], (first, lst.sel))
+            lst.cv.focus_force()
+            self.root.update()
+            lst.cv.event_generate("<Next>")
+            down = lst.top
+            lst.cv.event_generate("<Home>")
+            self.check("PageDown en Home scrollen", down >= 5 and lst.top == 0, down)
+            lst._go(20)
+            t0, y0 = lst._flat[lst.top + 2][0], lst.box(lst._flat[lst.top + 2][0])[1]
+            lst.show(groups([same, (L(30), "obst", 5, 30)]))
+            self.check("iets krijgt een rol: de regels in beeld blijven staan", lst.top == 21 and lst.box(t0) is not None and lst.box(t0)[1] == y0, lst.top)
+            lst._go(30)
+            lst.show([("use", "In gebruik", []), ("L", "Lagen", layers), ("B", "Blokken", [])], "laag")
+            self.check("andere zoekterm: begin bovenaan", lst.top == 0)
+            t = time.perf_counter()
+            lst.show(groups([same]))
+            lst.toggle("B")
+            lst._go(10000)
+            self.root.update()
+            dt = time.perf_counter() - t
+            self.speed("lijst met 20.000 blokken: openen en scrollen < 0,3 s", dt < 0.3, "%.2f s" % dt)
+            self.check("20.000 blokken: alleen wat in beeld is wordt getekend", len(lst.cv.find_withtag("naam")) <= lst._room() + 1 and lst._flat[lst.top][0][0] == "B")
+        finally:
+            win.destroy()
+
     def t_world(self):
         """Lagen en blokken (uitklapbaar), Aanwijzen met menu, en dat elke keuze meteen werkt (v0.037)."""
         app = self.app
@@ -30826,26 +31014,93 @@ class SelfTest:
         app.toggle_fold(False, animate=False)
         self.root.update()
         h_list = app.track.cv.winfo_height()
-        self.check("Lagen en blokken staat standaard dicht, met het aantal", not app.world_tree.winfo_ismapped() and
+        self.check("Lagen en blokken staat standaard dicht, met het aantal", not app.layer_list.cv.winfo_ismapped() and
                    "▸" in app.fold_head.cget("text") and "(" in app.fold_head.cget("text"), app.fold_head.cget("text"))
         app.fold_head.event_generate("<Button-1>", x=3, y=3)
         self.wait(lambda: False, 0.6)
-        self.check("uitklappen: lijst in beeld, Volgen blijft erboven staan", app.world_tree.winfo_ismapped() and
+        self.check("uitklappen: lijst in beeld, Volgen blijft erboven staan", app.layer_list.cv.winfo_ismapped() and
                    h_list > app.track.cv.winfo_height() > app.S(60) and "▾" in app.fold_head.cget("text"),
                    "%d -> %d px" % (h_list, app.track.cv.winfo_height()))
         app.render_now()
         self.root.update()
         st = app.stage
-        tv = app.world_tree
-        self.check("Lagen en blokken: alles uit de tekening", len(tv.get_children("L")) == len(st.layer_counts) -
-                   sum(1 for k, _n in app.hidden if k == "L") and len(tv.get_children("B")) == len(st.block_counts) -
-                   sum(1 for k, _n in app.hidden if k == "B"),
-                   "%d lagen, %d blokken" % (len(tv.get_children("L")), len(tv.get_children("B"))))
-        full = min(len(tv.get_children("L")) + len(tv.get_children("B")) + 2, 5)
-        rowh = int(ttk.Style(self.root).lookup("Treeview", "rowheight") or 26)
-        rows = (tv.winfo_height() - rowh) / float(rowh)
-        self.check("minstens 5 regels van de lijst in beeld", rows >= full or self.root.winfo_height() < app.S(780),
-                   "%.1f regels, venster %d px" % (rows, self.root.winfo_height()))
+        ll = app.layer_list
+        gone = lambda k: sum(1 for q, _n in app.hidden if q == k)
+        use, lay = ll.items("use"), app.world_layout()
+        rest = ll.items("L") + ll.items("B")
+        self.check("Lagen en blokken: alles uit de tekening, elk precies één keer", len(use + rest) == len(set(use + rest)) == len(st.layer_counts) + len(st.block_counts) - gone("L") - gone("B"),
+                   "%d in gebruik, %d lagen, %d blokken" % (len(use), len(ll.items("L")), len(ll.items("B"))))
+        self.check("wat een rol heeft staat bovenaan onder In gebruik, en nergens anders (v0.050)", all(lay.role(*t) for t in use) and not any(lay.role(*t) for t in rest) and
+                   (not use or ll._flat[0][1] == "use"), use[:4])
+        self._layer_list_alone()
+        ll.open.update(use=True, L=True, B=False)            # een eerder onderdeel kan een groep geopend hebben
+        ll._lay()
+        full = min(len(ll._flat), 5)
+        rows = ll.cv.winfo_height() / float(app.S(ll.ROW))
+        self.check("minstens 5 regels van de lijst in beeld", rows >= full or self.root.winfo_height() < app.S(780), "%.1f regels, venster %d px" % (rows, self.root.winfo_height()))
+        names = [ll.cv.itemcget(i, "text") for i in ll.cv.find_withtag("naam")]
+        fnt = tkfont.Font(root=self.root, font=(FONT_FAMILY, 10))
+        room = ll.cv.winfo_width() - app.S(40)
+        plain = [t for t in rest if ll.box(t) and fnt.measure(t[1]) < room]
+        self.check("namen over de volle breedte: wat past staat er helemaal", all(t[1] in names for t in plain) and bool(names), "%d regels" % len(names))
+        self.check("te lange naam: het midden eruit, begin en einde blijven", mid_cut("AFRCSC_8BZIG26_508_DWG - Audio_V1", 16) == "AFRCSC_8…Audio_V1" and mid_cut("kort", 9) == "kort",
+                   mid_cut("AFRCSC_8BZIG26_508_DWG - Audio_V1", 16))
+        self.check("geen rol, geen tekst: alleen In gebruik heeft een woord rechts", len(ll.cv.find_withtag("rol")) == sum(1 for t in use if ll.box(t)))
+
+        def at(t, state=0, x=60, button=1):
+            """Klik op een regel."""
+            ll.see(t, unfold=True)
+            self.root.update()
+            b = ll.box(t)
+            ll.cv.event_generate("<Button-%d>" % button, x=x, y=b[1] + b[3] // 2, state=state)
+            self.root.update()
+        head = next(k for k, q in enumerate(ll._flat) if q[0] is None and q[1] == "B") if st.block_counts and ll.items("B") else None
+        if head is not None:
+            ll._go(head)
+            self.root.update()
+            y = int((head - ll.top + 0.5) * app.S(ll.ROW))
+            n0 = len(ll._flat)
+            ll.cv.event_generate("<Button-1>", x=20, y=y)
+            grown = len(ll._flat)
+            ll.toggle("B")
+            self.check("klik op een kop: groep open, nog eens: dicht", grown == n0 + len(ll.items("B")) and len(ll._flat) == n0, (n0, grown))
+        some = next((t for t in rest if len(t[1]) > 3), rest[0] if rest else None)
+        if some is not None:
+            app.var_world_filter.set(some[1])
+            self.root.update()
+            found = ll.items("use") + ll.items("L") + ll.items("B")
+            self.check("zoeken: lagen en blokken samen, alles open, ook wat dicht stond", some in found and set(found) == {t for t in use + rest if some[1].lower() in t[1].lower()} and
+                       ll.box(some) is not None and not app.lbl_world_filter.winfo_manager(), "%s: %d" % (some[1], len(found)))
+            app.var_world_filter.set("zzz bestaat niet zzz")
+            self.root.update()
+            none = bool(ll.cv.find_withtag("leeg"))
+            app.var_world_filter.set("")
+            self.root.update()
+            self.check("niets gevonden: dat staat er; veld leeg: de lijst is terug", none and len(ll.items("L") + ll.items("B")) == len(rest))
+        two = [t for t in ll.items("L") if st.layer_counts[t[1]][0] + st.layer_counts[t[1]][1]][:3]
+        if len(two) == 3:
+            at(two[0])
+            one = list(app.world_sel)
+            at(two[2], state=0x0001)
+            span = list(app.world_sel)
+            at(two[1], state=0x0004)
+            self.check("klik kiest één, Shift alles ertussen, Ctrl haalt eraf", one == two[:1] and span == ll.items("L")[ll.items("L").index(two[0]):ll.items("L").index(two[2]) + 1] and
+                       set(app.world_sel) == set(span) - {two[1]} and ll.sel == app.world_sel, app.world_sel)
+            at(two[0])
+            ll.cv.event_generate("<Motion>", x=60, y=ll.box(two[0])[1] + 5)
+            tip = str(ll.cv._tip_text)
+            ll.cv.event_generate("<Leave>")
+            self.check("bij de muis: laag of blok, en hoeveel vlakken", tip.split("\n")[-1].startswith("Laag  ·  ") and ("vlakken" in tip or "alleen lijnen" in tip), tip)
+            told = []
+            real, app._world_menu = app._world_menu, lambda x, y, ts: told.append(ts)
+            try:
+                at(two[1], button=3)
+            finally:
+                app._world_menu = real
+            self.check("rechtsklik: die regel is gekozen, met het menu erbij", told == [[two[1]]] == [app.world_sel], told)
+            app._show_picked([])
+            self.check("niets meer gekozen: ook in de lijst niet", ll.sel == [])
+        ll._go(0)
         self.check("Tracking area: niets afgekapt", not clipped_widgets(self.root, (app.left_inner, app.values)),
                    "; ".join(clipped_widgets(self.root, (app.left_inner, app.values))[:3]))
         self.tab("project")
@@ -30859,14 +31114,14 @@ class SelfTest:
         app.btn_eye.invoke()
         self.check("oogje boven de tekening: context aan en uit", app.btn_eye.winfo_ismapped() and off != ctx and app.var_context.get() == ctx)
         self.tab("track")
-        w0, c0, keep = app.list_w, int(tv.column("#0", "width")), app.settings.get("list_extra")
+        w0, c0, keep = app.list_w, ll.cv.winfo_width(), app.settings.get("list_extra")
         app.set_list_width(w0 + app.S(60))
         self.wait(lambda: False, 1)
         self.check("lijstpaneel breder slepen: de naam krijgt alle ruimte, niets afgekapt", (app.list_w > w0 or self.root.winfo_width() < app.S(1500)) and
-                   abs(int(tv.column("#0", "width")) - c0 - (app.list_w - w0)) <= 2 and
+                   abs(ll.cv.winfo_width() - c0 - (app.list_w - w0)) <= 2 and
                    app.canvas.winfo_width() >= app.S(PLAN_MIN_W - 50) and
                    not clipped_widgets(self.root, (app.left_inner, app.values)), "%d -> %d px, naam %d -> %d px; %s" % (
-                       w0, app.list_w, c0, int(tv.column("#0", "width")),
+                       w0, app.list_w, c0, ll.cv.winfo_width(),
                        "; ".join(clipped_widgets(self.root, (app.left_inner, app.values))[:3])))
         self.shot("lagen en blokken, breder paneel")
         app.set_list_width(99999)
@@ -30876,14 +31131,12 @@ class SelfTest:
         self.root.update()
         self.check("breedte heeft grenzen (plattegrond blijft bruikbaar, nooit smaller dan standaard)",
                    big <= app.S(LIST_W + LIST_GROW) and app.list_w == app.S(LIST_W), "%d tot %d px" % (app.list_w, big))
-        sep = [x for x in range(0, tv.winfo_width(), 2) if tv.identify_region(x, 5) == "separator"]
-        if sep:
-            tv.event_generate("<Button-1>", x=sep[0], y=5, rootx=500, rooty=300)
-            tv.event_generate("<B1-Motion>", x=sep[0] + 60, y=5, rootx=560, rooty=300)
-            tv.event_generate("<ButtonRelease-1>", x=sep[0] + 60, y=5, rootx=560, rooty=300)
-            self.root.update()
-        self.check("slepen aan de kolomrand maakt het paneel breder", bool(sep) and (app.list_w > app.S(LIST_W) or
-                                                                                        self.root.winfo_width() < app.S(1500)),
+        g = app.list_grip
+        g.event_generate("<Button-1>", x=1, y=5, rootx=500, rooty=300)
+        g.event_generate("<B1-Motion>", x=61, y=5, rootx=560, rooty=300)
+        g.event_generate("<ButtonRelease-1>", x=61, y=5, rootx=560, rooty=300)
+        self.root.update()
+        self.check("slepen aan de rand maakt het paneel breder", app.list_w > app.S(LIST_W) or self.root.winfo_width() < app.S(1500),
                    "%d px" % app.list_w)
         app.set_list_width(w0)
         app.settings["list_extra"] = keep or 0
@@ -31000,7 +31253,7 @@ class SelfTest:
         self.check("Shift + klik: erbij, nog eens = eraf", len(one) == 1 and none and app.world_sel == one, app.world_sel)
         app.pick_target(hit)
         self.root.update()
-        self.check("klik: lijst springt mee (gesynchroniseerd)", tv.selection() == ("%s:%s" % hit,))
+        self.check("klik: lijst springt mee (gesynchroniseerd)", ll.sel == [hit] and ll.box(hit) is not None)
         self.check("gekozen blok blauw op de plattegrond", bool(app.canvas.find_withtag("picksel")))
         ids1 = app.canvas.find_withtag("picksel")
         app._draw_cameras()
@@ -31041,16 +31294,16 @@ class SelfTest:
         self.check("klik naast alles: selectie leeg", empty is None or app.world_sel == [],
                    "geen lege plek gevonden" if empty is None else "")
         app.set_mode(None)
-        tv.selection_set("%s:%s" % hit)
-        self.root.update()
+        at(hit)
         self.check("kiezen in de lijst = gekozen op de plattegrond, met dezelfde knoppen rechts", app.world_sel == [hit] and app.picked and pp.btn_role["obst"].winfo_ismapped())
-        others = [i for i in tv.get_children("B") if i != "%s:%s" % hit][:1]
+        others = [t for t in ll.items("B") if t != hit][:1]
         if others:
-            box = (tv.see(others[0]), tv.update_idletasks(), tv.bbox(others[0]))[2]
-            ev3 = Ev()
-            ev3.y, ev3.x_root, ev3.y_root = box[1] + 3, 300, 300
-            app._world_tree_menu(ev3)
-            self.check("rechtsklik in de lijst: Eigenschappen gaat over dezelfde regel als het menu", pp._for == app.world_sel == [app._world_target(others[0])], app.world_sel)
+            real, app._world_menu = app._world_menu, lambda *a: None
+            try:
+                at(others[0], button=3)
+            finally:
+                app._world_menu = real
+            self.check("rechtsklik in de lijst: Eigenschappen gaat over dezelfde regel als het menu", pp._for == app.world_sel == others, app.world_sel)
             keep_set, app._world_set = app._world_set, lambda lay: None
             try:
                 app.world_hide(list(app.world_sel))
@@ -31097,6 +31350,7 @@ class SelfTest:
         self.check("kiezen: zelfde DXF in het geheugen (niet opnieuw gelezen)", app.scene is scene0)
         self.speed("keuze doorgerekend en getekend < 1 s (v0.038)", t_apply < 1.0, "%.2f s" % t_apply)
         self.check("kiezen werkt meteen, zonder Toepassen", app.layout().role(*hit) == new and app.world_pending is None)
+        self.check("de regel verhuist meteen naar of uit In gebruik", (hit in ll.items("use")) == (new is not None) and (hit in ll.items(hit[0])) == (new is None) and ll.sel == [hit], ll.sel)
         if new is not None:
             self.check("staat meteen in de groep Obstakels", self._row(app.world_name(hit)) is not None and
                        self._row(app.world_name(hit))["kind"] == "world")
@@ -31115,6 +31369,15 @@ class SelfTest:
             app.world_set_role([hit], role0)
             self._wait_load()
         self._quick_choices(hit)
+        spook = AreaPart("spook")
+        app.parts.append(spook)
+        try:
+            ok = []
+            for spook.island in (None, 10 ** 6):
+                ok.append(spook not in app.parts_of(hit))
+        finally:
+            app.parts.remove(spook)
+        self.check("nog eens Volgen terwijl de stukken nog niet gekoppeld zijn: geen fout (v0.050)", ok == [True, True])
         # twee keuzes vlak na elkaar: de tweede wacht op de eerste, samen één stap in Ctrl+Z
         app._hist_check(force=True)
         n_u = len(app.history.undo_stack)
@@ -31140,7 +31403,7 @@ class SelfTest:
         n_plan = len(app.stage.plan_chains) + len(app.stage.ctx_plan_chains) + len(app.stage.obst_plan_chains)
         app.world_hide([hit], True)
         self._wait_load()
-        hid_ok = hit in app.hidden and self._row(hit[1])["kind"] == "hid" and not tv.exists("%s:%s" % hit)
+        hid_ok = hit in app.hidden and self._row(hit[1])["kind"] == "hid" and hit not in ll.items("use") + ll.items("L") + ll.items("B")
         n_plan2 = len(app.stage.plan_chains) + len(app.stage.ctx_plan_chains) + len(app.stage.obst_plan_chains)
         self.check("verbergen: in de groep Verborgen, weg uit Lagen en blokken", hid_ok)
         self.check("verbergen: lijnen weg van de tekening", n_plan2 < n_plan, "%d -> %d" % (n_plan, n_plan2))
@@ -32395,6 +32658,7 @@ class SelfTest:
                 for _ in range(12):
                     root.update()
                     time.sleep(0.02)
+                app.status("Klaar.")                        # de achtergrond kan er net iets anders in gezet hebben
                 app._fit_bars()
                 root.update()
                 bad = []
